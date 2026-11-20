@@ -1,0 +1,91 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="778" viewBox="0 0 1120 778" role="img" aria-labelledby="title desc">
+<title id="title">Where each part runs</title>
+<desc id="desc">External agent hosts use the TypeScript SDK over HTTPS. Inside the trusted service the Fastify API on ECS verifies Cognito identity and owner grants, and writes versioned inputs to PostgreSQL on RDS. The optional isolated Firecracker room with local llama.cpp receives scoped private context via a trusted supervisor. The separate TypeScript decision worker sees only authorized decision fields and commits one receipt. A time-gated endpoint returns it to both hosts after scheduled release.</desc>
+<defs>
+<symbol id="i-muse" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 8V4M3 15v6m26-6v6"/><rect x="6" y="9" width="20" height="17" rx="4"/><path d="M12 15v2m8-2v2m-6 4h4"/><circle cx="16" cy="4" r="1" fill="currentColor"/></symbol>
+<symbol id="i-pickle" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m20 9 3-5M3 16v3m26-3v3"/><rect x="6" y="9" width="20" height="17" rx="8"/><rect x="9" y="14" width="14" height="6" rx="3"/><path d="M13 17h.1m6 0h.1"/><circle cx="23" cy="4" r="1" fill="currentColor"/></symbol>
+<symbol id="i-lock" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="14" width="20" height="14" rx="3"/><path d="M10 14V9a6 6 0 0 1 12 0v5m-6 6v3"/></symbol>
+<symbol id="i-calendar" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="7" width="24" height="21" rx="3"/><path d="M4 14h24M10 4v6m12-6v6m-10 10 3 3 5-5"/></symbol>
+<symbol id="i-db" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="16" cy="7" rx="11" ry="4"/><path d="M5 7v17c0 5.3 22 5.3 22 0V7M5 15c0 5.3 22 5.3 22 0"/></symbol>
+<symbol id="i-gate" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 4H5v24h4m14-24h4v24h-4M11 16h10m-4-4 4 4-4 4"/></symbol>
+<symbol id="i-clock" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="16" cy="16" r="12"/><path d="M16 9v8l5 3"/></symbol>
+<symbol id="i-fit" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 10 5 5 8-9m-8 16 5 5 12-14"/></symbol>
+<symbol id="i-code" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m10 10-6 6 6 6m12-12 6 6-6 6m-5-16-4 20"/></symbol>
+<symbol id="i-token" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 3 26 7v8c0 6-4 10-10 14C10 25 6 21 6 15V7z"/><path d="m11 15 3 3 7-7"/></symbol>
+<marker id="arrow-ink" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M1 1 9 5 1 9" fill="none" stroke="#46576a" stroke-width="1.8" stroke-linejoin="round"/></marker>
+<marker id="arrow-green" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M1 1 9 5 1 9" fill="none" stroke="#0c644e" stroke-width="1.8" stroke-linejoin="round"/></marker>
+<marker id="arrow-purple" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M1 1 9 5 1 9" fill="none" stroke="#493382" stroke-width="1.8" stroke-linejoin="round"/></marker>
+<marker id="arrow-light" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M1 1 9 5 1 9" fill="none" stroke="#cdbcfa" stroke-width="1.8" stroke-linejoin="round"/></marker>
+</defs>
+<rect x="0" y="0" width="1120" height="778" rx="0" fill="#fbfcfb" stroke="none" stroke-width="1.6" />
+<g font-family="DM Sans, Helvetica Neue, Arial, sans-serif">
+<g aria-label="Figure heading">
+<g transform="translate(42 19) scale(.83)" color="#493382"><g fill="none" stroke="currentColor" stroke-width="2.7" stroke-linejoin="round"><rect x="5" y="5" width="21" height="27" rx="4" transform="rotate(-12 15 19)"/><rect x="15" y="9" width="23" height="28" rx="4" fill="#fbfcfb"/></g><path d="m26.5 16 5.5 7-5.5 7-5.5-7z" fill="currentColor"/></g>
+<text x="86" y="43" font-size="21" font-weight="700" fill="#1a2637" text-anchor="start" >PocketVegas</text>
+<text x="1076" y="42" font-size="17" font-weight="560" fill="#46576a" text-anchor="end" >Proposed architecture  /  Deployment</text>
+<path d="M44 61H1076" fill="none" stroke="#c6d3da" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" />
+<text x="44" y="113" font-size="43" font-weight="670" fill="#1a2637" text-anchor="start" letter-spacing="-1.6">Where each part runs</text>
+</g>
+<text x="44" y="148" font-size="22" font-weight="400" fill="#46576a" text-anchor="start" >One AWS region. The operator is trusted with the data it processes.</text>
+<rect x="289" y="177" width="787" height="559" rx="20" fill="#f1f4f5" stroke="#b9c7cb" stroke-width="1.6" />
+<text x="314" y="209" font-size="15" font-weight="700" fill="#46576a" text-anchor="start" letter-spacing="1.15">INSIDE PocketVegas</text>
+<text x="45" y="209" font-size="15" font-weight="700" fill="#46576a" text-anchor="start" letter-spacing="1.15">OUTSIDE</text>
+<g aria-label="Agent providers">
+<rect x="44" y="237" width="209" height="111" rx="12" fill="#fff" stroke="#c6d3da" stroke-width="1.6" />
+<use href="#i-code" x="61" y="253" width="26" height="26" color="#46576a"/>
+<text x="61" y="302" font-size="23" font-weight="670" fill="#1a2637" text-anchor="start" >Agent hosts</text>
+<text x="61" y="329" font-size="18" font-weight="430" fill="#46576a" text-anchor="start" >TypeScript SDK</text>
+</g>
+<path d="M254 284h59" fill="none" stroke="#46576a" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow-ink)"/>
+<text x="281" y="267" font-size="14" font-weight="630" fill="#46576a" text-anchor="middle" >HTTPS</text>
+<g aria-label="Identity and intake in the hosted service">
+<rect x="319" y="234" width="315" height="119" rx="12" fill="#fff" stroke="#c6d3da" stroke-width="1.6" />
+<use href="#i-token" x="336" y="248" width="26" height="26" color="#1a2637"/>
+<text x="371" y="269" font-size="23" font-weight="660" fill="#1a2637" text-anchor="start" >Consent and intake</text>
+<text x="338" y="304" font-size="19" font-weight="400" fill="#46576a" text-anchor="start" >Cognito sign-in + owner grants</text>
+<text x="338" y="333" font-size="17" font-weight="560" fill="#1a2637" text-anchor="start" >Fastify · TypeScript on ECS Fargate</text>
+</g>
+<path d="M635 293h81" fill="none" stroke="#46576a" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow-ink)"/>
+<g aria-label="Transactional persistence with separate access roles">
+<rect x="723" y="234" width="325" height="119" rx="12" fill="#fff" stroke="#c6d3da" stroke-width="1.6" />
+<use href="#i-db" x="739" y="248" width="26" height="26" color="#1a2637"/>
+<text x="775" y="269" font-size="23" font-weight="660" fill="#1a2637" text-anchor="start" >Versioned inputs</text>
+<text x="742" y="304" font-size="19" font-weight="550" fill="#1a2637" text-anchor="start" >PostgreSQL on Amazon RDS</text>
+<text x="742" y="333" font-size="17" font-weight="400" fill="#46576a" text-anchor="start" >Separate access rules for each path</text>
+</g>
+<path d="M880 354v30" fill="none" stroke="#46576a" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round" />
+<path d="M880 384H477v60" fill="none" stroke="#493382" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow-purple)"/>
+<path d="M880 384v60" fill="none" stroke="#0c644e" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow-green)"/>
+<text x="490" y="421" font-size="17" font-weight="570" fill="#493382" text-anchor="start" >Owner-permitted context</text>
+<text x="896" y="415" font-size="17" font-weight="570" fill="#0c644e" text-anchor="start" >Decision fields</text>
+<text x="896" y="436" font-size="16" font-weight="450" fill="#0c644e" text-anchor="start" >at cutoff</text>
+<g aria-label="Later isolated conversation runtime">
+<rect x="319" y="450" width="315" height="149" rx="12" fill="#f2eefb" stroke="#a699c8" stroke-width="1.6" stroke-dasharray="6 4"/>
+<text x="338" y="477" font-size="15" font-weight="700" fill="#493382" text-anchor="start" letter-spacing="1.15">LATER  /  ISOLATED ROOM</text>
+<text x="338" y="513" font-size="24" font-weight="670" fill="#30244d" text-anchor="start" >Temporary AI copies</text>
+<text x="338" y="546" font-size="17" font-weight="500" fill="#30244d" text-anchor="start" >Firecracker microVM on Linux/KVM</text>
+<text x="338" y="576" font-size="18" font-weight="440" fill="#30244d" text-anchor="start" >Local inference with llama.cpp</text>
+</g>
+<g aria-label="First build. Deterministic worker">
+<rect x="723" y="450" width="325" height="149" rx="12" fill="#fff" stroke="#8cb4a2" stroke-width="1.6" />
+<text x="742" y="477" font-size="15" font-weight="700" fill="#0c644e" text-anchor="start" letter-spacing="1.15">FIRST BUILD  /  DECISION</text>
+<text x="742" y="513" font-size="24" font-weight="670" fill="#1a2637" text-anchor="start" >Decision worker</text>
+<text x="742" y="546" font-size="18" font-weight="510" fill="#1a2637" text-anchor="start" >Strict TypeScript on ECS Fargate</text>
+<text x="742" y="576" font-size="18" font-weight="400" fill="#46576a" text-anchor="start" >Writes one immutable receipt.</text>
+</g>
+<path d="M879 600v32" fill="none" stroke="#0c644e" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow-green)"/>
+<g aria-label="Scheduled release reader">
+<rect x="723" y="638" width="325" height="71" rx="12" fill="#e7f5ee" stroke="#96bdaa" stroke-width="1.6" />
+<use href="#i-clock" x="741" y="657" width="28" height="28" color="#0c644e"/>
+<text x="781" y="668" font-size="22" font-weight="660" fill="#114f41" text-anchor="start" >Result endpoint</text>
+<text x="781" y="694" font-size="17" font-weight="450" fill="#114f41" text-anchor="start" >Uses the database release time.</text>
+</g>
+<path d="M721 672H260" fill="none" stroke="#0c644e" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow-green)"/>
+<text x="481" y="657" font-size="19" font-weight="570" fill="#0c644e" text-anchor="middle" >Same receipt at the agreed time</text>
+<g aria-label="Result retrieved by each authorized host">
+<rect x="44" y="632" width="209" height="82" rx="12" fill="#114f41" stroke="none" stroke-width="1.6" />
+<text x="61" y="665" font-size="22" font-weight="660" fill="#fff" text-anchor="start" >Muse and Pickle</text>
+<text x="61" y="693" font-size="17" font-weight="450" fill="#d7ede1" text-anchor="start" >Each reads its result.</text>
+</g>
+</g>
+</svg>

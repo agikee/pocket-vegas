@@ -1,0 +1,88 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="704" viewBox="0 0 1120 704" role="img" aria-labelledby="title desc">
+<title id="title">Only the meeting time comes back</title>
+<desc id="desc">Maya and Alex authorize their original agents to send inputs independently. The optional sandbox receives permitted context. Only the two temporary copies can converse there. The independent decision service receives availability and chooses the first mutually available slot. It releases the agreed meeting time to both originals on schedule.</desc>
+<defs>
+<symbol id="i-muse" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 8V4M3 15v6m26-6v6"/><rect x="6" y="9" width="20" height="17" rx="4"/><path d="M12 15v2m8-2v2m-6 4h4"/><circle cx="16" cy="4" r="1" fill="currentColor"/></symbol>
+<symbol id="i-pickle" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m20 9 3-5M3 16v3m26-3v3"/><rect x="6" y="9" width="20" height="17" rx="8"/><rect x="9" y="14" width="14" height="6" rx="3"/><path d="M13 17h.1m6 0h.1"/><circle cx="23" cy="4" r="1" fill="currentColor"/></symbol>
+<symbol id="i-lock" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="14" width="20" height="14" rx="3"/><path d="M10 14V9a6 6 0 0 1 12 0v5m-6 6v3"/></symbol>
+<symbol id="i-calendar" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="7" width="24" height="21" rx="3"/><path d="M4 14h24M10 4v6m12-6v6m-10 10 3 3 5-5"/></symbol>
+<symbol id="i-db" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="16" cy="7" rx="11" ry="4"/><path d="M5 7v17c0 5.3 22 5.3 22 0V7M5 15c0 5.3 22 5.3 22 0"/></symbol>
+<symbol id="i-gate" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 4H5v24h4m14-24h4v24h-4M11 16h10m-4-4 4 4-4 4"/></symbol>
+<symbol id="i-clock" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="16" cy="16" r="12"/><path d="M16 9v8l5 3"/></symbol>
+<symbol id="i-fit" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 10 5 5 8-9m-8 16 5 5 12-14"/></symbol>
+<symbol id="i-code" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m10 10-6 6 6 6m12-12 6 6-6 6m-5-16-4 20"/></symbol>
+<symbol id="i-token" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 3 26 7v8c0 6-4 10-10 14C10 25 6 21 6 15V7z"/><path d="m11 15 3 3 7-7"/></symbol>
+<marker id="arrow-ink" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M1 1 9 5 1 9" fill="none" stroke="#46576a" stroke-width="1.8" stroke-linejoin="round"/></marker>
+<marker id="arrow-green" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M1 1 9 5 1 9" fill="none" stroke="#0c644e" stroke-width="1.8" stroke-linejoin="round"/></marker>
+<marker id="arrow-purple" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M1 1 9 5 1 9" fill="none" stroke="#493382" stroke-width="1.8" stroke-linejoin="round"/></marker>
+<marker id="arrow-light" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M1 1 9 5 1 9" fill="none" stroke="#cdbcfa" stroke-width="1.8" stroke-linejoin="round"/></marker>
+</defs>
+<rect x="0" y="0" width="1120" height="704" rx="0" fill="#fbfcfb" stroke="none" stroke-width="1.6" />
+<g font-family="DM Sans, Helvetica Neue, Arial, sans-serif">
+<g aria-label="Figure heading">
+<g transform="translate(42 19) scale(.83)" color="#493382"><g fill="none" stroke="currentColor" stroke-width="2.7" stroke-linejoin="round"><rect x="5" y="5" width="21" height="27" rx="4" transform="rotate(-12 15 19)"/><rect x="15" y="9" width="23" height="28" rx="4" fill="#fbfcfb"/></g><path d="m26.5 16 5.5 7-5.5 7-5.5-7z" fill="currentColor"/></g>
+<text x="86" y="43" font-size="21" font-weight="700" fill="#1a2637" text-anchor="start" >PocketVegas</text>
+<text x="1076" y="42" font-size="17" font-weight="560" fill="#46576a" text-anchor="end" >Proposed architecture  /  Information flow</text>
+<path d="M44 61H1076" fill="none" stroke="#c6d3da" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" />
+<text x="44" y="113" font-size="43" font-weight="670" fill="#1a2637" text-anchor="start" letter-spacing="-1.6">Only the meeting time comes back</text>
+</g>
+<text x="44" y="149" font-size="22" font-weight="400" fill="#46576a" text-anchor="start" >Maya and Alex authorize their AI agents to choose a time for a design review.</text>
+<g aria-label="The original agents send independent updates">
+<rect x="248" y="177" width="624" height="62" rx="31" fill="#fff" stroke="#c6d3da" stroke-width="1.6" />
+<use href="#i-muse" x="272" y="191" width="32" height="32" color="#493382"/>
+<text x="312" y="215" font-size="22" font-weight="680" fill="#1a2637" text-anchor="start" >Muse</text>
+<text x="376" y="215" font-size="19" font-weight="400" fill="#46576a" text-anchor="start" >Maya’s agent</text>
+<path d="M546 192v32" fill="none" stroke="#c6d3da" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round" />
+<use href="#i-pickle" x="579" y="191" width="32" height="32" color="#114f41"/>
+<text x="621" y="215" font-size="22" font-weight="680" fill="#1a2637" text-anchor="start" >Pickle</text>
+<text x="690" y="215" font-size="19" font-weight="400" fill="#46576a" text-anchor="start" >Alex’s agent</text>
+<path d="M560 240v17" fill="none" stroke="#46576a" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round" />
+<path d="M560 257H290v44" fill="none" stroke="#493382" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow-purple)"/>
+<path d="M560 257h270v44" fill="none" stroke="#0c644e" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow-green)"/>
+<text x="310" y="286" font-size="17" font-weight="550" fill="#493382" text-anchor="start" >Context each owner permits</text>
+<text x="812" y="286" font-size="17" font-weight="550" fill="#0c644e" text-anchor="end" >Approved availability</text>
+</g>
+<g aria-label="Private sandbox. The conversation ends here.">
+<rect x="44" y="306" width="492" height="255" rx="19" fill="#30244d" stroke="none" stroke-width="1.6" />
+<use href="#i-lock" x="68" y="329" width="29" height="29" color="#d2befa"/>
+<text x="108" y="353" font-size="27" font-weight="680" fill="#fff" text-anchor="start" letter-spacing="-.65">Private sandbox</text>
+<text x="69" y="386" font-size="20" font-weight="400" fill="#e0d9ee" text-anchor="start" >Temporary copies talk inside this room.</text>
+<use href="#i-pickle" x="74" y="407" width="32" height="32" color="#dfd2fb"/>
+<text x="118" y="430" font-size="20" font-weight="660" fill="#fff" text-anchor="start" >Pickle’s copy</text>
+<path d="M250 415h43" fill="none" stroke="#cdbcfa" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow-light)"/>
+<path d="M293 427h-43" fill="none" stroke="#cdbcfa" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow-light)"/>
+<use href="#i-muse" x="312" y="407" width="32" height="32" color="#dfd2fb"/>
+<text x="355" y="430" font-size="20" font-weight="660" fill="#fff" text-anchor="start" >Muse’s copy</text>
+<rect x="69" y="456" width="442" height="79" rx="12" fill="#eee7fc" stroke="none" stroke-width="1.6" />
+<text x="86" y="489" font-size="22" font-weight="500" fill="#30244d" text-anchor="start" >“Alex has a final interview at Meta</text>
+<text x="86" y="517" font-size="22" font-weight="500" fill="#30244d" text-anchor="start" >on Wednesday.”</text>
+</g>
+<g aria-label="The decision service reads availability in a fixed order">
+<rect x="584" y="306" width="492" height="255" rx="19" fill="#fff" stroke="#a0bfb0" stroke-width="1.6" />
+<use href="#i-calendar" x="609" y="329" width="30" height="30" color="#0c644e"/>
+<text x="651" y="353" font-size="27" font-weight="680" fill="#1a2637" text-anchor="start" letter-spacing="-.65">Decision service</text>
+<text x="609" y="386" font-size="20" font-weight="400" fill="#46576a" text-anchor="start" >Choose the first slot both owners allow.</text>
+<text x="610" y="431" font-size="18" font-weight="600" fill="#46576a" text-anchor="start" >Meeting slot</text>
+<text x="864" y="431" font-size="18" font-weight="600" fill="#46576a" text-anchor="middle" >Maya</text>
+<text x="987" y="431" font-size="18" font-weight="600" fill="#46576a" text-anchor="middle" >Alex</text>
+<path d="M609 442h442" fill="none" stroke="#c6d3da" stroke-width="1" stroke-linejoin="round" stroke-linecap="round" />
+<text x="610" y="471" font-size="22" font-weight="520" fill="#1a2637" text-anchor="start" >Wed at 10 AM</text>
+<text x="864" y="471" font-size="21" font-weight="450" fill="#1a2637" text-anchor="middle" >Free</text>
+<text x="987" y="471" font-size="21" font-weight="450" fill="#1a2637" text-anchor="middle" >Busy</text>
+<rect x="600" y="486" width="458" height="49" rx="7" fill="#e7f5ee" stroke="none" stroke-width="1.6" />
+<text x="610" y="518" font-size="22" font-weight="700" fill="#114f41" text-anchor="start" >Thu at 3 PM</text>
+<text x="864" y="518" font-size="21" font-weight="650" fill="#114f41" text-anchor="middle" >Free</text>
+<text x="987" y="518" font-size="21" font-weight="650" fill="#114f41" text-anchor="middle" >Free</text>
+</g>
+<use href="#i-lock" x="69" y="569" width="22" height="22" color="#493382"/>
+<text x="101" y="587" font-size="17" font-weight="570" fill="#493382" text-anchor="start" >The transcript stays here.</text>
+<path d="M830 562v35" fill="none" stroke="#0c644e" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow-green)"/>
+<text x="850" y="588" font-size="17" font-weight="600" fill="#0c644e" text-anchor="start" >Scheduled release</text>
+<g aria-label="The one released result to both original agents">
+<rect x="44" y="602" width="1032" height="74" rx="13" fill="#114f41" stroke="none" stroke-width="1.6" />
+<use href="#i-calendar" x="67" y="621" width="36" height="36" color="#c6f4df"/>
+<text x="118" y="647" font-size="20" font-weight="630" fill="#fff" text-anchor="start" >Shared with Muse and Pickle</text>
+<text x="1048" y="650" font-size="32" font-weight="640" fill="#fff" text-anchor="end" letter-spacing="-.8">Design review · Thursday at 3 PM</text>
+</g>
+</g>
+</svg>
