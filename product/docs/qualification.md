@@ -1,5 +1,9 @@
 # Production qualification
 
+Historical measurements through the one-sentence meeting pilot used connection-wide delivery. Current native chats receive only the rooms attached to their trusted conversation. Run `npm run verify:chat-isolation` from the product directory for the scoped native-host check. `npm run verify:codex` also exercises a scoped exchange between two Codex hosts.
+
+On the owner's host, the connector discards expired bearer copies when used. Explicit revocation removes that chat's saved bearer and renewal record. Local proposal journals and incoming-chat assignments survive restarts for idempotency and recovery. They follow the owner's device retention policy; server credential expiry does not erase these device files.
+
 The original decision qualification below used two independently authenticated owners, two original agents and synthetic choices. The [one-sentence meeting qualification](#one-sentence-meetings-on-private-staging) also used a real, isolated scheduling provider with synthetic accounts.
 
 | Check | Observed result |
@@ -10,7 +14,7 @@ The original decision qualification below used two independently authenticated o
 | Room and decision | Four scripted turns ran inside a fresh guest. A synthetic marker appeared in private dialogue and was absent from the database dump and released result. A consent change stopped further dispatches. Withdrawal, disjoint choices, a lost guest process and revocation of invitations produced the expected outcomes. |
 | Frontend | Desktop and mobile browser sessions used real pairings and scopes. Both opened the released receipt and read it back through their original agent. The independent designer checked keyboard and narrow-screen layouts. [Review](design-review.md) |
 | Setup | A clean copy started all three application processes, an idempotent restart preserved their PIDs, and a down/up cycle restored the test owner’s session. |
-| Two-machine staging pilot | On November 24, 2026 UTC, two fresh Linux VMs with independent machine and boot IDs paired separate Codex 0.167.0 hosts through private TLS tunnels. Both owners enabled consent in Settings, and the recipient allowed invitations. Both Desks and both agents returned option 2 for the same receipt (SHA-256 prefix `78acac684c2f8dda`). Each journal contained exactly one entry after an interrupted acknowledgement and retry. The unrelated owner received HTTP 404 and an empty receipt list. The pilot used synthetic local labels and zero paid inference. [Reproduce the pilot](two-host-pilot.md) |
+| Two-machine staging pilot | On November 24, 2026 UTC, two fresh Linux VMs with independent machine and boot IDs paired separate Codex 0.167.0 hosts through private TLS tunnels. Both owners enabled consent in Settings, and the recipient allowed invitations. Both Desks and both agents returned option 2 for the same receipt (SHA-256 prefix `78acac684c2f8dda`). Each journal contained exactly one entry after an interrupted acknowledgement and retry. The unrelated owner received HTTP 404 and an empty receipt list. The pilot used synthetic local labels and zero paid inference. [Historical two-VM procedure](two-host-pilot.md) |
 | External agent adapter | Two separate Codex app-server hosts created, approved and retrieved an agreed option through MCP. |
 | Live model | Two consenting synthetic owners ran four real OpenAI Terra turns with reasoning effort set to none. The room took 6.92 seconds. Both owners and both original agents could retrieve the agreed result, and an unrelated owner was denied. |
 | HTTPS staging and migration | The populated product VM upgraded in place, kept existing owners, and retired the previous source metadata under a schema unavailable to the API, room, decision and former collector logins. Two new agents completed a decision through the HTTPS deployment. The old services stopped. A backup of the active schema restored successfully. |
@@ -20,6 +24,27 @@ The original decision qualification below used two independently authenticated o
 The decision queue benchmark measured local database calls on synthetic data. It excludes HTTP traffic, model inference, worker polling intervals and the configured release window. The in-place upgrade preserved all historical receipts and queued all outstanding decisions. Regression coverage includes concurrent workers, transaction rollback, withdrawal, future cutoffs and receipt visibility.
 
 Run the checks from the product directory with `npm test`, `npm run verify:setup`, `npm run verify:codex`, and `npm run bench`. The live gateway smoke test uses `npm run verify:openai` with the product service key and two consenting synthetic accounts.
+
+## Conversation isolation on a paired agent
+
+Run `npm run verify:chat-isolation` in `product/` with Codex and Claude Code installed. This creates disposable accounts, installs the shipping connector into clean host profiles, and uses a loopback Claude Messages fixture. Codex calls its real MCP tools through its app-server. The test runs without paid inference.
+
+| Boundary | Verified behavior |
+| --- | --- |
+| Two active chats on one pair | Two threads in the same Codex app-server used the same public retry key. Each completed a different request, listed only its own room, and received its own released receipt. Using the sibling room's exact ID failed. |
+| Native session changes | Two native Claude Code invocations with the same session ID could find that session’s request. A fresh session on the same pairing saw an empty history and could not answer that request. An unused attestation from a different session or tool failed validation. |
+| Two participants | A synthetic sender and receiver received different tokens for the same room. Wrong-room reads, answers and booking calls failed. Lease expiry, proof-based renewal, participant revocation, restored consent and restored permissions all have PostgreSQL regression coverage. |
+| Console and upgrade | The original chats and both signed-in owners could read the matching result. The owner console also retained earlier history. Fresh chats could not read it by ID or through the removed global receipt resource. A previously shipped connector could still replay an admitted request and was told to update before opening a new one. |
+
+Private HTTPS staging served the same connector bytes as the local release build. Runs `1aaf98fa25de` and `912824dd0a24` exercised Claude Code and Codex before and after the authorization query-plan change. Two Linux guest processes for the same pair of agents reached their first turn concurrently. The fixture supplied a different private phrase to each room and checked every subsequent prompt against that room's exact conversation. All eight turns passed. The rooms produced two receipts. A delayed booking acknowledgment produced one organizer invitation and one attendee event. The original chat saw the two decisions. Fresh chats at both ends saw empty histories. A third request was invalidated before booking by revoking the recipient.
+
+The generic HTTPS staging check also released the same numbered option to both authorized participants and found their connection-wide delivery feeds empty. The two staged restore rehearsals preserved all 274 and 277 receipts present in their respective snapshots. All 46 local product tests passed, as did clean startup and restart. The staging calendar fixture required extra time on the first write for a new synthetic principal when the separate workload was running. Its setup now reads back an ambiguously completed write using the same resource ID. Host and worker operation deadlines are unchanged.
+
+The first ten-minute scoped load run delivered the expected receipts; its two high-volume participant readers missed the one-second p95 visibility gate (2.10 s and 2.18 s). Profiling on staging measured 1.78 s for 100 repeated database authority checks. Migration 019 reuses the execution plan while reading and locking the current authority rows each time. The same 100 checks took 44 ms after the upgrade. The scope readers also timestamp each response when it arrives. A separate 100-request burst on an isolated private stack measured owner p95 visibility of 79 ms and 77 ms and participant p95 of 172 ms and 138 ms after scheduled release. All three additional queued decisions recovered after a worker restart, and its restore drill preserved 93 receipts.
+
+The repeated ten-minute workload on migration 019 admitted and started all 240 rooms with up to four concurrent guests. Across 929 scripted turns, the checker found zero foreign private phrases. Nine withdrawals left 231 eligible receipts. Each scoped reader and owner received exactly the expected set. All eight receipt-visibility p95 values were between 149 and 176 ms after scheduled release. Two slow rooms hit their deadline and two were interrupted by the deliberate worker restart. The independent decision worker still released their authorized outcomes. Guest startup p95 was 107 ms and room queue wait p95 was 1.60 s.
+
+The new-room requirement is enforced by the serving API. Replace or drain old API replicas during a rollout. The earlier worker benchmarks and unscoped delivery measurements below describe their original releases.
 
 ## Private HTTPS staging reliability, November 24, 2026 UTC
 
@@ -116,16 +141,11 @@ During rehearsal, the qualifier misread an Antigravity result wrapped in timesta
 
 On each host, the owner saw the pairing code expire after ten minutes. The downloaded installer rejected the old code. Recovery through a verified host identity took 0.40 s for Codex, 4.27 s for Claude Code and 0.97 s for Antigravity CLI, including the check that the old code failed. An early run uncovered a temporary Codex plugin-cache directory still changing during teardown. The runner now retries directory cleanup and the full expiry rehearsal exited successfully. All 18 automated product tests, clean setup, the onboarding host check and the independent two-Codex test also passed.
 
-### Reproduce on the staging coordinator
+### Reproducing the historical release
 
-Use the Mac with the three installed CLIs, access to the existing `pv-product-stage` Lima VM, and the staging public CA. The matrix creates synthetic owners and revokes its test connections at teardown. It retains the released receipts under the normal staging retention policy. The pairing test waits out the ordinary ten-minute code lifetime. Both runners verify the trusted CA and that paid room processing is disabled.
+The two-VM pilot and the six-direction matrix exercised connection-wide delivery. The pilot’s matching release is `1b87a98`. The matrix’s matching release is `2be6a1a`. Use the corresponding revision in an isolated checkout for its server, clients and setup procedures. The preserved pilot can also be selected with `npm run verify:two-host -- --historical=1b87a98 pv-pilot-a pv-pilot-b`, and the matrix with `node test/decision-matrix.js --historical=2be6a1a`, against their matching historical private stacks. Both historical paths check the staging schema before creating synthetic data. Without historical flags both launchers run the current local Codex and Claude Code checks. They exercise separate conversations on one machine. The current release’s native conversation check uses `node --test test/conversation-hosts.js` from the product directory. Antigravity's connection setup can still be exercised with `node test/onboarding-hosts.js`; shared Antigravity chat access requires a trustworthy chat identity or a dedicated receiving process.
 
-```sh
-cd product
-export NODE_EXTRA_CA_CERTS="$PWD/.local/stage-ca.crt"
-node test/decision-matrix.js
-node test/matrix-expiry.js
-```
+On the private staging coordinator, `node test/matrix-expiry.js` separately verifies pairing-code expiry with the matching staging CA in `NODE_EXTRA_CA_CERTS`. It waits for the ordinary ten-minute code lifetime.
 
 For a first-time human trial, use the participant guide and record the sender and receiver separately. If a host fails to connect, repair that host’s setup step. If the same number yields different labels, investigate the proposal and menu supplied to each owner’s agent. If both hosts work but an owner needs coaching or exceeds five minutes to verify, revise the observed step and repeat with fresh participants. [Participant guide](first-shared-decision.md) · [Facilitator sheet](first-shared-decision-pilot.md)
 
@@ -156,6 +176,6 @@ A pre-upgrade restore drill preserved 264 historical receipts. A separate compar
 
 Two fresh runs (`ee2b2b2aef2d` and `0fd24ede3175`) reproduced the same host outcomes, guest counts, receipts and one-invitation result. The repeated run checked the retained synthetic rows locally so neither private marker had to be supplied to a database query.
 
-The Dots OAuth transport has local protocol coverage. A real dot’s unattended receipt and booking remain unverified because there is no test account or approved provider-reachable endpoint. The current hosted connection can read authorized status. Private availability and scheduling require a configured owner-side connector.
+The Dots OAuth transport has local protocol coverage. A real dot’s unattended receipt and booking remain unverified because there is no test account or approved provider-reachable endpoint. The hosted connection can verify its connection and manage allowed configuration. Decision and meeting tools require a trusted conversation binding. Private availability and scheduling require a configured owner-side connector.
 
 [Owner setup, Dots instructions and staging reproduction](one-sentence-meetings.md)

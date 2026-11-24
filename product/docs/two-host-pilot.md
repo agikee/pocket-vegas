@@ -1,5 +1,7 @@
 # Two Linux agent hosts against HTTPS staging
 
+This guide describes the historical connection-wide release at commit `1b87a98`. The old release runs its pilot without a version flag. The current coordinator requires the explicit historical flag shown below when using that older staging stack and its guest clients. For the current conversation-scoped native host check, build the connector and run `node --test test/conversation-hosts.js` from the product directory.
+
 The coordinator opens separate Chromium sessions for two synthetic owners and an unrelated observer. Each owner pairs their original Codex app-server in a separate Lima VM. SSH reverse forwards connect each guest’s loopback port 4443 to the stage service, which is exposed on the coordinator’s loopback. All three clients verify TLS. Guests have separate machine IDs, boot IDs, credentials and receipt journals, which the pilot checks.
 
 Both owners start with processor consent off and enable it in Settings. The recipient grants the sender invitation permission. The agents use their local synthetic proposal mapping to approve options through the MCP connector. At release, each agent verifies recovery across a dropped delivery acknowledgement and reconnects to read the result by ID. The Chromium checks compare all fields in both receipt dialogs and exercise an unrelated owner’s denied lookup.
@@ -37,7 +39,7 @@ done
 ## Run and verify
 
 ```sh
-PV_STAGE_CA="$PWD/.local/two-host/stage-ca.crt" npm run verify:two-host -- pv-pilot-a pv-pilot-b
+PV_STAGE_CA="$PWD/.local/two-host/stage-ca.crt" npm run verify:two-host -- --historical=1b87a98 pv-pilot-a pv-pilot-b
 ```
 
 A successful run prints the receipt fingerprint, agreed option, counts of distinct hosts and owner consoles, journal entries after retry, and the observer’s 404. Each console shows its peer’s display name. Both see the same request ID and proposal reference. The original agents use the same reference to resolve the chosen option locally. Browser profiles, pairing codes and connector credentials created by the harness are temporary. Both SSH forwards close when the seat processes exit.
