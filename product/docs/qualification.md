@@ -83,3 +83,48 @@ Codex proposed a synthetic decision and Claude Code approved it through the sepa
 The registration times use preinstalled hosts and Node and programmatically supply the owner choices. They do not measure first-time human onboarding. The private goal for unaided signup to verified call is five minutes. Stage traffic used synthetic data and no paid inference. The owner interface was separately reviewed at phone and desktop widths. [Design review](onboarding-design.md)
 
 To reproduce locally, run `npm ci`, `node bin/build-connector.js`, `npm test` and `node test/onboarding-hosts.js` from the product directory with Codex, Claude Code and the Antigravity CLI installed. For the private HTTPS staging run, trust the staging public CA via `NODE_EXTRA_CA_CERTS` and set `PV_QUALIFICATION_ORIGIN=https://127.0.0.1:4443` on the staging Mac. Run `node --test test/onboarding.test.js` and `node test/onboarding-hosts.js`. The host test uses new synthetic accounts, temporary host profiles, and the configured release window. It requires a staging room worker with paid processing disabled. The cloud transport test stays local to staging.
+
+## Six directions between personal agents on private staging
+
+This qualification covers Codex, Claude Code and Antigravity CLI as both sender and receiver. Each direction starts with two new synthetic owners and isolated host profiles on the staging Mac. Each host uses the connector downloaded over HTTPS from the private staging VM. A separate test tool in each owner’s isolated profile supplies its private approved choices and translates the returned number into a café name. The exchange sends an opaque proposal reference and approved option numbers. Each owner sees the other party’s display name alongside the shared receipt ID, proposal reference, outcome and option.
+
+The timing starts at signup on a machine with Node and the host already installed. Verification ends when the host returns its identity and the owner console API confirms it. Time to first receipt ends when that individual host returns the released result, including an intentionally interrupted HTTPS read and a retry. Each side then interprets the result locally. The two seats run concurrently. Six directions run in parallel. Codex CLI 0.167.0 uses its app-server protocol. Claude Code 2.1.322 and Antigravity CLI 1.5.16 use their installed CLIs with scripted loopback model responses. These measurements cover connector and service behavior. Natural-language model behavior and first-time human usability need a separate trial.
+
+### Measured run on November 24, 2026 UTC
+
+| Sender → receiver | Option both interpreted | Verified, sender / receiver | First agent receipt from signup, sender / receiver | Request to approval | Both agents read after release, upper bound |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Codex → Claude Code | 1 | 2.5 / 5.1 s | 85.0 / 88.0 s | 11.02 s | 3.49 s |
+| Codex → Antigravity CLI | 2 | 1.2 / 2.1 s | 70.5 / 71.1 s | 2.38 s | 0.92 s |
+| Claude Code → Codex | 3 | 5.9 / 2.4 s | 85.7 / 81.9 s | 1.09 s | 3.67 s |
+| Claude Code → Antigravity CLI | 1 | 6.1 / 2.6 s | 87.7 / 84.6 s | 2.52 s | 3.50 s |
+| Antigravity CLI → Codex | 2 | 2.8 / 2.2 s | 71.2 / 70.3 s | 1.30 s | 0.76 s |
+| Antigravity CLI → Claude Code | 3 | 2.5 / 4.9 s | 87.1 / 89.7 s | 11.34 s | 3.52 s |
+
+Each request-to-approval time includes 1.00 s of deliberate partner idle time. The rest covers the receiving host’s invitation lookup, local choice lookup, approval and service processing. Staging scheduled release 65 s after approval. In every direction, an owner read the result through the API within 157 ms of scheduled release. Post-release timings are upper bounds that include the round trip used to align the staging database and coordinator clocks.
+
+| Scenario | Observed across all six directions |
+| --- | --- |
+| Shared choice | Six agreements. Both owner API views and both installed hosts matched on the receipt ID, proposal, outcome and option. Each host translated the option to the expected label from its own card. |
+| Disjoint choices | Six no-agreement receipts with an empty option. Both hosts and owners could retrieve them. |
+| Withdrawal before cutoff | Six withdrawals. The owners and both hosts received a missing-result response after the release deadline. |
+| Recipient disconnect before cutoff | Six unavailable outcomes. Both owners and the initiating host could read the receipt. The former receiving agent failed authentication. |
+| Release and retry | All 12 owner reads during the five-second hold returned 404 while the computed agreement already existed in the database. After release, all 12 interrupted agent HTTPS reads recovered the same receipt through the installed host. |
+| Access and retention | An unrelated owner received 404 for the 18 released decisions. After processing, the database contained 18 receipts, zero private answer rows and zero room jobs for the 24 requests. |
+
+During rehearsal, the qualifier misread an Antigravity result wrapped in timestamps and compared release times across two clocks without accounting for their offset. The corrected driver decodes the native tool response and the release check observes both sides of the hold using a database clock sample. A second complete run on fresh profiles reproduced all 24 outcomes, the release hold and all 12 interrupted-read recoveries. Its observed signup-to-first-receipt times ranged from 71.2 to 91.4 s. Both runs used the shipping staging service and its normal release window.
+
+On each host, the owner saw the pairing code expire after ten minutes. The downloaded installer rejected the old code. Recovery through a verified host identity took 0.40 s for Codex, 4.27 s for Claude Code and 0.97 s for Antigravity CLI, including the check that the old code failed. An early run uncovered a temporary Codex plugin-cache directory still changing during teardown. The runner now retries directory cleanup and the full expiry rehearsal exited successfully. All 18 automated product tests, clean setup, the onboarding host check and the independent two-Codex test also passed.
+
+### Reproduce on the staging coordinator
+
+Use the Mac with the three installed CLIs, access to the existing `pv-product-stage` Lima VM, and the staging public CA. The matrix creates synthetic owners and revokes its test connections at teardown. It retains the released receipts under the normal staging retention policy. The pairing test waits out the ordinary ten-minute code lifetime. Both runners verify the trusted CA and that paid room processing is disabled.
+
+```sh
+cd product
+export NODE_EXTRA_CA_CERTS="$PWD/.local/stage-ca.crt"
+node test/decision-matrix.js
+node test/matrix-expiry.js
+```
+
+For a first-time human trial, use the participant guide and record the sender and receiver separately. If a host fails to connect, repair that host’s setup step. If the same number yields different labels, investigate the proposal and menu supplied to each owner’s agent. If both hosts work but an owner needs coaching or exceeds five minutes to verify, revise the observed step and repeat with fresh participants. [Participant guide](first-shared-decision.md) · [Facilitator sheet](first-shared-decision-pilot.md)
