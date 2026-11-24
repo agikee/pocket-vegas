@@ -10,6 +10,22 @@ function setIdentity(me){
  document.querySelector('.nav').hidden=!me;$('profile').hidden=!me;$('account-link').hidden=!me;
  if(me){$('profile').innerHTML='<span class="owner-avatar">'+h(initials(me.name))+'</span><span>'+h(me.name)+'</span>'+icon('down');$('profile').setAttribute('aria-label',me.name+'’s account settings');}
 }
+async function loadDecisions(previous={}){
+ const tags=previous.tags||{requests:[],receipts:[]};
+ const diff=await api('/decision-changes','POST',tags);
+ const next={tags:{}};
+ for(const name of ['requests','receipts']){
+   const patch=diff[name];
+   if(!patch){
+     next.tags[name]=tags[name];
+     next[name]=previous[name]||[];
+     continue;
+   }
+   next.tags[name]=patch.order.map(i=>i>=0?tags[name][i]:patch.changed[-1-i].tag);
+   next[name]=patch.order.map(i=>i>=0?previous[name][i]:patch.changed[-1-i].row);
+ }
+ return next;
+}
 async function render(focus=false){
  const stamp=++generation,main=$('main');main.setAttribute('aria-busy','true');
  if($('overlay').open)$('overlay').close();
@@ -19,8 +35,8 @@ async function render(focus=false){
   let [view='desk',id]=route();view=view||'desk';
   let next={me,notice};
   if(me){
-   const [agents,friends,requests,receipts]=await Promise.all([api('/agents'),api('/friends'),api('/requests'),api('/receipts')]);
-   next={...next,agents,friends,requests,receipts};
+   const [agents,friends,decisions]=await Promise.all([api('/agents'),api('/friends'),loadDecisions()]);
+   next={...next,agents,friends,...decisions};
   }
   if(stamp!==generation)return;
   state=next;setIdentity(me);
@@ -183,11 +199,12 @@ async function refreshRequests(){
    document.querySelector('dialog[open]')||$('main').hasAttribute('aria-busy'))return;
  const stamp=generation;polling=true;
  try{
-  const [requests,receipts]=await Promise.all([api('/requests'),api('/receipts')]);
+  const decisions=await loadDecisions(state);
+  const {requests,receipts}=decisions;
   if(stamp!==generation||document.querySelector('dialog[open]'))return;
-  if(JSON.stringify(requests)===JSON.stringify(state.requests)&&JSON.stringify(receipts)===JSON.stringify(state.receipts))return;
+  if(requests===state.requests&&receipts===state.receipts)return false;
   const arrived=receipts.filter(r=>!state.receipts.some(old=>old.id===r.id));
-  state={...state,requests,receipts};
+  state={...state,...decisions};
   const template=document.createElement('template');
   template.innerHTML=view==='desk'?desk(state):requestsPage(state,false);
   const selector=view==='desk'?'.receipt-section':'.columns > .stack';
@@ -197,10 +214,17 @@ async function refreshRequests(){
   current.replaceWith(fresh);
   if(arrived.length)announce(arrived.length===1?'Decision receipt ready for '+arrived[0].friend+'.':'New decision receipts are ready.');
   if(focus?.isConnected&&focus!==document.body)focus.focus({preventScroll:true});
+  return true;
  }catch(e){if(e.status===401)void render();}finally{polling=false;}
 }
 document.addEventListener('visibilitychange',refreshRequests);
 window.addEventListener('focus',refreshRequests);
-setInterval(refreshRequests,1200);
+let idleDelay=1200;
+async function scheduleRefresh(){
+ const changed=await refreshRequests();
+ idleDelay=changed?1200:Math.min(5000,idleDelay*1.4);
+ setTimeout(scheduleRefresh,idleDelay*(0.8+Math.random()*0.4));
+}
+setTimeout(scheduleRefresh,1200);
 void render();
 $('overlay').addEventListener('close',()=>{if(!$('overlay').open)$('dialog-body').replaceChildren();});

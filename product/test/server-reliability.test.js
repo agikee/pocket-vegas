@@ -1,0 +1,50 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { enrolled } from './enrolled.js';
+
+test('health detects worker stalls and an overdue queue without exposing requests',async t=>{
+  const x=await enrolled(t);
+  const health=()=>x.a.raw('/health');
+  assert.deepEqual(await health(),{status:503,data:{ready:false}});
+  await x.pools.decision.query('SELECT pv.beat()');
+  assert.equal((await health()).status,200);
+  const {id}=await x.propose();
+  await x.approve(id);
+  await x.pools.admin.query("UPDATE pv.requests SET cutoff=now()-interval '10 seconds' WHERE id=$1",[id]);
+  assert.equal((await health()).status,503);
+  await x.pools.decision.query('SELECT pv.decide()');
+  assert.equal((await health()).status,200);
+  await assert.rejects(x.pools.api.query('SELECT * FROM pv.decision_health()'),{code:'42501'});
+});
+
+test('authorized delta reads follow changes and withdrawals survive an interrupted acknowledgement',async t=>{
+  const x=await enrolled(t);
+  const empty={requests:[],receipts:[]};
+  const changes=(client,tags)=>client.call('/decision-changes','POST',tags);
+  const {id}=await x.propose();
+  const first=await changes(x.a,empty);
+  const tags={...empty,requests:[first.requests.changed[0].tag]};
+  assert.deepEqual(await changes(x.a,tags),{requests:null,receipts:null});
+  assert.deepEqual((await changes(x.third,tags)).requests,{order:[],changed:[]});
+  await x.approve(id);
+  const route='/requests/'+id+'/approval', action={decision:'withdraw',revision:2};
+  // Discard the committed reply exactly as a client losing the acknowledgement would.
+  await x.agentA.api.call(route,'PUT',action);
+  assert.deepEqual(await x.agentA.api.call(route,'PUT',action),{withdrawn:true});
+  assert.equal((await x.agentB.api.raw(route,'PUT',action)).status,409);
+  const diff=await changes(x.a,tags);
+  assert.equal(diff.requests.changed[0].row.status,'withdrawn');
+  assert.equal(diff.receipts,null);
+});
+
+test('parallel admissions enforce a per-agent limit and still allow replay and cancellation',async t=>{
+  const x=await enrolled(t);
+  const saved=await x.propose();
+  for(let i=1;i<127;i++)await x.propose();
+  const attempt=()=>x.agentA.api.raw('/requests','POST',{...saved.terms,key:crypto.randomUUID()});
+  const final=await Promise.all([attempt(),attempt()]);
+  assert.deepEqual(final.map(r=>r.status).sort(),[200,429]);
+  assert.equal((await x.agentA.api.call('/requests','POST',saved.terms)).id,saved.id);
+  await x.agentA.api.call('/requests/'+saved.id+'/approval','PUT',{revision:1,decision:'withdraw'});
+  await x.propose();
+});

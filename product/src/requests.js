@@ -27,6 +27,15 @@ async function checkReplay(db,id,agent,accepted){
   // After release the inputs have been erased. A replay can only retrieve the original ID.
   if(before)ensure(JSON.stringify(before.options)===JSON.stringify(accepted),409,'key_conflict');
 }
+// Serialize admissions for one connection across API replicas. Released and
+// cancelled work has no answers. Expired pending work stops counting immediately.
+async function admit(db, agent) {
+  await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,4))',[agent]);
+  const {rows}=await db.query(`SELECT 1 FROM pv.answers a JOIN pv.requests r ON r.id=a.request_id
+    WHERE a.agent_id=$1 AND (r.status='approved' OR r.status='pending' AND r.expires_at>now())
+    LIMIT 1 OFFSET 127`,[agent]);
+  ensure(!rows.length,429,'outstanding_request_limit');
+}
 async function create(db,actor,b,timing){
   ensure(actor.agent,403,'agent_required');
   fields(b,['key','friend','proposal','optionCount','accepted']);
@@ -42,6 +51,7 @@ async function create(db,actor,b,timing){
   const f=await relationship(db,actor.owner,friend,true);ensure(f.state==='accepted',403,'invitation_disabled');
   await invitation(db,f.id,f.peer_id);
   const sender=await seat(db,actor.owner,actor.agent.id);
+  await admit(db,actor.agent.id);
   const request=await row(db,`INSERT INTO pv.requests(key,friend,proposal,option_count,sender,recipient,agent_a,consent_a,expires_at)
     VALUES($1,$2,$3,$4,$5,$6,$7,$8,clock_timestamp()+$9*interval '1 second') RETURNING id`,
     [key,friend,proposal,count,actor.owner,f.peer_id,actor.agent.id,sender.consent_rev,timing.intakeSeconds]);
@@ -60,6 +70,8 @@ async function approve(db,actor,id,b,timing){
     if(decision==='approve'&&r.status==='approved'&&actor.owner===r.recipient&&r.agent_b===actor.agent.id){
       await checkReplay(db,id,actor.agent.id,accepted);return {approved:true};
     }
+    if(decision==='withdraw'&&r.status==='withdrawn'&&r.withdrawn_by===actor.owner&&
+       r.withdrawing_agent===(actor.agent?.id??null))return {withdrawn:true};
     if(decision==='decline'&&r.status==='declined'&&actor.owner===r.recipient)return {declined:true};
   }
   current(r.revision,b.revision);
@@ -71,12 +83,16 @@ async function approve(db,actor,id,b,timing){
   }
   if(decision!=='approve'){
     const status=decision==='withdraw'?'withdrawn':'declined';
-    await db.query('UPDATE pv.requests SET status=$2,revision=revision+1 WHERE id=$1',[id,status]);
+    const withdrawing=decision==='withdraw';
+    await db.query(`UPDATE pv.requests SET status=$2,revision=revision+1,
+      withdrawn_by=$3,withdrawing_agent=$4 WHERE id=$1`,
+      [id,status,withdrawing?actor.owner:null,withdrawing?(actor.agent?.id??null):null]);
     await db.query('DELETE FROM pv.answers WHERE request_id=$1',[id]);return {[status]:true};
   }
   await invitation(db,r.friend,r.recipient);
   const sender=await seat(db,r.sender,r.agent_a),recipient=await seat(db,r.recipient,actor.agent.id);
   ensure(sender.consent_rev===r.consent_a,409,'consent_required');
+  await admit(db,actor.agent.id);
   await db.query(`UPDATE pv.requests SET status='approved',revision=revision+1,agent_b=$2,consent_b=$3,
     cutoff=statement_timestamp()+$4*interval '1 second',release_at=statement_timestamp()+$5*interval '1 second' WHERE id=$1`,
     [id,actor.agent.id,recipient.consent_rev,timing.decisionSeconds,timing.releaseSeconds]);

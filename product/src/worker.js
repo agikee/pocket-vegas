@@ -23,14 +23,26 @@ if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){
     totals.turns+=m.turns;
     if(m.startupMs){totals.guestStarts++;totals.guestStartupMs+=Math.round(m.startupMs);totals.guestRssBytes+=m.rss;}
   };
-  const work=role==='decision'?()=>decideDue(pool):async()=>Number(await runNextRoom(pool,{signal:lifetime.signal,onMetrics}));
+  async function decisionBatch(){
+    const {rows}=await pool.query('SELECT pv.decide_due(16) AS id');
+    if(rows.length){
+      const sample=await row(pool,'SELECT pv.batch_lag_ms($1) AS lag',[rows.map(job=>job.id)]);
+      totals.maxReceiptLateMs=Math.max(totals.maxReceiptLateMs||0,Math.ceil(sample.lag));
+    }
+    return rows.length;
+  }
+  const work=role==='decision'?decisionBatch:async()=>Number(await runNextRoom(pool,{signal:lifetime.signal,onMetrics}));
   const concurrency=Number(process.env.PV_WORKER_CONCURRENCY||4);
   if(!Number.isInteger(concurrency)||concurrency<1||concurrency>64)throw Error('Invalid worker concurrency');
   async function loop(index){
     const idleMs=200;
-    let maintenance=0,retryMs=idleMs;
+    let maintenance=0,heartbeat=0,retryMs=idleMs;
     while(!lifetime.signal.aborted){
       try{
+        if(role==='decision'&&index===0&&Date.now()>heartbeat){
+          await pool.query('SELECT pv.beat()');
+          heartbeat=Date.now()+3000;
+        }
         if(role==='decision'&&index===0&&Date.now()>maintenance){await pool.query('SELECT pv.reap()');maintenance=Date.now()+60000;}
         const processed=await work();
         retryMs=idleMs;

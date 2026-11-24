@@ -28,11 +28,15 @@ export async function commands(db,who,method,path,b) {
     const a=await row(db,'SELECT * FROM pv.agents WHERE id=$1 AND owner_id=$2 AND token_hash IS NOT NULL AND revoked_at IS NULL FOR SHARE',[agent,who.owner]);
     ensure(a,409,'connect_agent');
     const fingerprint=digest(JSON.stringify([agent,intent]));
+    await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,5))',[agent]);
     const old=await row(db,'SELECT * FROM pv.commands WHERE id=$1',[id]);
     if(old){ensure(old.owner_id===who.owner&&old.fingerprint===fingerprint,409,'key_conflict');return {id};}
     const required={grant:'access',friends:'friends',inspect:'friends',receipt:'receipts'}[intent.op];
     ensure(a.scopes.includes(required),403,'scope_required');
     if(intent.op==='grant')ensure(a.access_friend===intent.friend&&a.access_fields.includes(intent.field) ,403,'delegation_limit');
+    const {rowCount}=await db.query(`SELECT 1 FROM pv.commands WHERE agent_id=$1
+      AND finished_at IS NULL AND expires_at>now() LIMIT 1 OFFSET 127`,[agent]);
+    ensure(rowCount===0,429,'outstanding_command_limit');
     const inserted=await row(db,'INSERT INTO pv.commands(id,owner_id,agent_id,intent,fingerprint) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING RETURNING id',[id,who.owner,agent,intent,fingerprint]);
     if(!inserted){const replay=await row(db,'SELECT owner_id,fingerprint FROM pv.commands WHERE id=$1',[id]);ensure(replay.owner_id===who.owner&&replay.fingerprint===fingerprint,409,'key_conflict');}
     return {id};

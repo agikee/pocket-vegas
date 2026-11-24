@@ -16,12 +16,13 @@ try {
       if (previous.hash !== hash) throw new Error('Applied migration changed: ' + name);
       continue;
     }
+    const start=performance.now();
     await db.query('BEGIN');
     try {
       await db.query(sql);
       await db.query('INSERT INTO pv.migrations(name,hash) VALUES($1,$2)',[name,hash]);
       await db.query('COMMIT');
-      console.log('Applied ' + name);
+      console.log('Applied '+name+' in '+Math.ceil(performance.now()-start)+' ms');
     } catch (error) { await db.query('ROLLBACK'); throw error; }
   }
 } finally {

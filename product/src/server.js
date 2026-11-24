@@ -1,3 +1,4 @@
+import { decisionChanges } from './decision-changes.js';
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
@@ -37,7 +38,9 @@ export function createApp({pool,origin,extra,timing}) {
       const b=method==='GET'?undefined:await readBody(req);
       let result;
       if(path==='/notice'&&method==='GET') result={data:notice};
-      else if(path==='/health'&&method==='GET'){await pool.query('SELECT 1');result={data:{ready:true}};}
+      else if(path==='/health'&&method==='GET'){const health=await pool.query('SELECT pv.receipts_ready() AS ready');
+        const ready=health.rows[0].ready;
+        result={status:ready?200:503,data:{ready}};}
       else if(['/signup','/login'].includes(path)&&method==='POST') result=await entry(pool,path,b,req.socket.remoteAddress,origin);
       else result=await transaction(pool,async db=>{
         if(path==='/pair'&&method==='POST')return {data:await pair(db,b)};
@@ -52,14 +55,16 @@ export function createApp({pool,origin,extra,timing}) {
         const a=/^\/agents(?:\/([^/]+))?$/.exec(path);
         if(a)return {data:await agents(db,who,method,a[1],b)};
         if(path.startsWith('/commands')||path.startsWith('/connector/inbox'))return {data:await commands(db,who,method,path,b)};
+        if(path==='/decision-changes'&&method==='POST')return {data:await decisionChanges(db,who,b)};
         if(path==='/receipts'||path.startsWith('/receipts/')||path.startsWith('/requests'))return {data:await requests(db,who,method,path,b,timing)};
         if(extra)return {data:await extra(db,who,method,path,b,url)};
         throw new Problem(404,'not_found');
       });
-      res.writeHead(200,{'Content-Type':'application/json',...result.headers});res.end(JSON.stringify(result.data));
+      res.writeHead(result.status??200,{'Content-Type':'application/json',...result.headers});res.end(JSON.stringify(result.data));
     } catch(error) {
       const known=error instanceof Problem;
       if(!known) console.error('API request failed', /^[A-Z0-9]{5}$/.test(error?.code||'')?error.code:'internal');
+      if(error.status===429)res.setHeader('Retry-After','1');
       req.resume();res.writeHead(known?error.status:503,{'Content-Type':'application/json'});res.end(JSON.stringify({error:known?error.message:'temporarily_unavailable'}));
     }
   });

@@ -18,7 +18,18 @@ try {
     const api=await agentApi(file);
     if(cmd==='serve'){
       const receive=await receiptSink(file);
-      for(;;){try{await poll(api);await deliver(api,receive);}catch(error){if(error.status===401)throw error;}await delay(500);}
+      let waitMs=500;
+      for(;;){
+        try{
+          const commands=await poll(api);
+          const receipts=await deliver(api,receive);
+          waitMs=commands+receipts>0?500:Math.min(5000,waitMs*1.5);
+        }catch(error){
+          if(error.status===401)throw error;
+          waitMs=Math.min(30000,Math.max(1000,waitMs*2));
+        }
+        await delay(waitMs*(0.8+Math.random()*0.4));
+      }
     }else if(cmd==='chat'){
       let intent;
       try{intent=interpret(args.join(' '),[]);}catch(error){if(error.message!=='choose_exact_friend')throw error;

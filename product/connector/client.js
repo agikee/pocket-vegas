@@ -29,15 +29,17 @@ export async function agentApi(file) {
 }
 export async function poll(api) {
   const jobs=await api('/connector/inbox');
+  let completed=0;
   for(const job of jobs) {
     let outcome='done',reference=null;
     try{
       const result=await perform(api,job.intent,job.id);reference=result.request?.id??result.receipt?.id??null;
     }catch(error){
-      if(!error.status || error.status>=500) continue;
+      if(!error.status || error.status===429 || error.status>=500) continue;
       outcome=error.status===409?'conflict':error.status===403?'denied':'unavailable';
     }
     await api('/connector/inbox/'+job.id,'PUT',{outcome,reference});
+    completed++;
   }
-  return jobs.length;
+  return completed;
 }
