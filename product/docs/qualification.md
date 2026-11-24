@@ -1,6 +1,6 @@
 # Production qualification
 
-The current release was exercised with two independently authenticated owners and two original agents. All fixtures supplied synthetic choices. Real private source systems play no role in this test.
+The original decision qualification below used two independently authenticated owners, two original agents and synthetic choices. The [one-sentence meeting qualification](#one-sentence-meetings-on-private-staging) also used a real, isolated scheduling provider with synthetic accounts.
 
 | Check | Observed result |
 | --- | --- |
@@ -136,3 +136,26 @@ A disposable rehearsal exercised the staging Mac handoff using two separate brow
 The two guest agents submitted synthetic choices. After scheduled release, both agents and both owner consoles returned the same receipt and option 2. Codex used its app-server interface. Claude Code used a scripted loopback model response. The rehearsal used zero paid inference. Both rehearsal connections were revoked and their temporary profiles removed. Both participant seats separately passed their interactive terminal and staging checks and were left unpaired.
 
 First-time owner timing, need for coaching, and understanding of the privacy boundary remain open. The facilitator has separate role cards and a blank observation sheet. Hosts will need authorized access in their respective guest profiles for the live natural-language session. [Launch the staging seats](operations.md#launch-the-private-staging-seats)
+
+## One-sentence meetings on private staging
+
+On November 24, 2026 UTC, a Claude Code 2.1.322 sender and a Codex CLI 0.167.0 receiver used separate temporary host profiles on the staging coordinator. The PocketVegas API, decision worker and room supervisor ran in the private Linux staging VM. Nextcloud 32.0.15 ran on an internal-only network and delivered invitations between two synthetic principals. The connector served over private HTTPS matched the local production build, SHA-256 `83f320edc7dd729445ed0839a8023230a08219f0909424f0614c599906816cf2`.
+
+| Check | Evidence |
+| --- | --- |
+| One sentence and offline delivery | Claude Code received “Schedule a meeting for tomorrow at 3 PM with Robin” verbatim. A scripted loopback Messages endpoint parsed the actual user message and called the registered scheduling tool. The sender resolved the next 3 PM in Los Angeles for its configured 30 minutes. Codex was stopped. A second submission reused the first request. Starting Codex delivered the sealed proposal to its connector and triggered Robin’s availability check without a recipient prompt or manual approval. |
+| Private decision | The shipping room supervisor launched two disposable Linux guests for two authorized requests. Each completed four scripted provider turns. The inputs contained the speaking delegate’s approved option numbers and preceding room dialogue. A synthetic private phrase was repeated within each room. The ordinary decision worker released two receipts. No paid host or room inference was used. |
+| Agreement and booking | Both owners still saw **Agreed** after Nextcloud committed the organizer event and the test relay dropped the successful response. Readback from Nextcloud let the initiating connector confirm **Booked**. Both installed hosts then read that status. There was one organizer creation request, one matching organizer event and one matching event on Robin’s calendar. Retrying the original sentence recovered the same request. |
+| Decline | A private event on Robin’s calendar blocked the second proposed time. Both hosts saw **Declined**. Independent calendar queries found zero invitations for that request. |
+| Revocation | Disconnecting the selected receiver while a third request was queued made it **Unavailable**. The old credential failed its native host check. Neither owner’s calendar contained an invitation. |
+| Retained data | After ordinary worker cleanup the three requests had two receipts, zero submitted answers, zero encrypted envelopes and zero room jobs. The owner-facing meeting projections excluded the private event title and the room phrase. The qualification inspects the synthetic request, routing, receipt, answer and room-job rows for those markers. |
+
+This tests the native host tools and the supplied sentence grammar. Unrestricted model interpretation and an uncoached human trial remain unmeasured. The no-key staging service uses a test-only, in-process scripted provider for the two named rooms. The runner verifies the sandbox inputs and counts guest exits. The external system that stored and delivered the synthetic events was Nextcloud. No production system or real invitee participated.
+
+A pre-upgrade restore drill preserved 264 historical receipts. A separate comparison with the original protected snapshot confirmed that all 114 owner identities and 39 friendships survived the migration. The 34 product tests passed. The clean-install check started all three services, preserved their process IDs on repeated startup, and preserved the authenticated owner across a restart. Local coverage also exercises intake expiry, permission revocation during a room turn, concurrent booking retries and ambiguous names. The desktop and phone owner journey is recorded in the [design review](design-review.md).
+
+Two fresh runs (`ee2b2b2aef2d` and `0fd24ede3175`) reproduced the same host outcomes, guest counts, receipts and one-invitation result. The repeated run checked the retained synthetic rows locally so neither private marker had to be supplied to a database query.
+
+The Dots OAuth transport has local protocol coverage. A real dot’s unattended receipt and booking remain unverified because there is no test account or approved provider-reachable endpoint. The current hosted connection can read authorized status. Private availability and scheduling require a configured owner-side connector.
+
+[Owner setup, Dots instructions and staging reproduction](one-sentence-meetings.md)

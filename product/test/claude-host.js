@@ -7,7 +7,7 @@ import { once } from 'node:events';
 import assert from 'node:assert/strict';
 
 const exec=promisify(execFile);
-export async function claudeTool(profile,env,name,tool,args={},expectedError=false){
+export async function claudeTool(profile,env,name,tool,args={},expectedError=false,utterance){
   let result,dispatched=false,requestError;
   const qualified='mcp__'+name+'__'+tool;
   const server=createServer(async(req,res)=>{
@@ -17,7 +17,16 @@ export async function claudeTool(profile,env,name,tool,args={},expectedError=fal
       if(req.url.includes('count_tokens')){res.writeHead(200,{'Content-Type':'application/json'});res.end('{"input_tokens":20}');return;}
       const toolResult=(input.messages||[]).flatMap(m=>Array.isArray(m.content)?m.content:[]).find(part=>part.type==='tool_result'&&part.tool_use_id==='toolu_pvcheck');
       const use=!toolResult&&!dispatched&&input.tools?.some(t=>t.name===qualified);
-      if(use)dispatched=true;
+      if(use){
+        dispatched=true;
+        if(utterance){
+          const texts=input.messages.filter(m=>m.role==='user').flatMap(m=>
+            typeof m.content==='string'?[m.content]:m.content.filter(p=>p.type==='text').map(p=>p.text));
+          const spoken=texts.find(s=>s.trim()===utterance.text);
+          assert.ok(spoken,'The original owner sentence reached the native host');
+          args=utterance.parse(spoken);
+        }
+      }
       if(toolResult){
         const data=toolResult.content;
         const body=Array.isArray(data)?data.find(p=>p.type==='text')?.text:data;
@@ -36,7 +45,7 @@ export async function claudeTool(profile,env,name,tool,args={},expectedError=fal
   });
   server.listen(0,'127.0.0.1');await once(server,'listening');
   try{
-    await exec('claude',['-p','Use the PocketVegas '+tool+' tool once.','--model','sonnet','--output-format','json','--no-session-persistence','--tools','','--allowedTools',qualified],
+    await exec('claude',['-p',utterance?.text??'Use the PocketVegas '+tool+' tool once.','--model','sonnet','--output-format','json','--no-session-persistence','--tools','','--allowedTools',qualified],
       {cwd:profile,env:{...env,ANTHROPIC_BASE_URL:'http://127.0.0.1:'+server.address().port,ANTHROPIC_API_KEY:'private-loopback-fixture',
         CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:'1',DISABLE_TELEMETRY:'1',ENABLE_TOOL_SEARCH:'false'},timeout:35000,maxBuffer:1024*1024});
     if(requestError)throw requestError;

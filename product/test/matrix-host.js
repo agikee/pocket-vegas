@@ -47,12 +47,12 @@ function install(script, seat, code) {
     proc.stdin.end(code + '\n');
   });
 }
-export async function newSeat(root, label, host) {
+export async function newSeat(root, label, host, displayName = 'Pilot ' + label) {
   const profile = join(root, label);
   await mkdir(profile);
   const who = client(origin),
     start = Date.now(),
-    owner = await who.signup('Pilot ' + label);
+    owner = await who.signup(displayName);
   const agent = await who.call('/agents', 'POST', {
     name: 'Pilot ' + host,
     host,
@@ -68,7 +68,7 @@ export async function newSeat(root, label, host) {
   };
   return { profile, env, who, owner, host, agent, start, stop: async () => {} };
 }
-export async function startSeat(seat, script, { expired = false } = {}) {
+export async function startSeat(seat, script, { expired = false, privateCard = true } = {}) {
   if (expired) {
     const listing = await seat.who.call('/agents');
     assert.equal(listing.find((a) => a.id === seat.agent.id).state, 'expired');
@@ -87,7 +87,7 @@ export async function startSeat(seat, script, { expired = false } = {}) {
   );
   const name = 'pocketvegas-' + seat.agent.id.slice(0, 12);
   const card = join(seat.profile, 'choices.json');
-  if (!expired) {
+  if (!expired && privateCard) {
     const entry = fileURLToPath(new URL('./matrix-seat-card.js', import.meta.url));
     const args = [entry, card],
       options = { cwd: seat.profile, env: seat.env, stdio: 'pipe' };

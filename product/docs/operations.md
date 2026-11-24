@@ -22,7 +22,7 @@ The local setup command needs Node 22 or later. The download includes its depend
 
 Hosted platforms need a reachable HTTPS endpoint. Dots and Muse await live host qualification. Both setup actions are disabled in a loopback console. The service builds both downloads during local startup and image creation. To rebuild manually, run `node bin/build-connector.js` from the product directory after dependencies are installed.
 
-For a first shared decision with a partner, follow the [participant walkthrough](first-shared-decision.md). The [facilitator sheet](first-shared-decision-pilot.md) contains the private role cards and timing checkpoints.
+For a meeting by name, follow [Schedule a meeting from your own agent](one-sentence-meetings.md). For a generic decision with a shared menu, follow the [participant walkthrough](first-shared-decision.md). The [facilitator sheet](first-shared-decision-pilot.md) contains the private role cards and timing checkpoints.
 
 ### Launch the private staging seats
 
