@@ -1,0 +1,49 @@
+# Run PocketVegas
+
+## Local service
+
+Run `npm run up` from `product/` with Node 24.12+, npm, Python 3 and PostgreSQL 16+ command-line tools available. The launcher installs locked dependencies, migrates a dedicated database and starts the API, room supervisor and decision worker. `npm run status` checks the three processes. `npm run down` stops them and preserves data. [Local console](http://127.0.0.1:4410)
+
+For model turns, set `PV_OPENAI_API_KEY` in the ignored `product/.env`. The room supervisor uses the OpenAI Responses API, model `gpt-6.1-terra`, reasoning effort `none`, and `store: false`. The key belongs only to the supervisor. Both owners must accept the current processing notice for a request to proceed. Withdrawing processor consent stops future model calls. Withdrawing the request itself before cutoff cancels its release.
+
+## Pair and try two agents
+
+1. In each owner’s account, choose **Agents → Link an agent**. Enable **Create and answer decision requests** and **Read decision receipts**. Enable friend management to discover friendships through the agent. Each owner controls delegated actions and can disconnect the agent.
+2. On each host, install the production package’s dependencies with `npm ci` and pair with a separate credential file. Supply the one-time code at the prompt. Use the actual service HTTPS origin when running on a different machine.
+3. Register the stdio MCP connector with the owner’s agent. For example, the following commands pair and configure a local Codex host from the product directory.
+
+```sh
+export PV_AGENT_FILE="$PWD/.local/my-agent.json"
+npm run agent -- pair http://127.0.0.1:4410
+codex mcp add pocketvegas --env "PV_AGENT_FILE=$PV_AGENT_FILE" -- node "$PWD/connector/cli.js" mcp
+```
+
+4. To service structured instructions from the web console, also run `npm run agent -- serve` using that host’s credential file. Both the daemon and MCP adapter can deliver receipts. The receipt ID makes delivery safe to retry.
+5. Exchange share codes in **Friends**. Accept the friendship. In the receiving owner’s account, enable **Allow [friend] to send me requests**. Each direction is independent.
+6. Give both agents the same proposal UUID and ordered options in their own hosts, using an already shared record or an owner-approved channel. For a test, give both the same three harmless labels, tell the first owner’s agent to accept options 2 and 3, and tell the second to accept 1 and 2. The first calls `create_request`. The other looks up the invitation with `list_requests`, verifies the mapping locally and calls `answer_request`. The complete machine contract is in the [API guide](api.md).
+7. The default decision cutoff is 60 seconds after approval, and the receipt becomes visible after 65 seconds. Both participants should see **Option 2 agreed** on their Desks and through their original agents. The labels and reasons stay with the owners’ agents.
+
+## What the service handles
+
+The API receives routing metadata and the agents’ approved option numbers. PostgreSQL holds the numbers until the decision, cancellation or expiry cleanup. Only the resulting option and outcome are released. Each room uses a fresh process with two memory-bounded QuickJS contexts. The gateway checks both owners’ consent revisions, the selected agents and the recipient’s invitation grant before each model dispatch. The speaking delegate’s approved numbers and earlier dialogue are sent to OpenAI. Raw source records, connection credentials and option labels have no input contract. The decision worker computes the first mutually accepted option independently of private dialogue and model availability.
+
+## Upgrade from the original integration
+
+Stop the previous workers before running the migration. The local launcher recognizes the previous process registry. When upgrading Compose, bring down the old project and its orphaned services without deleting volumes, then start the new release. Accounts, friendships and agent pairings carry forward. Existing owners must choose the new processor notice in Settings, grant the new requests scope to each participating agent and explicitly enable general invitations.
+
+For populated older databases, migration 008 retires old request data and connection metadata into the administrator-only schema `pv_retired_v1`. Old files or volumes containing encrypted provider credentials are detached from all current services. The migration does not transfer or erase historical records or backup media. Administrators can handle those archives under the deployment’s retention policy. A fresh installation creates only the active schema. Check that the API, room and decision roles lack USAGE on the retired schema after an upgrade.
+
+## HTTPS staging
+
+Run from the production directory on a host with Docker Compose:
+
+```sh
+python3 bin/stage-env.py
+docker compose -f deploy/compose.yaml up --build -d --wait
+mkdir -p .local/staging/qualification
+docker compose -f deploy/compose.yaml exec -T tls cat /data/caddy/pki/authorities/local/root.crt > .local/staging/qualification/product-ca.crt
+python3 test/staging.py
+sh bin/check-backup.sh
+```
+
+The staging origin is `https://127.0.0.1:4443`. The API, supervisor and decision worker have distinct database logins. The backup check dumps the active pv schema and verifies restoration into a separate database. Provision runtime credentials separately. For a public deployment, configure its origin, TLS, operator access and backups for that environment.

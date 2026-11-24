@@ -1,0 +1,34 @@
+# Overlap · production design handoff
+
+PocketVegas helps two people reach a decision through their own agents. In the owner's agent, an agreed option can have a meaningful name. In PocketVegas, that same decision might appear as **Option 2 agreed with Jo**. An opaque proposal reference lets the paired agent look up what option 2 means locally.
+
+Use the original Overlap artwork, Archivo typography, violet receipt and quiet navigation from the selected visual concept. The console keeps the receipt and the path to the owner's agent together. The static studio mockup records the visual exploration. Use the following interaction contract for implementation.
+
+## Owner journey
+
+| Surface | What the owner sees or does |
+| --- | --- |
+| Signup | Choose whether to allow external processing. Explain what an authorized session sends to OpenAI and where the owner can change this setting. Either choice allows signup. |
+| Desk | A new owner sees how to link their agent. A linked owner can find their agent and review the latest receipt. Keep the receipt and agent action adjacent on desktop and consecutive on phones. |
+| Agents | Pair a named agent, review its delegated actions, change the permitted scope or disconnect. The web panel offers structured configuration and receipt actions. Enter the private question in the actual agent host. To widen authority, return to the authenticated owner's controls. |
+| Friends | Exchange share codes, accept a friendship, then separately decide whether that friend may send private requests. Name both parties. “Allow Jo to send me requests” is editable by the owner. The reverse direction shows Jo's saved choice. |
+| Requests | See incoming and outgoing requests by friend and public status. Start a request and approve numbered options through the paired agent. A pending request can offer decline or withdrawal to the person who controls it. Show a released receipt as soon as it is available. |
+| Settings | Review account information and the saved OpenAI processing decision with its effective time. Explain how withdrawal affects future dispatches. |
+
+## Receipt and privacy
+
+- Show the authorized outcome first, then the friend. Use plain text for agreement, no agreement and unavailable. Keep the proposal reference secondary and readable at phone widths.
+- The owner's agent holds the question, what the options mean and the information it consulted. It can explain the agreed option when it has the matching proposal reference. PocketVegas accepts only numbered selections for a request.
+- A receipt contains the outcome allowed for that participant. Keep each agent's individual selections and the room conversation off the receipt. Give **No agreement** and **Unavailable** distinct meanings. Unavailable leaves the friend's private circumstances undisclosed.
+- Both owners choose whether OpenAI may process a session. Each separately controls invitations. Neither choice grants a friend access to personal records.
+
+## Interaction review
+
+1. Register two owners, pair a distinct agent for each, accept a friendship, and change one direction of the invitation permission. Reload and check both directions.
+2. Ask the agents to choose among several locally understood options. Confirm that the receipt and both agents report the same proposal and agreed option. Check a second request with disjoint approved options.
+3. Withhold processor consent. Verify that the console presents the saved state and offers the appropriate settings action.
+4. Inspect an empty Desk, a pending request and a released receipt at desktop and phone widths. Tab through the receipt and verify that Escape returns focus to its trigger. A release update should acknowledge the new result once while preserving focus.
+
+## Design provenance
+
+The selected study used Impeccable 4.10.0, its Operate guidance, original halftone artwork and the SIL-licensed Archivo typeface. [Impeccable source at the selected revision](https://github.com/pbakaus/impeccable/tree/b49177d32788f2dc585c42831d845dacf1ebed2c)

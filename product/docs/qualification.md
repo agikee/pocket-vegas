@@ -1,0 +1,18 @@
+# Production qualification
+
+The current release was exercised with two independently authenticated owners and two original agents. All fixtures supplied synthetic choices. Real private source systems play no role in this test.
+
+| Check | Observed result |
+| --- | --- |
+| Identity and permissions | New accounts, pairing and revocation, directional invitations, revision conflicts and processor consent survived API restarts. |
+| Input boundary | An authenticated caller received 404 on the retired endpoints. Extra context, text or title fields and invalid or repeated option numbers were rejected. The API derived the submitting agent from its credential. |
+| Two-agent release | The initiating agent accepted 2 and 3, and the recipient accepted 1 and 2. Both owners and their pinned agents could read option 2 after release. The unrelated owner and a different connection could not retrieve the result. Delivery retries created one journal entry. |
+| Room and decision | Four scripted turns ran inside a fresh guest. A synthetic marker appeared in private dialogue and was absent from the database dump and released result. A consent change stopped further dispatches. Withdrawal, disjoint choices, a lost guest process and revocation of invitations produced the expected outcomes. |
+| Frontend | Desktop and mobile browser sessions used real pairings and scopes. Both opened the released receipt and read it back through their original agent. The independent designer checked keyboard and narrow-screen layouts. [Review](design-review.md) |
+| Setup | A clean copy started all three application processes, an idempotent restart preserved their PIDs, and a down/up cycle restored the test owner’s session. |
+| External agent adapter | Two separate Codex app-server hosts created, approved and retrieved an agreed option through MCP. |
+| Live model | Two consenting synthetic owners ran four real OpenAI Terra turns with reasoning effort set to none. The room took 6.92 seconds. Both owners and both original agents could retrieve the agreed result, and an unrelated owner was denied. |
+| HTTPS staging and migration | The populated product VM upgraded in place, kept existing owners, and retired the previous source metadata under a schema unavailable to the API, room, decision and former collector logins. Two new agents completed a decision through the HTTPS deployment. The old services stopped. A backup of the active schema restored successfully. |
+| Concurrency | Twelve rooms with four workers completed 48 scripted turns. No dialogue marker crossed rooms. Guest startup p95 was 141 ms and guest RSS p95 was 29.6 MiB on this run. These are local measurements with a scripted provider. |
+
+Run the checks from the product directory with `npm test`, `npm run verify:setup`, `npm run verify:codex`, and `npm run bench`. The live gateway smoke test uses `npm run verify:openai` with the product service key and two consenting synthetic accounts.
