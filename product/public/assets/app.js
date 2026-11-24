@@ -1,7 +1,7 @@
 import {receiptLine,api,h,icon,link,field,submit,announce,modal,initials,message,empty} from './ui.js';
-import {signup,desk,friendsPage,friendDetail,agentsPage,settings,permissions} from './views.js';
+import {signup,desk,friendsPage,friendDetail,agentsPage,settings,permissions,personMatch} from './views.js';
 import {cloudUnavailable,connectionPanel,hostName,hostNote,hostSubmitLabel,pairingBody,stateLabel} from './onboarding.js';
-import {requestsPage,commandFields,syncFriends} from './requests.js';
+import {requestsPage,commandFields,syncFriends,meetingStatus} from './requests.js';
 
 const $=id=>document.getElementById(id);
 let state={},generation=0,activeCommand=null,polling=false;
@@ -13,8 +13,12 @@ function setIdentity(me){
 }
 async function loadDecisions(previous={}){
  const tags=previous.tags||{requests:[],receipts:[]};
- const diff=await api('/decision-changes','POST',tags);
- const next={tags:{}};
+ const [diff,meetings]=await Promise.all([api('/decision-changes','POST',tags),api('/meetings')]);
+ const unchanged=meetings.length===previous.meetings?.length&&meetings.every((m,i)=>{
+   const old=previous.meetings[i];
+   return m.id===old.id&&m.status===old.status&&m.friend===old.friend&&m.direction===old.direction;
+ });
+ const next={tags:{},meetings:unchanged?previous.meetings:meetings};
  for(const name of ['requests','receipts']){
    const patch=diff[name];
    if(!patch){
@@ -36,7 +40,8 @@ async function render(focus=false){
   let [view='desk',id]=route();view=view||'desk';
   let next={me,notice};
   if(me){
-   const [agents,friends,decisions]=await Promise.all([api('/agents'),api('/friends'),loadDecisions()]);
+   const needsDecisions=['desk','requests','signup','login'].includes(view);
+   const [agents,friends,decisions]=await Promise.all([api('/agents'),api('/friends'),needsDecisions?loadDecisions():{meetings:[],requests:[],receipts:[]}]);
    next={...next,agents,friends,...decisions};
   }
   if(stamp!==generation)return;
@@ -68,7 +73,21 @@ function report(e,form){
  if(form?.dataset.op==='login'&&e.message==='invalid_credentials'){
    form.elements.password.value='';form.elements.password.focus();
  }else if(e.status===401||e.message==='stale_revision'||e.message==='notice_changed'){void render();return;}
- if(form?.isConnected){let n=form.querySelector('[role="alert"]');if(!n){n=document.createElement('p');n.className='error-line';n.setAttribute('role','alert');form.append(n);}n.textContent=message(e);}
+ if(form?.isConnected){
+   let n=form.querySelector('[role="alert"]');
+   if(!n){n=document.createElement('p');n.className='error-line';n.setAttribute('role','alert');form.append(n);}
+   n.textContent=message(e);
+   if(['invalid_handle','handle_taken'].includes(e.message)){
+     const input=form.elements.handle||form.elements.query;
+     if(input){
+       n.id='handle-error';
+       if(input.dataset.description===undefined)input.dataset.description=input.getAttribute('aria-describedby')||'';
+       input.setAttribute('aria-invalid','true');
+       input.setAttribute('aria-describedby',[input.dataset.description,n.id].filter(Boolean).join(' '));
+       input.focus();
+     }
+   }
+ }
 }
 function confirmation(title,text,label,action){
  modal(title,'<p>'+h(text)+'</p><div class="form-foot"><button class="secondary" id="cancel-action">Cancel</button><button class="primary" id="confirm-action">'+h(label)+'</button></div>');
@@ -122,13 +141,33 @@ async function command(body){
   }
   if(c.operation==='inspect'){const f=await api('/friends/'+c.friend+'/access');output.textContent=f.peer.name+(f.outgoing.invite?' can send you requests.':' cannot send you requests.');}
   if(c.operation==='friends'){output.textContent=(await api('/friends')).filter(f=>f.state==='accepted').map(f=>f.peer.name).join(', ')||'No friends yet.';}
-  if(c.operation==='receipt'){const r=(await api('/receipts')).find(r=>r.id===c.reference);output.textContent=r?receiptLine(r)+' · '+r.friend:'No released receipt.';}
+  if(c.operation==='receipt'){
+    const r=(await api('/receipts')).find(r=>r.id===c.reference);
+    output.textContent=r?(await ownerReceipt(r)).text:'No released receipt.';
+  }
   return;
  }
  if(output?.isConnected)output.textContent='Your agent has not picked this up yet. Check that its connector is running.';
 }
 
-document.addEventListener('input',event=>{if(event.target.form)event.target.form.dataset.edited='true';});
+const shareCode=value=>/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value.trim());
+document.addEventListener('input',event=>{
+ const input=event.target,form=input.form;
+ if(!form)return;
+ form.dataset.edited='true';
+ if(input.getAttribute('aria-invalid')==='true'){
+   announce('');
+   input.removeAttribute('aria-invalid');
+   if(input.dataset.description)input.setAttribute('aria-describedby',input.dataset.description);
+   else input.removeAttribute('aria-describedby');
+   form.querySelector('#handle-error')?.remove();
+ }
+ if(form.dataset.op==='find-friend'){
+   $('person-match').replaceChildren();
+   form.querySelector('[role=alert]')?.remove();
+   form.querySelector('[type=submit]').textContent=shareCode(input.value)?'Send request':'Find person';
+ }
+});
 document.addEventListener('change',event=>{
  const input=event.target;
  if(input.form?.dataset.op==='command'&&['agent','action'].includes(input.name)){
@@ -156,9 +195,30 @@ document.addEventListener('submit',async event=>{
   if(op==='signup'||op==='login'){
    const b={email:val('email'),password:val('password')};
    if(op==='signup')Object.assign(b,{name:val('name'),consentVersion:state.notice.version,consentAllowed:val('consent')==='on'});
+   if(op==='signup'&&val('handle').trim())b.handle=val('handle').trim();
    await api('/'+op,'POST',b);go('desk');return;
   }
-  if(op==='request-friend'){await api('/friends','POST',{shareCode:val('code').trim()});announce('Friend request saved.');}
+  if(op==='find-friend'){
+   const query=val('query').trim();
+   if(shareCode(query)){
+     await api('/friends','POST',{shareCode:query});announce('Friend request saved.');
+   }else{
+     let person;
+     try{person=await api('/people/lookup','POST',{handle:query});}
+     catch(e){
+       if(!form.isConnected||form.elements.query.value.trim()!==query)return;
+       if(e.message==='not_found'){
+         $('person-match').textContent='No other person found. Check the full handle with your friend.';
+         return;
+       }
+       throw e;
+     }
+     if(form.isConnected&&form.elements.query.value.trim()===query)$('person-match').innerHTML=personMatch(person,state);
+     return;
+   }
+  }
+  if(op==='claim-handle'){await api('/me/handle','PUT',{handle:val('handle').trim()});announce('Your personal handle is saved.');}
+  if(op==='incoming-agent'){await api('/me/incoming-agent','PUT',{agentId:val('agent')||null});announce(val('agent')?'Receiving agent saved.':'Receiving agent cleared.');}
   if(op==='grant'){await api('/friends/'+form.dataset.id+'/access','PUT',{revision:Number(form.dataset.revision),invite:d.has('invite')});announce('Sharing permissions saved.');}
   if(op==='consent'){await api('/consent','PUT',{revision:Number(form.dataset.revision),version:state.notice.version,allowed:val('consent')==='on'});announce('Processing preference saved.');}
   if(op==='agent'){
@@ -190,7 +250,13 @@ document.addEventListener('click',async event=>{
  const el=event.target.closest('button,a');if(!el)return;
  if(el.matches('.skip')){event.preventDefault();$('main').focus();return;}
  try{
-  if(el.matches('[data-add-friend]'))document.querySelector('input[name=code]')?.focus();
+  if(el.matches('[data-add-friend]'))document.querySelector('input[name=query]')?.focus();
+  if(el.dataset.sendHandle){
+    el.disabled=true;
+    try{await api('/friends','POST',{handle:el.dataset.sendHandle});announce('Friend request saved.');await render();}
+    finally{if(el.isConnected)el.disabled=false;}
+    return;
+  }
   if(el.dataset.copySetup){
    const input=$(el.dataset.copySetup);
    if(!input?.isConnected)return;
@@ -242,7 +308,14 @@ document.addEventListener('click',async event=>{
   if(el.matches('[data-retry]'))await render();
   if(el.matches('.close'))$('overlay').close();
   if(el.matches('[data-logout]')){await api('/logout','POST',{});activeCommand=null;go('login');}
-  if(el.dataset.decision){const f=state.friends.find(f=>f.id===el.dataset.id);await api('/friends/'+f.id,'PUT',{decision:el.dataset.decision,revision:f.revision});announce('Friend request updated.');await render();}
+  if(el.dataset.decision){
+    const f=state.friends.find(f=>f.id===el.dataset.id),decision=el.dataset.decision;
+    const body={decision,revision:f.revision};
+    if(decision==='accepted')body.invite=el.closest('.incoming-friend').querySelector('[name=allow-invites]').checked;
+    el.disabled=true;
+    try{await api('/friends/'+f.id,'PUT',body);announce(decision==='accepted'?'Friend request accepted.':'Friend request declined.');await render();}
+    finally{if(el.isConnected)el.disabled=false;}
+  }
   if(el.dataset.disconnect){const a=state.agents.find(a=>a.id===el.dataset.disconnect);confirmation('Disconnect '+a.name+'?','Its credential will stop working immediately.','Disconnect',async()=>{await api('/agents/'+a.id,'DELETE',{revision:a.revision});history.replaceState(null,'','#agents');});}
   if(el.dataset.receipt){const r=state.receipts.find(r=>r.id===el.dataset.receipt);if(r)modal('Decision receipt','<dl class="receipt-details">'+[['Result',receiptLine(r)],['With',r.friend],['Proposal reference',r.proposal],['Receipt',r.id]].map(([k,v])=>'<div><dt>'+k+'</dt><dd>'+h(v)+'</dd></div>').join('')+'</dl>');}
   if(el.dataset.decline||el.dataset.withdraw){const id=el.dataset.decline||el.dataset.withdraw,r=state.requests.find(q=>q.id===id);const action=el.dataset.decline?'decline':'withdraw';await api('/requests/'+id+'/approval','PUT',{revision:r.revision,decision:action});await render();}
@@ -283,20 +356,37 @@ function arrangeDesk(){
 }
 phone.addEventListener('change',arrangeDesk);
 let readingAgentReceipt=false;
+async function ownerReceipt(r){
+ const known=state.receipts.find(item=>item.id===r.id);
+ if(!known||known.kind==='meeting'||state.meetings.some(m=>m.id===r.id)){
+   try{
+     const m=await api('/meetings/'+r.id);
+     return {text:meetingStatus(m)+' · '+m.friend,recheck:m.status==='agreed'};
+   }catch(e){if(e.status!==404)throw e;}
+ }
+ return {text:receiptLine(r)+' · '+r.friend,recheck:false};
+}
 async function refreshAgentReceipt(){
  const output=$('chat-result'),agent=document.querySelector('form[data-op=command] select[name=agent]')?.value;
  if(!output||!agent||readingAgentReceipt||output.dataset.command)return;
  readingAgentReceipt=true;
  try{
   const receipt=await api('/agents/'+agent+'/last-delivery');
-  if(receipt&&output.isConnected&&!output.dataset.command&&document.querySelector('form[data-op=command] select')?.value===agent&&output.dataset.receipt!==receipt.id){
-    output.textContent=receiptLine(receipt)+' · '+receipt.friend;output.dataset.receipt=receipt.id;
+  const recheck=output.dataset.recheck&&Date.now()>=Number(output.dataset.recheck);
+  if(receipt&&output.isConnected&&!output.dataset.command&&document.querySelector('form[data-op=command] select')?.value===agent&&(output.dataset.receipt!==receipt.id||recheck)){
+    const summary=await ownerReceipt(receipt);
+    if(output.isConnected&&!output.dataset.command&&document.querySelector('form[data-op=command] select')?.value===agent){
+      if(output.textContent!==summary.text)output.textContent=summary.text;
+      output.dataset.receipt=receipt.id;
+      if(summary.recheck)output.dataset.recheck=String(Date.now()+5000);
+      else delete output.dataset.recheck;
+    }
   }
  }catch{}finally{readingAgentReceipt=false;}
 }
 document.addEventListener('change',event=>{
  if(event.target.matches('form[data-op=command] select[name=agent]')){
-  const output=$('chat-result');output.textContent='';delete output.dataset.command;delete output.dataset.receipt;void refreshAgentReceipt();
+  const output=$('chat-result');output.textContent='';delete output.dataset.command;delete output.dataset.receipt;delete output.dataset.recheck;void refreshAgentReceipt();
  }
 });
 setInterval(()=>{if(!document.hidden)void refreshAgentReceipt();},1500);
@@ -308,10 +398,12 @@ async function refreshRequests(){
  const stamp=generation;polling=true;
  try{
   const decisions=await loadDecisions(state);
-  const {requests,receipts}=decisions;
+  const {requests,receipts,meetings}=decisions;
   if(stamp!==generation||document.querySelector('dialog[open]'))return;
-  if(requests===state.requests&&receipts===state.receipts)return false;
-  const arrived=receipts.filter(r=>!state.receipts.some(old=>old.id===r.id));
+  if(requests===state.requests&&receipts===state.receipts&&meetings===state.meetings)return false;
+  const meetingIds=new Set(meetings.map(m=>m.id));
+  const arrived=receipts.filter(r=>r.kind!=='meeting'&&!meetingIds.has(r.id)&&!state.receipts.some(old=>old.id===r.id));
+  const changedMeetings=meetings.filter(m=>!state.meetings.some(old=>old.id===m.id&&old.status===m.status));
   state={...state,...decisions};
   const template=document.createElement('template');
   template.innerHTML=view==='desk'?desk(state):requestsPage(state,false);
@@ -319,9 +411,16 @@ async function refreshRequests(){
   const current=$('main').querySelector(selector),fresh=template.content.querySelector(selector);
   if(!current||!fresh)return;
   const focus=document.activeElement;
+  const controls='a[href],button[data-receipt],button[data-withdraw],button[data-decline]';
+  const wasInside=current.contains(focus)&&focus.matches(controls);
   current.replaceWith(fresh);
   if(arrived.length)announce(arrived.length===1?'Decision receipt ready for '+arrived[0].friend+'.':'New decision receipts are ready.');
+  else if(changedMeetings.length){const m=changedMeetings[0];announce(changedMeetings.length===1?'Meeting with '+m.friend+'. '+meetingStatus(m)+'.':'Meeting requests updated.');}
   if(focus?.isConnected&&focus!==document.body)focus.focus({preventScroll:true});
+  else if(wasInside){
+    const control=[...fresh.querySelectorAll(controls)].find(e=>e.isEqualNode(focus));
+    (control||$('main').querySelector('h1'))?.focus({preventScroll:true});
+  }
   return true;
  }catch(e){if(e.status===401)void render();}finally{polling=false;}
 }

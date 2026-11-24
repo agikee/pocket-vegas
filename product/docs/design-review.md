@@ -11,3 +11,17 @@ On November 23, 2026 the independent designer reviewed the production console wi
 | Keyboard and layout | Enter opened the desktop receipt with focus on Close. Escape returned focus to its trigger. At 320 CSS pixels the receipt dialog, Requests, Settings, Friends and Agents fit their viewport. Both identifiers wrapped inside the dialog. The receipt remained legible at 1440 pixels and agent controls at 390 pixels. |
 
 This review used synthetic option numbers and a scripted model response. Live processor and deployment checks belong in the [qualification record](qualification.md). Earlier screenshots in this directory document the superseded visual study.
+
+## Meeting coordination on November 24, 2026
+
+The browser regression used two independent Chromium sessions with a local API, PostgreSQL and the decision worker. Aster used a 1280-pixel desktop viewport. Robin used a 320-pixel phone viewport.
+
+| Owner journey | Result |
+| --- | --- |
+| Claim an identity | Aster signed up with an assigned handle and claimed `@aster` in Settings. Robin tried the same handle using different capitalization. The form focused the conflicted field, preserved the other signup values and accepted `@robin` on retry. |
+| Add a friend | A partial handle returned no match. Pressing Enter with `@ROBIN` showed the name and handle. Sending required a second action. Robin accepted with the initially unchecked invitation permission enabled. Aster could then invite Robin. Robin still needed Aster's permission to send in the opposite direction. |
+| Choose a receiver | Robin's request-and-receipt connection appeared in the receiving-agent selector. A linked receipt-only connection and linked Dots and Muse connections were absent. The form explained how to use the owner's private availability source and keep the connector running. The hosted fixtures completed local credential flows without contacting either provider. Saving survived reload. Clearing the selection removed the routing preference. |
+| Follow a meeting | Both Requests views updated from **Pending** to **Awaiting result**, **Agreed** and **Booked**. The focused withdrawal action survived the first update. The original generic receipt, its option number and its proposal reference stayed out of this view. Both Desks showed **Booked**. |
+| Layout | Reviewed phone captures of invitation acceptance, receiving-agent selection and booking, and a desktop capture of the released agreement. All four surfaces fit their viewport. |
+
+This browser check sends synthetic host responses, including the sending agent's booking confirmation. It exercises the console's interpretation of that response. The local check creates no external invitation. Run it from `product/` with `node --test test/meeting-console.test.js`. Set `PV_CONSOLE_CAPTURE_DIR` to an existing directory to save screenshots. The [configuration handoff](meeting-console-design.md) describes the owner flow.

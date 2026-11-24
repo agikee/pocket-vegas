@@ -272,3 +272,30 @@ code,.share-code{overflow-wrap:anywhere}.actions-inline{display:flex;gap:10px;fl
 .host-authorization .note{margin-top:8px}
 .host-authorization button.primary{margin-top:24px;width:100%}
 .host-authorization main>.text-button{margin-top:15px}
+
+.field-help{line-height:1.45;max-width:60ch}
+.person-name{display:grid;min-width:0;overflow-wrap:anywhere}
+.person-name strong{font-weight:620}
+.person-name small,.meeting-meta p{font-size:13px;color:var(--mute)}
+.handle-text{font-size:20px;font-weight:620;letter-spacing:-.02em;overflow-wrap:anywhere}
+.your-handle,.connection-routing{margin-block:24px}
+.your-handle .small-title,.connection-routing .small-title{margin-bottom:7px}
+.search-match{display:grid;justify-items:start;gap:12px;padding:14px 0;border-block:1px solid var(--rule)}
+#person-match:not(:empty){margin-top:14px}
+.incoming-friend{padding:14px 0;border-block-start:1px solid var(--rule)}
+.incoming-friend .flat-item{border:0;padding:0}
+.incoming-friend .grow{min-width:0}
+.incoming-friend .checkline{margin-block:12px}
+.inline-actions{display:flex;gap:8px;flex-wrap:wrap}
+.meeting-section+.section-title{margin-top:28px}
+.meeting-heading{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:12px}
+.meeting-heading h2{margin:0}
+.meeting-row{border-top:1px solid var(--rule);padding:15px 0}
+.meeting-meta{display:grid;gap:3px}
+.meeting-meta h3{font-weight:650;letter-spacing:-.03em;font-size:22px}
+.meeting-meta p{font-weight:550;overflow-wrap:anywhere}
+.meeting-row>.note{margin-top:6px;line-height:1.45}
+.meeting-row[data-meeting-state="booked"] h3{color:var(--green)}
+.receipt-section .meeting-row{border-top:2px solid var(--ink);background:#eee8fb;padding:clamp(18px,3vw,32px)}
+.receipt-section .meeting-meta h3{font-size:clamp(29px,4vw,48px);margin-block:5px}
+.receipt-section .meeting-row .note{max-width:54ch}
