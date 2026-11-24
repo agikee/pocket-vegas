@@ -20,3 +20,19 @@ The current release was exercised with two independently authenticated owners an
 The decision queue benchmark measured local database calls on synthetic data. It excludes HTTP traffic, model inference, worker polling intervals and the configured release window. The in-place upgrade preserved all historical receipts and queued all outstanding decisions. Regression coverage includes concurrent workers, transaction rollback, withdrawal, future cutoffs and receipt visibility.
 
 Run the checks from the product directory with `npm test`, `npm run verify:setup`, `npm run verify:codex`, and `npm run bench`. The live gateway smoke test uses `npm run verify:openai` with the product service key and two consenting synthetic accounts.
+
+## Private HTTPS staging reliability, November 24, 2026 UTC
+
+Four independent readers observed a burst of 100 synthetic approvals with normal release timing. Ten requests were withdrawn before cutoff. Each authorized reader received all 90 eligible receipts exactly once in its final list, including ten no-agreement results. The unrelated account received an empty list and its agent received HTTP 404 for the tested receipt. No paid model calls were used.
+
+| Time from scheduled release to first HTTPS observation | Sender owner | Recipient owner | Sender agent | Recipient agent |
+| --- | ---: | ---: | ---: | ---: |
+| p95 across the eligible receipts | 80.9 ms | 80.7 ms | 79.0 ms | 75.0 ms |
+
+These timings include the test client's polling interval. They measure API visibility after the scheduled release and exclude the owner's browser refresh and the configured 65-second release window.
+
+The decision worker was stopped through the deadlines of three additional requests. Readiness returned 503, the API logged an alert, and the worker recovered all three receipts after restart. Readiness returned to 200. Both job queues and the private answer table were empty at the end.
+
+Migration 010 completed in 7 ms on the restored staging snapshot and 6 ms on staging. These wall times bound the write-lock duration for this small database. An induced lock timeout on a disposable pre-upgrade restore rolled back the migration and a retry succeeded. The final restore matched all 189 retained receipts and their contents. A restored API served the sampled receipt to its authorized agent and returned 404 to the unrelated agent.
+
+The eleven local tests, clean setup, independent Codex hosts and scripted room benchmark passed. One parallel clean-setup run exited during the status command and passed when rerun separately. Staging reproduction is documented in the [operations guide](operations.md#receipt-readiness-and-recovery).
