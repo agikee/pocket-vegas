@@ -7,6 +7,10 @@ import sys
 import uuid
 
 os.umask(0o077)
+# Read once before starting Compose. Its interactive exec commands may consume stdin.
+probe = sys.stdin.read() if '--probe' in sys.argv else '{}'
+if '--probe' in sys.argv and not all(json.loads(probe).get(k) for k in ('id','ownerAgent','outsider')):
+    raise ValueError('Restored API probe requires both synthetic actors and a receipt')
 compose = ['docker', 'compose', '-f', 'deploy/compose.yaml']
 db = [*compose, 'exec', '-T', 'db']
 clone = 'pv_restore_' + uuid.uuid4().hex
@@ -53,7 +57,6 @@ try:
     assert sql(clone,"SELECT has_table_privilege('decision_login','pv.agents','select') OR has_table_privilege('api_login','pv.decision_jobs','select')")=='f'
     # Start a real loopback HTTP listener using the restored database and the API login.
     # Optional stdin contains only credentials for the synthetic qualification actors.
-    probe = sys.stdin.read() if '--probe' in sys.argv else '{}'
     container('api',"const variable='PV_API_DATABASE_URL';"+redirect+"""
       const {database,verifyRole}=await import('./src/db.js');
       const {createApp}=await import('./src/server.js');

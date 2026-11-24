@@ -35,8 +35,12 @@ test('decision batches skip locked work and roll back results and cleanup togeth
     assert.equal((await queue()).size,due.length+1);
 
     const workers=await Promise.all(Array.from({length:4},()=>decideDue(decision,4)));
-    assert.equal(workers.reduce((total,count)=>total+count,0),16);
-    assert.equal(await decideDue(decision),1);
+    // A statement snapshot can include a row finalized by a concurrent worker.
+    // Each batch may return fewer than four. All unlocked work must still drain.
+    assert.ok(workers.every(count=>count>=0&&count<=4));
+    const processed=workers.reduce((total,count)=>total+count,0);
+    assert.ok(processed>=4);
+    assert.equal(processed+await decideDue(decision,32),due.length-1);
     // The batch above must skip the in-flight request and leave future work queued.
     assert.equal(await decideDue(decision),0);
     assert.deepEqual(await queue(),new Set([waiting.id,unfinished]));
