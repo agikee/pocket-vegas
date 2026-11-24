@@ -27,6 +27,10 @@ codex mcp add pocketvegas --env "PV_AGENT_FILE=$PV_AGENT_FILE" -- node "$PWD/con
 
 The API receives routing metadata and the agents’ approved option numbers. PostgreSQL holds the numbers until the decision, cancellation or expiry cleanup. Only the resulting option and outcome are released. Each room uses a fresh process with two memory-bounded QuickJS contexts. The gateway checks both owners’ consent revisions, the selected agents and the recipient’s invitation grant before each model dispatch. The speaking delegate’s approved numbers and earlier dialogue are sent to OpenAI. Raw source records, connection credentials and option labels have no input contract. The decision worker computes the first mutually accepted option independently of private dialogue and model availability.
 
+The decision worker processes up to 16 outstanding requests per transaction. Workers skip requests held by another transaction. Receipt insertion and removal of the queue entry and submitted choices commit together. If the worker dies before commit, a replacement can retry the request. Without a model key, the room supervisor stays idle and the decision worker still releases receipts on schedule.
+
+Migration 010 queues existing approved requests that still need receipts. It keeps the existing receipt history and blocks writes to the request table while populating the queue. Allow for this lock when scheduling the migration on an active database.
+
 ## Upgrade from the original integration
 
 Stop the previous workers before running the migration. The local launcher recognizes the previous process registry. When upgrading Compose, bring down the old project and its orphaned services without deleting volumes, then start the new release. Accounts, friendships and agent pairings carry forward. Existing owners must choose the new processor notice in Settings, grant the new requests scope to each participating agent and explicitly enable general invitations.
