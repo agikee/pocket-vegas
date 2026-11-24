@@ -411,7 +411,11 @@ async function refreshRequests(){
   const current=$('main').querySelector(selector),fresh=template.content.querySelector(selector);
   if(!current||!fresh)return;
   const focus=document.activeElement;
-  const controls='a[href],button[data-receipt],button[data-withdraw],button[data-decline]';
+  for(const summary of current.querySelectorAll('details[open] > [data-chat-choice]')){
+    const copy=fresh.querySelector('[data-chat-choice="'+CSS.escape(summary.dataset.chatChoice)+'"]');
+    if(copy)copy.parentElement.open=true;
+  }
+  const controls='a[href],button[data-receipt],button[data-withdraw],button[data-decline],[data-chat-choice]';
   const wasInside=current.contains(focus)&&focus.matches(controls);
   current.replaceWith(fresh);
   if(arrived.length)announce(arrived.length===1?'Decision receipt ready for '+arrived[0].friend+'.':'New decision receipts are ready.');

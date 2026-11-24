@@ -60,6 +60,23 @@ test('two authenticated browser sessions share through a real connector and revo
   assert.ok((await mcp.listTools()).tools.some(tool=>tool.name==='set_grant'));
   const list=JSON.parse((await mcp.callTool({name:'friends',arguments:{}})).content[0].text);
   assert.equal(list[0].peer.name,'Robin Vale');
+  const identity=JSON.parse((await mcp.callTool({name:'connection_status',arguments:{}})).content[0].text);
+  await a.locator('nav a[href="#agents"]').click();
+  await a.getByRole('link',{name:'Manage',exact:true}).click();
+  await a.getByRole('heading',{name:'Connection verified'}).waitFor();
+  await a.getByText('Update connector',{exact:true}).click();
+  const update=a.locator('details[open]').filter({hasText:'Update connector'});
+  const download=update.getByRole('link',{name:'Download setup file'});
+  assert.equal(await download.getAttribute('href'),'/connect/pocketvegas.mjs');
+  assert.equal(await download.getAttribute('download'),'pocketvegas.mjs');
+  const command=await update.locator('#setup-command').textContent();
+  assert.ok(command.endsWith(' setup codex '+api.origin+' '+identity.id));
+  assert.equal(command.includes(secret),false);
+  await a.bringToFront();
+  await a.context().grantPermissions(['clipboard-read','clipboard-write'],{origin:api.origin});
+  await update.getByRole('button',{name:'Copy command'}).click();
+  await update.getByRole('button',{name:'Copied'}).waitFor();
+  assert.equal(await a.evaluate(()=>navigator.clipboard.readText()),command);
   await a.locator('nav').getByText('Requests').click();await a.getByRole('link',{name:'Agent controls'}).click();
   await a.getByLabel('Action',{exact:true}).selectOption('allow');await a.getByLabel('Friend',{exact:true}).selectOption({label:'Robin Vale'});await a.getByRole('button',{name:'Send to my agent'}).click();
   await a.getByText('Robin Vale can now send you requests.',{exact:false}).waitFor({timeout:10000});
@@ -73,7 +90,7 @@ test('two authenticated browser sessions share through a real connector and revo
   assert.equal(await b.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
 });
 
-test('desktop and phone show the request and both original agents recover the authorized result',async t=>{
+test('desktop and phone retain owner history while only the originating and chosen receiving chats read the result',async t=>{
  const {decide}=await import('../src/worker.js');
  const {runNextRoom}=await import('../src/room/supervisor.js');
  const {setTimeout:delay}=await import('node:timers/promises');
@@ -85,6 +102,19 @@ test('desktop and phone show the request and both original agents recover the au
  cleanup(t,()=>browser.close());
  const marker='private-'+randomUUID();
  const pages=[],clients=[],mcpClients=[],logins=[],events=[],files=[];
+ async function openChat(file,name,requestId){
+   const host=new Client({name,version:'1'});
+   const args=[join(productRoot,'connector/cli.js'),'chat-mcp',file];
+   if(requestId)args.push('--receive',requestId);
+   await host.connect(new StdioClientTransport({command:process.execPath,args,stderr:'pipe'}));
+   cleanup(t,()=>host.close());
+   return host;
+ }
+ const readReceipts=async host=>{
+   const result=await host.callTool({name:'receipts',arguments:{}});
+   assert.ok(!result.isError);
+   return JSON.parse(result.content[0].text);
+ };
  for(const [i,k] of ['A','B'].entries()){
    const ctx=await browser.newContext({timezoneId:'UTC',viewport:i?{width:390,height:844}:{width:1440,height:900}});
    const page=await ctx.newPage();pages.push(page);
@@ -99,10 +129,6 @@ test('desktop and phone show the request and both original agents recover the au
    const file=join(db.dir,'device-'+k+'.json');files.push(file);
    await linkDevice(serviceApi.origin,await page.getByLabel('One-time pairing code').inputValue(),file);await page.getByRole('button',{name:'Check connection'}).click();
    clients.push(await agentApi(file));
-   const host=new Client({name:'owner-'+k,version:'1'});
-   await host.connect(new StdioClientTransport({command:process.execPath,args:[join(productRoot,'connector/cli.js'),'mcp'],env:{PV_AGENT_FILE:file},stderr:'pipe'}));
-   assert.ok((await host.listResources()).resources.some(r=>r.uri==='pocketvegas://owner/decision-receipts'));
-   mcpClients.push(host);cleanup(t,()=>host.close());
    await page.locator('nav a[href="#friends"]').click();
  }
  const [a,b]=pages;
@@ -110,13 +136,22 @@ test('desktop and phone show the request and both original agents recover the au
  await a.getByText('Waiting for their reply').waitFor();await b.reload();await b.getByRole('button',{name:'Accept',exact:true}).click();
  await b.getByRole('link',{name:'Edit'}).click();await b.getByLabel('Allow Aster West to send me requests').check();await b.getByRole('button',{name:'Save permissions'}).click();
  await b.getByText('Sharing permissions saved.').waitFor();
+ await b.locator('nav a[href="#agents"]').click();
+ await b.getByLabel('Receiving agent').selectOption({label:'Assistant B'});
+ await b.getByRole('button',{name:'Save receiving agent'}).click();
+ await b.getByText('Receiving agent saved.',{exact:true}).waitFor();
  const [friend]=await clients[0]('/friends');
  const proposal=randomUUID();
+ mcpClients.push(await openChat(files[0],'sending-chat'));
  const created=await mcpClients[0].callTool({name:'create_request',arguments:{key:randomUUID(),friend:friend.id,proposal,optionCount:3,accepted:[2,3]}});
  const {id}=JSON.parse(created.content[0].text);
  for(const p of pages)await p.locator('nav a[href="#requests"]').click();
  await a.getByText('Sent for approval',{exact:true}).waitFor();
  await b.getByText('Review and answer in your agent’s own app.').waitFor();
+ await b.getByText('Receive in a dedicated chat',{exact:true}).click();
+ const selected=await b.locator('details[open] code').textContent();
+ assert.equal(selected,id);
+ mcpClients.push(await openChat(files[1],'receiving-chat',selected));
  assert.equal((await mcpClients[1].callTool({name:'answer_request',arguments:{id,decision:'approve',revision:1,accepted:[1,2]}})).isError,undefined);
  await b.getByText('Awaiting release',{exact:true}).waitFor();
  const shown=[];await runNextRoom(pools.room,{provider:input=>{
@@ -131,24 +166,27 @@ test('desktop and phone show the request and both original agents recover the au
    const modal=p.getByRole('dialog');await modal.getByText('Option 2 agreed').waitFor();
    assert.ok(!(await p.locator('body').innerText()).includes(marker));
    assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
-   const released=JSON.parse((await mcpClients[i].callTool({name:'receipts',arguments:{}})).content[0].text);
-   assert.equal(released[0].option,2);assert.equal(released.length,1);
+   const released=await readReceipts(mcpClients[i]);
+   assert.equal(released.length,1);assert.equal(released[0].option,2);
+   assert.deepEqual(Object.keys(released[0]).sort(),['friend','id','option','outcome','proposal']);
+   assert.ok(!JSON.stringify(released).includes(marker));
    assert.ok((await modal.innerText()).includes(released[0].id));
    await p.getByRole('button',{name:'Close dialog'}).click();
  }
- const {readdir,readFile}=await import('node:fs/promises');
  for(const [i,page] of pages.entries()){
-   await page.getByRole('link',{name:'Agent controls'}).click();
-   await page.locator('#chat-result').getByText(/Option 2 agreed/).waitFor({timeout:10000});
-   const {agentId}=JSON.parse(await readFile(files[i]));
-   const dir=join(files[i]+'.receipts',agentId),entries=await readdir(dir);
-   assert.equal(entries.length,1);
-   const outcome=JSON.parse(await readFile(join(dir,entries[0])));
-   assert.equal(outcome.option,2);
-   assert.deepEqual(Object.keys(outcome).sort(),['friend','id','option','outcome','proposal']);
-   assert.ok(!JSON.stringify(outcome).includes(marker));
-   const resource=await mcpClients[i].readResource({uri:'pocketvegas://owner/decision-receipts'});
-   assert.deepEqual(JSON.parse(resource.contents[0].text),[outcome]);
+   const fresh=await openChat(files[i],'fresh-chat-'+i);
+   assert.deepEqual(await readReceipts(fresh),[]);
+   const withKnownId=await fresh.callTool({name:'receipt',arguments:{id}});
+   assert.equal(withKnownId.isError,true);
+   const globalReceipt='pocketvegas://owner/decision-receipts';
+   if(fresh.getServerCapabilities()?.resources)assert.ok(!(await fresh.listResources()).resources.some(r=>r.uri===globalReceipt));
+   await assert.rejects(fresh.readResource({uri:globalReceipt}));
+   await page.locator('nav a[href="#requests"]').click();
+   await page.getByRole('button',{name:'View receipt'}).click();
+   const modal=page.getByRole('dialog');
+   await modal.getByText('Option 2 agreed').waitFor();
+   await modal.getByText(id,{exact:true}).waitFor();
+   await page.getByRole('button',{name:'Close dialog'}).click();
  }
  await serviceApi.restart();
  await a.locator('nav a[href="#settings"]').click();await a.getByRole('button',{name:'Sign out'}).click();

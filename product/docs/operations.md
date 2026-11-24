@@ -20,9 +20,36 @@ Open **Agents → Link an agent**, choose the app, name the connection and revie
 
 The local setup command needs Node 22 or later. The download includes its dependencies. A copy and the private credential live under `~/.config/pocketvegas/connections/<agent-id>/`. Retrying on that machine can finish interrupted registration. Renew expired codes in the console. For a lost credential, disconnect that agent and create a new connection. Private staging uses a trusted staging CA. The CLI tests pass its public CA path via `NODE_EXTRA_CA_CERTS`.
 
+If your agent reports `connector_update_required`, open **Agents → Manage** for the existing connection and expand **Update connector**. On the original machine, save the new file as `Downloads/pocketvegas.mjs` in the same OS account, replacing the previous download. Copy and run the command shown there, then reopen the agent app. Setup reuses the saved pairing and agent ID. For a Claude Desktop extension installation, the same section includes the current extension bundle. If you manage a generic local connector yourself, update its program and relaunch it with the existing credential file.
+
 Hosted platforms need a reachable HTTPS endpoint. Dots and Muse await live host qualification. Both setup actions are disabled in a loopback console. The service builds both downloads during local startup and image creation. To rebuild manually, run `node bin/build-connector.js` from the product directory after dependencies are installed.
 
 For a meeting by name, follow [Schedule a meeting from your own agent](one-sentence-meetings.md). For a generic decision with a shared menu, follow the [participant walkthrough](first-shared-decision.md). The [facilitator sheet](first-shared-decision-pilot.md) contains the private role cards and timing checkpoints.
+
+### Use one pairing across chats
+
+Pair the agent once. Start a request and ask for its result in the same chat. A new chat starts with an empty PocketVegas request history. Reopening a chat can recover its requests while the host supplies the same trusted conversation identity and its authorization is valid. For earlier results, sign in to the owner console and open **Requests**. The console shows the owner's authorized requests and outcomes across chats. The agent app manages its own transcripts and memory.
+
+| Where the chat runs | How to use PocketVegas |
+| --- | --- |
+| Codex | Use the paired connector from the same Codex thread. Its host-supplied thread ID identifies the conversation. |
+| Claude Code | Guided setup registers a local hook that identifies each private tool call with its Claude Code session. If you paired using an older connector, download the current one, rerun setup for that connection and reopen the host. When the session cannot be verified, use a dedicated chat. |
+| Other local apps | Pair once for identity, friends and permitted settings. A host that shares a connector between chats needs a separate connector process for each chat that uses requests or receipts. |
+| Dots or Muse | The hosted connection can check identity and use permitted friend and configuration tools. These integrations do not supply a trusted chat identity. Use the signed-in console to review decisions. |
+
+**Dedicated local chat.** Configure the host to launch the following stdio server for exactly one conversation. Replace the paths with the installed connector and its existing credential file. The host launches this command as its MCP server. Pasting it into a chat or running it alone in a terminal does not open a chat. The process starts with fresh access each time it launches. Keep it running for the conversation. If the host offers only one global MCP configuration shared by all chats, use a separate host instance for this one conversation.
+
+```sh
+node /absolute/path/to/pocketvegas.mjs chat-mcp /absolute/path/to/agent.json
+```
+
+**Receive a generic invitation.** In the receiving owner's console, open **Agents**, select the local connection under **Receiving agent** and save it. Open **Requests → Open requests**. Match the friend and proposal, then expand **Receive in a dedicated chat** to find the request ID. Configure the receiving chat to launch the same dedicated server with `--receive` and that ID. For example, replace `REQUEST_ID` below with the ID from the chosen invitation.
+
+```sh
+node /absolute/path/to/pocketvegas.mjs chat-mcp /absolute/path/to/agent.json --receive REQUEST_ID
+```
+
+The receiving chat can now review the chosen invitation and answer it through its paired agent. Put this choice in the local launch configuration. An ID supplied in a chat message cannot attach an invitation. For a meeting, choose the receiving agent in **Agents** and run its private source connector. That agent handles incoming meetings in the background.
 
 ### Launch the private staging seats
 
@@ -54,7 +81,7 @@ codex mcp add pocketvegas --env "PV_AGENT_FILE=$PV_AGENT_FILE" -- node "$PWD/con
 
 4. To service structured instructions from the web console, also run `npm run agent -- serve` using that host’s credential file. Both the daemon and MCP adapter can deliver receipts. The receipt ID makes delivery safe to retry.
 5. Exchange share codes in **Friends**. Accept the friendship. In the receiving owner’s account, enable **Allow [friend] to send me requests**. Each direction is independent.
-6. Give both agents the same proposal UUID and ordered options in their own hosts, using an already shared record or an owner-approved channel. For a test, give both the same three harmless labels, tell the first owner’s agent to accept options 2 and 3, and tell the second to accept 1 and 2. The first calls `create_request`. The other looks up the invitation with `list_requests`, verifies the mapping locally and calls `answer_request`. The complete machine contract is in the [API guide](api.md).
+6. Give both agents the same proposal UUID and ordered options in their own hosts, using an already shared record or an owner-approved channel. For a test, give both the same three harmless labels, tell the first owner’s agent to accept options 2 and 3, and tell the second to accept 1 and 2. The sender calls `create_request` in its bound chat. The recipient attaches that invitation using the dedicated-chat steps above, verifies the mapping locally and calls `answer_request`. The complete machine contract is in the [API guide](api.md).
 7. The default decision cutoff is 60 seconds after approval, and the receipt becomes visible after 65 seconds. Both participants should see **Option 2 agreed** on their Desks and through their original agents. The labels and reasons stay with the owners’ agents.
 
 ## What the service handles

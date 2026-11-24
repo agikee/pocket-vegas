@@ -25,3 +25,9 @@ The browser regression used two independent Chromium sessions with a local API, 
 | Layout | Reviewed phone captures of invitation acceptance, receiving-agent selection and booking, and a desktop capture of the released agreement. All four surfaces fit their viewport. |
 
 This browser check sends synthetic host responses, including the sending agent's booking confirmation. It exercises the console's interpretation of that response. The local check creates no external invitation. Run it from `product/` with `node --test test/meeting-console.test.js`. Set `PV_CONSOLE_CAPTURE_DIR` to an existing directory to save screenshots. The [configuration handoff](meeting-console-design.md) describes the owner flow.
+
+## Chat access and owner history
+
+Two isolated local Chromium sessions paired one connection each. The receiving owner selected their connection in **Agents** and opened **Receive in a dedicated chat** on the matching incoming proposal. The request ID shown there attached the chosen invitation to a new local MCP process. The original sender and receiver chats both read the released five-field receipt. The two owner consoles showed the same result on desktop and phone, and the sender recovered it after signing back in following an API restart.
+
+A fresh chat on each existing pairing listed zero receipts. Reading a known receipt ID failed. The previous owner-wide MCP resource was unavailable. This check used dedicated local chat processes and a synthetic room response. Run it from `product/` with `node --test test/browser.test.js`.

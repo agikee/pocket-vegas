@@ -17,18 +17,18 @@ If your code expires, choose **Get a new pairing code** and repeat setup. If set
 
 **Sender:** Tell your agent, “Send a PocketVegas friend request using this share code.” Give it the receiver’s share code. Tell your partner when the request is sent.
 
-**Receiver:** Ask your agent to accept the friend request from the sender on your card. In the console, open **Friends → Edit** for that friend. Enable **Allow [sender] to send me requests** and save. Tell the sender you’re ready.
+**Receiver:** Ask your agent to accept the friend request from the sender on your card. In the console, open **Friends → Edit** for that friend. Enable **Allow [sender] to send me requests** and save. Open **Agents**, choose the connection for your seat under **Receiving agent** and save. Tell the sender you’re ready.
 
 ## Make the decision
 
-Give your agent the **proposal reference**, the **numbered menu in order**, and the **choices you accept** from your card. Keep this information available in the same agent conversation for receipt lookup.
+Use one decision chat at each seat. The sender can use a host-identified conversation or a connector dedicated to that chat. If the host shares its connector across chats, have the facilitator prepare a dedicated launch. The agent pairing is reused. [Dedicated chat setup](operations.md#use-one-pairing-across-chats)
 
-**Sender:** Ask, “Use my card to start one PocketVegas decision with [partner]. Send the approved option numbers and tell me the request ID.” Tell the receiver when it has been sent.
+**Sender:** Give your agent the proposal reference, numbered menu in order and choices you accept from your card. Ask, “Use my card to start one PocketVegas decision with [partner]. Send the approved option numbers and tell me the request ID.” Tell the receiver when it has been sent.
 
-**Receiver:** Ask, “Find the incoming request from [partner] for the proposal reference on my card. If the reference and option count match, approve it using my accepted numbers. Tell me the request ID.” If your agent cannot match the request to the card, stop and tell the facilitator.
+**Receiver:** In your own console, open **Requests → Open requests**. Find your partner’s name and the proposal reference on your card. Expand **Receive in a dedicated chat** and use its request ID to launch your private receiving chat with the facilitator. Give that chat your menu, proposal reference and accepted choices. Ask, “Check the attached request. If its proposal reference and option count match my card, approve it using my accepted numbers.” If they differ, stop and tell the facilitator. [Receiving chat setup](operations.md#use-one-pairing-across-chats)
 
 ## Read your result
 
-After approval, staging schedules release about 65 seconds later. Ask your agent, **“Look up the PocketVegas receipt for this request. What did we decide? Give me the receipt ID, proposal reference, result, and café name if we agreed.”** If it is still pending or the lookup was interrupted, look up the same request again.
+After approval, staging schedules release about 65 seconds later. Ask in the **same decision chat**, **“Look up the PocketVegas receipt for this request. What did we decide? Give me the receipt ID, proposal reference, result, and café name if we agreed.”** If it is still pending, ask again in that chat. If you start a fresh chat or lose access to the original, your signed-in console can still show the released receipt.
 
 Tell the facilitator when your agent first shows a released receipt. Open **Desk → View receipt** in your browser. Compare its full **Receipt**, **Proposal reference** and **Result** with your agent’s answer. Explain privately how you translated the number to a café. Each partner sees the other person’s name in the **With** field.

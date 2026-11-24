@@ -43,11 +43,19 @@ function valueField(label,value,secret=false){
 const codeField=code=>valueField('One-time pairing code',code,true);
 const tokenField=token=>valueField('Connector credential',token,true);
 const fieldValue=(label,text)=>'<div class="connect-value"><span class="field-label">'+h(label)+'</span><code>'+h(text)+'</code></div>';
+function chatAccessNote(host){
+  let copy;
+  if(hosted(host))copy='This connection can check identity and use permitted friend and configuration tools. For decision history, open Requests in your PocketVegas console.';
+  else if(host==='codex')copy='Pair once. Start a request and ask for its result in the same Codex thread. Requests in your console shows outcomes across chats.';
+  else if(host==='claude-code')copy='When Claude Code identifies the session, start a request and check its result in that same session. Requests in your console shows outcomes across chats.';
+  else copy='For private requests, your app needs a connector dedicated to one chat. A shared connection can check identity and manage permitted settings. Open Requests for your history.';
+  return '<p class="note">'+h(copy)+'</p>';
+}
 export function verificationPrompt(a){
   return '<p class="connect-prompt">“Use PocketVegas to check my connection and tell me my agent name and ID.”</p>'+
     '<p class="note">Ask in '+h(hostName(a.host))+'. The reply should identify <strong>'+h(a.name)+'</strong>. Compare the agent ID below.</p>'+
     (a.host==='antigravity'?'<p class="note">If Antigravity asks for tool permission, allow the read-only <code>connection_status</code> check.</p>':'')+
-    fieldValue('Agent ID',a.id);
+    fieldValue('Agent ID',a.id)+chatAccessNote(a.host);
 }
 function localCommand(a){
   const file=globalThis.navigator?.userAgent?.includes('Windows')?'"$HOME\\Downloads\\pocketvegas.mjs"':'~/Downloads/pocketvegas.mjs';
@@ -56,6 +64,12 @@ function localCommand(a){
 function commandBlock(command){
   return '<div class="connect-value"><div class="command-label"><span class="field-label">Run in Terminal</span><button type="button" class="text-button" data-copy-setup="setup-command">Copy command</button></div>'+
     '<code id="setup-command" tabindex="0">'+h(command)+'</code></div>';
+}
+function updateConnector(a){
+  const desktop=a.host==='claude-desktop'?'<p>Installed through Desktop Extensions? Download the <a href="/connect/pocketvegas.mcpb" download="pocketvegas.mcpb">updated desktop extension</a> and reopen it in Claude Desktop with this connection’s saved settings.</p>':'';
+  return '<details class="request-details"><summary>Update connector</summary><p>On the machine and user account where you paired, save the latest setup file as <code>pocketvegas.mjs</code> in Downloads, replacing the earlier download.</p>'+
+    '<a href="/connect/pocketvegas.mjs" download="pocketvegas.mjs">Download setup file</a>'+commandBlock(localCommand(a))+
+    '<p>Run the command, then reopen '+h(hostName(a.host))+'. Setup reuses this connection and its saved pairing.</p>'+desktop+'</details>';
 }
 function desktopExtension(){
   return '<details class="request-details"><summary>Install the Claude Desktop extension instead</summary><p>Open the downloaded extension in Claude Desktop. Enter the service URL, agent ID and one-time code in its setup fields.</p>'+
@@ -96,7 +110,11 @@ export function connectionPanel(a){
   const closed=a.state==='expired';
   const verified=a.state==='linked'&&a.verifiedAt;
   let next='';
-  if(verified)next='<p>'+h(a.name)+' called PocketVegas from its agent connection on '+h(time(a.verifiedAt))+'.</p>'+fieldValue('Agent ID',a.id);
+  if(verified){
+    next='<p>'+h(a.name)+' called PocketVegas from its agent connection on '+h(time(a.verifiedAt))+'.</p>'+fieldValue('Agent ID',a.id)+chatAccessNote(a.host);
+    if(hosts[a.host]&&!hosted(a.host))next+=updateConnector(a);
+    if(a.host==='generic')next+='<details class="request-details"><summary>Update connector</summary><p>Replace the connector program on your agent’s machine with the <a href="/connect/pocketvegas.mjs" download="pocketvegas.mjs">current connector</a>. Restart your host with its existing credential file.</p></details>';
+  }
   else if(cloudUnavailable(a.host))next='<p>'+h(hostNote(a.host))+'</p>';
   else if(a.state==='linked'){
     next=verificationPrompt(a)+'<button type="button" class="secondary" data-check-agent="'+h(a.id)+'">Check connection</button>';

@@ -113,20 +113,23 @@ test('owners claim handles, find each other, route and follow one meeting throug
   await capture(b,'receiving-agent-phone');
 
   const offer=await sender.call('/meetings/route/'+friend.id);
-  const {id}=await sender.call('/meetings','POST',{key:randomUUID(),friend:friend.id,recipientAgent:offer.recipientAgent,routeVersion:offer.routeVersion,envelope:randomBytes(128).toString('base64url')});
+  const input={key:randomUUID(),friend:friend.id,recipientAgent:offer.recipientAgent,routeVersion:offer.routeVersion,envelope:randomBytes(128).toString('base64url')};
+  const {id,token}=await sender.call('/connector/conversations/start','POST',{kind:'meeting',binding:randomBytes(32).toString('base64url'),input});
+  const participantA=client(api.origin,token);
   await Promise.all(pages.map(p=>nav(p,'requests')));
   await Promise.all(pages.map(p=>heading(p,'Pending')));
   await a.getByRole('button',{name:'Withdraw request'}).focus();
-  await receiver.call('/meetings/'+id+'/answer','PUT',{available:true});
+  const selected=await receiver.call('/connector/conversations/receive','POST',{id,kind:'meeting',binding:randomBytes(32).toString('base64url')});
+  await client(api.origin,selected.token).call('/meetings/'+id+'/answer','PUT',{available:true});
   await Promise.all(pages.map(p=>heading(p,'Awaiting result')));
   assert.equal(await a.getByRole('button',{name:'Withdraw request'}).evaluate(el=>el===document.activeElement),true);
   await delay(700);
   assert.equal(await decide(db.pool('decision')),true);
   await Promise.all(pages.map(p=>heading(p,'Agreed')));
   await capture(a,'agreement-desktop');
-  await sender.call('/meetings/'+id+'/book','POST',{});
+  await participantA.call('/meetings/'+id+'/book','POST',{});
   assert.equal((await ownerCall(b,'/meetings/'+id)).status,'agreed');
-  await sender.call('/meetings/'+id+'/book','PUT',{confirmed:true});
+  await participantA.call('/meetings/'+id+'/book','PUT',{confirmed:true});
   await Promise.all(pages.map(p=>heading(p,'Booked')));
   await capture(b,'booking-phone');
   for(const p of pages){

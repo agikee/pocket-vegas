@@ -8,6 +8,8 @@ Each participant needs a separate browser profile and an unpaired host profile o
 
 Make a fresh UUID once per round, for example with `uuidgen`. Give both seats the same reference and the same menu order. Use unused test email addresses ending in `@example.invalid`. Complete each private card below, then give each person just their own card and the participant guide. If the seats share a Mac, give each person private time with their own profile. Log the time they spend waiting for their turn.
 
+Give each seat a dedicated chat launch configuration. After the owner picks the incoming generic request in their console, use its request ID for the receiving host’s `chat-mcp --receive` launch. Keep that process dedicated to the participant’s single chat for the full trial, including receipt lookup. Record any help the participant needs at this step. [Receiving chat setup](operations.md#use-one-pairing-across-chats)
+
 **Sender’s card — give to the sender**
 
 > You are [alias]. Your signup email is [test email]. Your agent is [host]. Your partner is [receiver’s alias].

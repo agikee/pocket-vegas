@@ -36,7 +36,9 @@ function agentPanel(s){
 function requestCard(r){
  const detail='<p>Proposal <code class="share-code">'+h(r.proposal)+'</code></p><p class="note">'+r.optionCount+' numbered option'+(r.optionCount===1?'':'s')+'</p>';
  let actions='';
- if(r.status==='pending'&&r.direction==='received')actions='<p>Review and answer in your agent’s own app.</p><button class="secondary" data-decline="'+r.id+'">Decline</button>';
+ if(r.status==='pending'&&r.direction==='received')actions='<p>Review and answer in your agent’s own app.</p>'+
+   '<details class="request-details"><summary data-chat-choice="'+h(r.id)+'">Receive in a dedicated chat</summary><p>Use this request ID when starting the connector for the receiving chat. That chat can then review this invitation.</p>'+
+   '<p>Request ID <code>'+h(r.id)+'</code></p></details><button class="secondary" data-decline="'+r.id+'">Decline</button>';
  else if(r.status==='pending'||r.status==='approved')actions='<p class="note">'+(r.status==='approved'?'Awaiting release':'Sent for approval')+'</p><button class="text-button" data-withdraw="'+r.id+'">Withdraw</button>';
  return '<article class="request-panel"><h3>'+h(r.friend)+'</h3>'+detail+actions+'</article>';
 }

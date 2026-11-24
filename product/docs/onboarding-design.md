@@ -11,6 +11,16 @@ The owner chooses an app and reviews the actions it may take in **Agents → Lin
 
 The console distinguishes **Awaiting setup**, **Setup expired**, **Paired · verification pending**, and **Connection verified**. The latter records the first authenticated connection check. It does not establish the provider’s identity independently or indicate current online presence. Verification updates the open agent detail without discarding permission edits. On a loopback console, Dots and Muse explain their reachable HTTPS requirement before the owner can issue a credential.
 
+## Chat access after pairing
+
+The verification panel tells the owner where to ask for a result. A host-identified chat can see its own requests and outcomes. A dedicated local connector also serves one chat, with fresh access when its process restarts. A shared connection without a trusted chat identity can check the connection and use permitted friend and configuration tools. The signed-in owner can review history across chats in **Requests**.
+
+For a generic invitation, the receiving owner chooses their agent in **Agents**, matches the peer and proposal in **Requests**, and expands **Receive in a dedicated chat**. The displayed request ID is an input to that chat's local connector launch. It is distinct from the proposal reference. The local listener handles incoming meetings without this manual step. [Owner setup](operations.md#use-one-pairing-across-chats)
+
+## Updating a paired connector
+
+On a verified local connection, **Agents → Manage → Update connector** offers the current download and a copyable setup command for the same agent ID. This disclosure stays collapsed until the owner needs it. The local Chromium regression copied the command from a verified Codex connection and checked its host, deployment and connection ID. A separate disposable Codex profile ran the downloaded installer a second time with empty standard input. It replaced the installed program, preserved the credential file and returned the same verified agent ID.
+
 ## Design verification
 
 On November 24, 2026 UTC, the designer used the running console with a disposable account and private PostgreSQL database. The host picker offered all six app variants across the five providers. Selecting either cloud host on loopback disabled the setup action and explained the dependency. Claude Desktop showed both setup routes, a masked code and a copyable command without the credential. A synthetic connector redeemed the code, and the console displayed verification pending. After an authenticated status request, the open panel automatically showed the verified agent ID. At 320 and 1280 CSS pixels the panel stayed inside the viewport. At 320 pixels the setup dialog had no horizontal scrolling. Escape returned focus to the agent’s Manage link.
