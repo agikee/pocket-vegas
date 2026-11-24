@@ -64,3 +64,20 @@ Each room had a distinct synthetic phrase. The scripted processor checked the pe
 These figures include the reader polling interval. They measure visibility after the scheduled release. The two timed-out conversations and the two interrupted by worker loss still yielded the authorized outcome because the decision worker used the submitted selections independently. Both friendships completed conversations during the run. This load establishes a baseline at four concurrent rooms. Live model latency and provider-side data handling require separate qualification.
 
 The Linux launcher denied a loopback socket and an out-of-scope file read. All 16 automated tests passed, including malformed messages before dispatch, session-bound input access, a hanging provider, and the two-slot friendship limit. Clean setup and two independent Codex hosts also passed. The populated staging upgrade retained all 189 prior receipts, served healthy HTTPS and reported four idle slots. [Rerun the qualification](operations.md#sandbox-policy-and-capacity)
+
+## Personal-agent onboarding, November 24, 2026 UTC
+
+The private HTTPS service offers one connector download, a Claude Desktop extension and an authenticated remote MCP endpoint. On an isolated macOS profile per host, the qualifier registered a new synthetic owner, replaced a pairing code, downloaded the connector, ran setup, retried setup and compared the host's returned identity with the owner console. The private service retained the previous 189 receipts during the migration rehearsal. The staging migration took 8 ms.
+
+| Host | Evidence on private staging | Automated signup to first verified tool call |
+| --- | --- | ---: |
+| Codex | The installed app-server invoked the connector through its registered MCP server. | 0.7 s |
+| Claude Code | The installed CLI ran the registered tool and returned its response to a loopback scripted Messages service. | 5.0 s |
+| Antigravity CLI | The installed CLI used its MCP tool with explicit permission for this one read. A loopback Gemini-compatible fixture received the result. | 1.1 s |
+| Claude Desktop | The guided setup wrote an isolated Desktop configuration. The downloaded extension independently paired a fresh agent, returned its ID through the MCP client and rejected access after disconnect. An in-app Desktop conversation is pending. | Pending |
+| OpenAI Dots | The OAuth and remote MCP transport passed on staging, including a rejected PKCE mismatch, one-use code exchange, refresh rotation, scope enforcement and revocation. Expired pairing codes were separately exercised on a disposable database. A call from a dot is pending test account and network access. | Pending |
+| Meta Muse | Scoped credential creation, authenticated MCP access, cross-owner denial and disconnect passed. A call from Muse is pending test account and network access. | Pending |
+
+The registration times use preinstalled hosts and Node and programmatically supply the owner choices. They do not measure first-time human onboarding. The private goal for unaided signup to verified call is five minutes. Stage traffic used synthetic data and no paid inference. The owner interface was separately reviewed at phone and desktop widths. [Design review](onboarding-design.md)
+
+To reproduce locally, run `npm ci`, `node bin/build-connector.js`, `npm test` and `node test/onboarding-hosts.js` from the product directory with Codex, Claude Code and the Antigravity CLI installed. For the private HTTPS staging run, trust the staging public CA via `NODE_EXTRA_CA_CERTS` and set `PV_QUALIFICATION_ORIGIN=https://127.0.0.1:4443` on the staging Mac. Run `node --test test/onboarding.test.js` and `node test/onboarding-hosts.js`. The host test uses new synthetic accounts, temporary host profiles, and the configured release window. It requires a staging room worker with paid processing disabled. The cloud transport test stays local to staging.

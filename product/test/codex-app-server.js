@@ -10,13 +10,13 @@ import { fileURLToPath } from 'node:url';
 
 const connector=fileURLToPath(new URL('../connector/cli.js',import.meta.url));
 
-export async function startHost(dir,file,{caFile}={}){
- await mkdir(dir,{mode:0o700});
+export async function startHost(dir,file,{caFile,registeredServer}={}){
+ await mkdir(dir,{mode:0o700,recursive:true});
  const config=['[mcp_servers.pocketvegas]','command = '+JSON.stringify(process.execPath),
    'args = ['+JSON.stringify(connector)+', "mcp"]','[mcp_servers.pocketvegas.env]',
    'PV_AGENT_FILE = '+JSON.stringify(file)];
  if(caFile)config.push('NODE_EXTRA_CA_CERTS = '+JSON.stringify(caFile));
- await writeFile(join(dir,'config.toml'),config.join('\n')+'\n',{mode:0o600});
+ if(!registeredServer)await writeFile(join(dir,'config.toml'),config.join('\n')+'\n',{mode:0o600});
  const proc=spawn('codex',['app-server','--listen','stdio://'],{cwd:dir,
    env:{PATH:process.env.PATH,HOME:dir,CODEX_HOME:dir,LANG:'C.UTF-8'},
    stdio:['pipe','pipe','ignore']});
@@ -41,8 +41,9 @@ export async function startHost(dir,file,{caFile}={}){
    await rpc('initialize',{clientInfo:{name:'pocketvegas_qualification',version:'1.0.0'},capabilities:{experimentalApi:true}});
    proc.stdin.write(JSON.stringify({method:'initialized',params:{}})+'\n');
    const {thread}=await rpc('thread/start',{cwd:dir,ephemeral:true,sandbox:'read-only',approvalPolicy:'never'});
-   return {close,invoke:async(tool,args={})=>{
-     const r=await rpc('mcpServer/tool/call',{threadId:thread.id,server:'pocketvegas',tool,arguments:args});
+   return {close,invoke:async(tool,args={},revoked=false)=>{
+     const r=await rpc('mcpServer/tool/call',{threadId:thread.id,server:registeredServer||'pocketvegas',tool,arguments:args});
+     if(revoked){assert.ok(r.isError);assert.match(r.content[0].text,/unauthenticated/);return;}
      assert.ok(!r.isError,'Codex MCP tool failed: '+tool);
      return JSON.parse(r.content[0].text);
    }};

@@ -6,7 +6,23 @@ Run `npm run up` from `product/` with Node 24.12+, npm, Python 3 and PostgreSQL 
 
 For model turns, set `PV_OPENAI_API_KEY` in the ignored `product/.env`. The room supervisor uses the OpenAI Responses API, model `gpt-6.1-terra`, reasoning effort `none`, and `store: false`. The key belongs only to the supervisor. Both owners must accept the current processing notice for a request to proceed. Withdrawing processor consent stops future model calls. Withdrawing the request itself before cutoff cancels its release.
 
-## Pair and try two agents
+## Connect a personal agent
+
+Open **Agents → Link an agent**, choose the app, name the connection and review its permissions. Once paired, ask the agent “Use PocketVegas to check my connection and tell me my agent name and ID.” Compare its answer with the console. The first authenticated check marks the connection as verified. This works before adding a friend.
+
+| Agent app | Setup |
+| --- | --- |
+| Codex or Claude Code | Download the standalone connector and run the setup command shown on the machine where the CLI is installed. Enter the pairing code at the prompt and reopen the host. |
+| Google Antigravity | Guided setup registers the connector with the CLI or configures the local MCP server when only the app is installed. Allow the read-only check when the host asks. |
+| Claude Desktop | Use guided setup on macOS or Windows, or install the desktop extension from the app’s Extensions settings. Enter its three setup values in the extension form. |
+| OpenAI Dots | Configure a private plugin with the HTTPS MCP URL and OAuth client ID shown. Use the PocketVegas authorization page for the code. Verify from the dot itself. |
+| Meta Muse | Set up a custom connector pointing to the HTTPS MCP URL. Generate the scoped credential in the owner console and enter it in Muse’s secure credential settings. |
+
+The local setup command needs Node 22 or later. The download includes its dependencies. A copy and the private credential live under `~/.config/pocketvegas/connections/<agent-id>/`. Retrying on that machine can finish interrupted registration. Renew expired codes in the console. For a lost credential, disconnect that agent and create a new connection. Private staging uses a trusted staging CA. The CLI tests pass its public CA path via `NODE_EXTRA_CA_CERTS`.
+
+Hosted platforms need a reachable HTTPS endpoint. Dots and Muse await live host qualification. Both setup actions are disabled in a loopback console. The service builds both downloads during local startup and image creation. To rebuild manually, run `node bin/build-connector.js` from the product directory after dependencies are installed.
+
+## Developer pairing and two-agent walkthrough
 
 1. In each owner’s account, choose **Agents → Link an agent**. Enable **Create and answer decision requests** and **Read decision receipts**. Enable friend management to discover friendships through the agent. Each owner controls delegated actions and can disconnect the agent.
 2. On each host, install the production package’s dependencies with `npm ci` and pair with a separate credential file. Supply the one-time code at the prompt. Use the actual service HTTPS origin when running on a different machine.
