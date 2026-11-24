@@ -36,3 +36,31 @@ The decision worker was stopped through the deadlines of three additional reques
 Migration 010 completed in 7 ms on the restored staging snapshot and 6 ms on staging. These wall times bound the write-lock duration for this small database. An induced lock timeout on a disposable pre-upgrade restore rolled back the migration and a retry succeeded. The final restore matched all 189 retained receipts and their contents. A restored API served the sampled receipt to its authorized agent and returned 404 to the unrelated agent.
 
 The eleven local tests, clean setup, independent Codex hosts and scripted room benchmark passed. One parallel clean-setup run exited during the status command and passed when rerun separately. Staging reproduction is documented in the [operations guide](operations.md#receipt-readiness-and-recovery).
+
+## Active sandbox qualification, November 24, 2026 UTC
+
+Two room-worker replicas served two friendships for ten minutes on the private Linux staging VM. The test admitted four approved requests every ten seconds and waited for the last scheduled release. The room workers used an internal-only network and a scripted processor. The gateway, guest, compiled Linux launcher and capacity migration matched the regular staging deployment.
+
+| Measure | Observation |
+| --- | ---: |
+| Approved requests / guests started | 240 / 240 |
+| Conversations completing four turns | 227 |
+| Rooms stopped by withdrawal / cutoff | 9 / 2 |
+| Rooms interrupted by one forced worker restart | 2 |
+| Replayed claims / expired before claim | 0 / 0 |
+| Scripted model dispatches | 925 |
+| Peak observed guests / occupied slots | 4 / 4 |
+| Guest startup p95 / queue wait p95 | 134.9 ms / 1,597.5 ms |
+| Highest observed individual guest RSS | 62.6 MiB |
+| Eligible decisions released / withdrawn decisions released | 231 of 231 / 0 of 9 |
+
+Each room had a distinct synthetic phrase. The scripted processor checked the permitted speaking seat and every previous turn on each request. The intended peer received the phrase. The checks found zero foreign phrases in neighboring rooms and zero dialogue markers in service logs, the database dump, owner and agent receipts, or the four original agents’ delivery journals. Each agent journaled and acknowledged every eligible receipt for its friendship. After drain, the test found zero guest processes, occupied slots, private answers or room jobs.
+
+| HTTPS visibility p95 after scheduled release | Initiating owner | Initiating agent | Receiving owner | Receiving agent |
+| --- | ---: | ---: | ---: | ---: |
+| Busier friendship | 153.7 ms | 156.5 ms | 153.9 ms | 160.2 ms |
+| Second friendship | 163.8 ms | 159.0 ms | 161.1 ms | 158.8 ms |
+
+These figures include the reader polling interval. They measure visibility after the scheduled release. The two timed-out conversations and the two interrupted by worker loss still yielded the authorized outcome because the decision worker used the submitted selections independently. Both friendships completed conversations during the run. This load establishes a baseline at four concurrent rooms. Live model latency and provider-side data handling require separate qualification.
+
+The Linux launcher denied a loopback socket and an out-of-scope file read. All 16 automated tests passed, including malformed messages before dispatch, session-bound input access, a hanging provider, and the two-slot friendship limit. Clean setup and two independent Codex hosts also passed. The populated staging upgrade retained all 189 prior receipts, served healthy HTTPS and reported four idle slots. [Rerun the qualification](operations.md#sandbox-policy-and-capacity)
