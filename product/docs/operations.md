@@ -22,6 +22,8 @@ The local setup command needs Node 22 or later. The download includes its depend
 
 Hosted platforms need a reachable HTTPS endpoint. Dots and Muse await live host qualification. Both setup actions are disabled in a loopback console. The service builds both downloads during local startup and image creation. To rebuild manually, run `node bin/build-connector.js` from the product directory after dependencies are installed.
 
+For a first shared decision with a partner, follow the [participant walkthrough](first-shared-decision.md). The [facilitator sheet](first-shared-decision-pilot.md) contains the private role cards and timing checkpoints.
+
 ## Developer pairing and two-agent walkthrough
 
 1. In each owner’s account, choose **Agents → Link an agent**. Enable **Create and answer decision requests** and **Read decision receipts**. Enable friend management to discover friendships through the agent. Each owner controls delegated actions and can disconnect the agent.
