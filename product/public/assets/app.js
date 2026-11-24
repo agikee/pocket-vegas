@@ -1,0 +1,206 @@
+import {receiptLine,api,h,icon,link,field,submit,announce,modal,initials,message,empty} from './ui.js';
+import {signup,desk,friendsPage,friendDetail,agentsPage,settings,permissions} from './views.js';
+import {requestsPage,commandFields,syncFriends} from './requests.js';
+
+const $=id=>document.getElementById(id);
+let state={},generation=0,activeCommand=null,polling=false;
+const route=()=>location.hash.slice(1).split('/');
+const go=path=>{if(location.hash==='#'+path)void render();else location.hash=path;};
+function setIdentity(me){
+ document.querySelector('.nav').hidden=!me;$('profile').hidden=!me;$('account-link').hidden=!me;
+ if(me){$('profile').innerHTML='<span class="owner-avatar">'+h(initials(me.name))+'</span><span>'+h(me.name)+'</span>'+icon('down');$('profile').setAttribute('aria-label',me.name+'’s account settings');}
+}
+async function render(focus=false){
+ const stamp=++generation,main=$('main');main.setAttribute('aria-busy','true');
+ if($('overlay').open)$('overlay').close();
+ try{
+  const me=await api('/me').catch(e=>{if(e.status===401)return null;throw e;});
+  const notice=await api('/notice');
+  let [view='desk',id]=route();view=view||'desk';
+  let next={me,notice};
+  if(me){
+   const [agents,friends,requests,receipts]=await Promise.all([api('/agents'),api('/friends'),api('/requests'),api('/receipts')]);
+   next={...next,agents,friends,requests,receipts};
+  }
+  if(stamp!==generation)return;
+  state=next;setIdentity(me);
+  if(!me){view=view==='login'?'login':'signup';main.innerHTML=signup(notice,view==='login');}
+  else {
+   if(view==='signup'||view==='login')view='desk';
+   if(view==='desk')main.innerHTML=desk(state);
+   else if(view==='friends')main.innerHTML=friendsPage(state);
+   else if(view==='friend')main.innerHTML=friendDetail(state,id);
+   else if(view==='agents'||view==='agent')main.innerHTML=agentsPage(state,view==='agent'?id:null,id==='link'&&view==='agents');
+   else if(view==='settings')main.innerHTML=settings(state);
+   else if(view==='requests')main.innerHTML=requestsPage(state,id==='agent');
+   else main.innerHTML=empty('Page unavailable','Return to your desk.',link('Open desk','desk'));
+  }
+  if(stamp!==generation)return;
+  for(const a of document.querySelectorAll('.nav a')){const active=a.hash.slice(1)===(view==='friend'?'friends':view==='agent'?'agents':view);if(active)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current');}
+  if(view==='desk')arrangeDesk();
+  if(view==='requests'&&id==='agent'){
+    const form=main.querySelector('[data-op=command]');if(form)syncFriends(form,state);void refreshAgentReceipt();
+  }
+  document.title=main.querySelector('h1')?.textContent+' · PocketVegas';
+  if(focus){main.querySelector('h1')?.focus({preventScroll:true});scrollTo(0,0);}
+ }catch(e){if(stamp===generation){state={};setIdentity(null);main.innerHTML=empty('Console unavailable',message(e),'<button class="secondary" data-retry>Try again</button>');}}
+ finally{if(stamp===generation)main.removeAttribute('aria-busy');}
+}
+function report(e,form){
+ announce(message(e));
+ if(form?.dataset.op==='login'&&e.message==='invalid_credentials'){
+   form.elements.password.value='';form.elements.password.focus();
+ }else if(e.status===401||e.message==='stale_revision'||e.message==='notice_changed'){void render();return;}
+ if(form?.isConnected){let n=form.querySelector('[role="alert"]');if(!n){n=document.createElement('p');n.className='error-line';n.setAttribute('role','alert');form.append(n);}n.textContent=message(e);}
+}
+function confirmation(title,text,label,action){
+ modal(title,'<p>'+h(text)+'</p><div class="form-foot"><button class="secondary" id="cancel-action">Cancel</button><button class="primary" id="confirm-action">'+h(label)+'</button></div>');
+ $('cancel-action').onclick=()=>$('overlay').close();$('confirm-action').onclick=async e=>{e.target.disabled=true;try{await action();$('overlay').close();await render();}catch(err){$('overlay').close();report(err);}};
+}
+
+function showPairing(result){
+ modal('Pair '+result.name,'<p>On your agent’s machine, start the connector in the product directory.</p><p><code>npm run agent -- pair '+h(location.origin)+'</code></p><label class="field">One-time pairing code<input readonly value="'+h(result.pairingCode)+'"></label><p class="note">Paste this code into the connector within ten minutes. Once linked, run <code>npm run agent -- serve</code> to receive console instructions.</p><div class="form-foot"><button class="primary" id="pair-done">Check connection</button></div>');
+   $('pair-done').onclick=()=>void render();
+}
+
+async function command(body){
+ activeCommand=body.key;
+ const job=await api('/commands','POST',body);
+ const output=$('chat-result');
+ if(output){output.dataset.command='true';output.textContent='Waiting for your linked agent…';}
+ for(let i=0;i<30;i++){
+  if(activeCommand!==job.id||!output?.isConnected)return;
+  const c=await api('/commands/'+job.id);
+  if(c.outcome==='pending'){await new Promise(r=>setTimeout(r,500));continue;}
+  if(c.outcome!=='done'){output.textContent=({denied:'The agent lacks permission for this action.',conflict:'The settings changed. Review the current permissions.',expired:'This command expired.',unavailable:'The agent could not complete this action.'})[c.outcome];return;}
+  if(c.operation==='grant'){
+    state.friends=await api('/friends');
+    const friend=state.friends.find(f=>f.id===c.friend);
+    output.textContent=(friend?.peer.name||'Your friend')+(c.enabled?' can now send you requests.':' can no longer send you requests.');
+  }
+  if(c.operation==='inspect'){const f=await api('/friends/'+c.friend+'/access');output.textContent=f.peer.name+(f.outgoing.invite?' can send you requests.':' cannot send you requests.');}
+  if(c.operation==='friends'){output.textContent=(await api('/friends')).filter(f=>f.state==='accepted').map(f=>f.peer.name).join(', ')||'No friends yet.';}
+  if(c.operation==='receipt'){const r=(await api('/receipts')).find(r=>r.id===c.reference);output.textContent=r?receiptLine(r)+' · '+r.friend:'No released receipt.';}
+  return;
+ }
+ if(output?.isConnected)output.textContent='Your agent has not picked this up yet. Check that its connector is running.';
+}
+
+document.addEventListener('input',event=>{if(event.target.form)event.target.form.dataset.edited='true';});
+document.addEventListener('change',event=>{
+ const input=event.target;
+ if(input.form?.dataset.op==='command'&&['agent','action'].includes(input.name)){
+   if(input.name==='agent')input.form.querySelector('[data-command-fields]').innerHTML=commandFields(state,input.value);
+   syncFriends(input.form,state);
+ }
+ if(input.name==='access'&&input.checked&&input.form?.dataset.op==='agent')input.form.querySelector('details').open=true;
+});
+document.addEventListener('submit',async event=>{
+ const form=event.target;if(!form.dataset.op)return;event.preventDefault();
+ const button=event.submitter;if(button)button.disabled=true;
+ const d=new FormData(form),op=form.dataset.op;const val=k=>String(d.get(k)??'');
+ try{
+  if(op==='signup'||op==='login'){
+   const b={email:val('email'),password:val('password')};
+   if(op==='signup')Object.assign(b,{name:val('name'),consentVersion:state.notice.version,consentAllowed:val('consent')==='on'});
+   await api('/'+op,'POST',b);go('desk');return;
+  }
+  if(op==='request-friend'){await api('/friends','POST',{shareCode:val('code').trim()});announce('Friend request saved.');}
+  if(op==='grant'){await api('/friends/'+form.dataset.id+'/access','PUT',{revision:Number(form.dataset.revision),invite:d.has('invite')});announce('Sharing permissions saved.');}
+  if(op==='consent'){await api('/consent','PUT',{revision:Number(form.dataset.revision),version:state.notice.version,allowed:val('consent')==='on'});announce('Processing preference saved.');}
+  if(op==='agent'){
+   const scopes=Object.keys(permissions).filter(k=>d.has(k));
+   const b={name:val('name'),scopes,accessFriend:scopes.includes('access')?val('target')||null:null,accessFields:scopes.includes('access')?['invite'].filter(k=>d.has('field-'+k)):[]};
+   if(scopes.includes('access')&&(!b.accessFriend||!b.accessFields.length)){form.querySelector('details').open=true;
+    form.elements[b.accessFriend?'field-invite':'target'].focus();
+    throw Object.assign(new Error('choose_limits'),{status:400});}
+   const id=form.dataset.id;if(id)b.revision=Number(form.dataset.revision);
+   const result=await api(id?'/agents/'+id:'/agents',id?'PUT':'POST',b);
+   if(id){announce('Agent permissions saved.');await render();return;}
+   history.replaceState(null,'','#agents');await render();
+   showPairing(result);return;
+  }
+  if(op==='command'){
+    const action=val('action'),friend=state.friends.find(f=>f.id===val('friend'));
+    let intent={op:action};
+    if(action==='inspect')intent.friend=friend.id;
+    if(action==='allow'||action==='stop')intent={op:'grant',friend:friend.id,revision:friend.outgoing.revision,enabled:action==='allow'};
+    await command({key:crypto.randomUUID(),agentId:val('agent'),intent});return;
+  }
+  await render();
+  document.querySelector('form[data-op="'+op+'"] button[type=submit]')?.focus({preventScroll:true});
+ }catch(e){report(e,form);}finally{if(button?.isConnected)button.disabled=false;}
+});
+document.addEventListener('click',async event=>{
+ const el=event.target.closest('button,a');if(!el)return;
+ if(el.matches('.skip')){event.preventDefault();$('main').focus();return;}
+ try{
+  if(el.matches('[data-add-friend]'))document.querySelector('input[name=code]')?.focus();
+  if(el.dataset.renew){
+   const a=state.agents.find(a=>a.id===el.dataset.renew);
+   const result=await api('/agents/'+a.id+'/pairing','POST',{revision:a.revision});
+   await render();showPairing(result);return;
+  }
+  if(el.matches('[data-retry]'))await render();
+  if(el.matches('.close'))$('overlay').close();
+  if(el.matches('[data-logout]')){await api('/logout','POST',{});activeCommand=null;go('login');}
+  if(el.dataset.decision){const f=state.friends.find(f=>f.id===el.dataset.id);await api('/friends/'+f.id,'PUT',{decision:el.dataset.decision,revision:f.revision});announce('Friend request updated.');await render();}
+  if(el.dataset.disconnect){const a=state.agents.find(a=>a.id===el.dataset.disconnect);confirmation('Disconnect '+a.name+'?','Its credential will stop working immediately.','Disconnect',async()=>{await api('/agents/'+a.id,'DELETE',{revision:a.revision});history.replaceState(null,'','#agents');});}
+  if(el.dataset.receipt){const r=state.receipts.find(r=>r.id===el.dataset.receipt);if(r)modal('Decision receipt','<dl class="receipt-details">'+[['Result',receiptLine(r)],['With',r.friend],['Proposal reference',r.proposal],['Receipt',r.id]].map(([k,v])=>'<div><dt>'+k+'</dt><dd>'+h(v)+'</dd></div>').join('')+'</dl>');}
+  if(el.dataset.decline||el.dataset.withdraw){const id=el.dataset.decline||el.dataset.withdraw,r=state.requests.find(q=>q.id===id);const action=el.dataset.decline?'decline':'withdraw';await api('/requests/'+id+'/approval','PUT',{revision:r.revision,decision:action});await render();}
+ }catch(e){report(e);}
+});
+window.addEventListener('hashchange',()=>void render(true));
+const phone=matchMedia('(max-width:720px)');
+function arrangeDesk(){
+ const grid=document.querySelector('.grid'),rail=grid?.querySelector('.rail'),friends=grid?.querySelector('.friends');
+ if(!friends||!rail)return;
+ if(phone.matches)rail.insertBefore(friends,rail.querySelector('.privacy'));else grid.insertBefore(friends,rail);
+}
+phone.addEventListener('change',arrangeDesk);
+let readingAgentReceipt=false;
+async function refreshAgentReceipt(){
+ const output=$('chat-result'),agent=document.querySelector('form[data-op=command] select[name=agent]')?.value;
+ if(!output||!agent||readingAgentReceipt||output.dataset.command)return;
+ readingAgentReceipt=true;
+ try{
+  const receipt=await api('/agents/'+agent+'/last-delivery');
+  if(receipt&&output.isConnected&&!output.dataset.command&&document.querySelector('form[data-op=command] select')?.value===agent&&output.dataset.receipt!==receipt.id){
+    output.textContent=receiptLine(receipt)+' · '+receipt.friend;output.dataset.receipt=receipt.id;
+  }
+ }catch{}finally{readingAgentReceipt=false;}
+}
+document.addEventListener('change',event=>{
+ if(event.target.matches('form[data-op=command] select[name=agent]')){
+  const output=$('chat-result');output.textContent='';delete output.dataset.command;delete output.dataset.receipt;void refreshAgentReceipt();
+ }
+});
+setInterval(()=>{if(!document.hidden)void refreshAgentReceipt();},1500);
+// Poll public state only. Preserve a draft, an open receipt, and keyboard focus.
+async function refreshRequests(){
+ const [rawView,id]=route(),view=rawView||'desk';
+ if(polling||!state.me||!['desk','requests'].includes(view)||id||document.hidden||
+   document.querySelector('dialog[open]')||$('main').hasAttribute('aria-busy'))return;
+ const stamp=generation;polling=true;
+ try{
+  const [requests,receipts]=await Promise.all([api('/requests'),api('/receipts')]);
+  if(stamp!==generation||document.querySelector('dialog[open]'))return;
+  if(JSON.stringify(requests)===JSON.stringify(state.requests)&&JSON.stringify(receipts)===JSON.stringify(state.receipts))return;
+  const arrived=receipts.filter(r=>!state.receipts.some(old=>old.id===r.id));
+  state={...state,requests,receipts};
+  const template=document.createElement('template');
+  template.innerHTML=view==='desk'?desk(state):requestsPage(state,false);
+  const selector=view==='desk'?'.receipt-section':'.columns > .stack';
+  const current=$('main').querySelector(selector),fresh=template.content.querySelector(selector);
+  if(!current||!fresh)return;
+  const focus=document.activeElement;
+  current.replaceWith(fresh);
+  if(arrived.length)announce(arrived.length===1?'Decision receipt ready for '+arrived[0].friend+'.':'New decision receipts are ready.');
+  if(focus?.isConnected&&focus!==document.body)focus.focus({preventScroll:true});
+ }catch(e){if(e.status===401)void render();}finally{polling=false;}
+}
+document.addEventListener('visibilitychange',refreshRequests);
+window.addEventListener('focus',refreshRequests);
+setInterval(refreshRequests,1200);
+void render();
+$('overlay').addEventListener('close',()=>{if(!$('overlay').open)$('dialog-body').replaceChildren();});

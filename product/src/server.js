@@ -1,0 +1,73 @@
+import { createServer } from 'node:http';
+import { readFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
+import { resolve, extname } from 'node:path';
+import { database,productRoot,transaction,verifyRole } from './db.js';
+import { entry,identify,account,notice } from './auth.js';
+import { agentDelivery,requests } from './requests.js';
+import { commands } from './commands.js';
+import { agents,friends,pair,renewPairing,delegation } from './directory.js';
+import { ensure,Problem,readBody } from './input.js';
+
+const types={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.woff2':'font/woff2','.webp':'image/webp'};
+async function asset(path,res) {
+  const file=path==='/'?'index.html':/^\/assets\/[a-z0-9._-]+$/.test(path)?path.slice(1):null;
+  ensure(file && types[extname(file)],404,'not_found');
+  let bytes;
+  try {bytes=await readFile(resolve(productRoot,'public',file));} catch {throw new Problem(404,'not_found');}
+  res.writeHead(200,{'Content-Type':types[extname(file)]});res.end(bytes);
+}
+export function createApp({pool,origin,extra,timing}) {
+  const site=new URL(origin);
+  ensure(site.origin===origin && (site.protocol==='https:' || site.protocol==='http:'&&['localhost','127.0.0.1','[::1]'].includes(site.hostname)),500,'invalid_public_origin');
+  return createServer({requestTimeout:20000,headersTimeout:10000,maxHeaderSize:16384},async(req,res)=>{
+    res.setHeader('Cache-Control','no-store');res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Referrer-Policy','no-referrer');
+    res.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'");
+    try {
+      ensure(req.headers.host===site.host,400,'invalid_host');
+      const url=new URL(req.url,origin);
+      if(req.method==='GET' && !url.pathname.startsWith('/api/v1/')) return await asset(url.pathname,res);
+      ensure(url.pathname.startsWith('/api/v1/'),404,'not_found');
+      const path=url.pathname.slice(7), method=req.method;
+      if(method!=='GET'){
+        ensure(['POST','PUT','DELETE'].includes(method),405,'method');
+        const browser=req.headers.origin;
+        if(browser!==undefined || (!req.headers.authorization && path!=='/pair')) ensure(browser===origin,403,'origin_required');
+      }
+      const b=method==='GET'?undefined:await readBody(req);
+      let result;
+      if(path==='/notice'&&method==='GET') result={data:notice};
+      else if(path==='/health'&&method==='GET'){await pool.query('SELECT 1');result={data:{ready:true}};}
+      else if(['/signup','/login'].includes(path)&&method==='POST') result=await entry(pool,path,b,req.socket.remoteAddress,origin);
+      else result=await transaction(pool,async db=>{
+        if(path==='/pair'&&method==='POST')return {data:await pair(db,b)};
+        const who=await identify(db,req,origin,path==='/logout');
+        if(['/me','/consent','/logout'].includes(path))return account(db,who,path,method,b,origin);
+        if(path.startsWith('/connector/deliveries')||/^\/agents\/[^/]+\/last-delivery$/.test(path))return {data:await agentDelivery(db,who,method,path,b)};
+        if(path==='/connector/delegation'&&method==='GET')return {data:await delegation(db,who)};
+        const f=/^\/friends(?:\/([^/]+)(?:\/(access|field))?)?$/.exec(path);
+        if(f)return {data:await friends(db,who,method,f[1],f[2],b)};
+        const renewal=/^\/agents\/([^/]+)\/pairing$/.exec(path);
+        if(renewal&&method==='POST')return {data:await renewPairing(db,who,renewal[1],b)};
+        const a=/^\/agents(?:\/([^/]+))?$/.exec(path);
+        if(a)return {data:await agents(db,who,method,a[1],b)};
+        if(path.startsWith('/commands')||path.startsWith('/connector/inbox'))return {data:await commands(db,who,method,path,b)};
+        if(path==='/receipts'||path.startsWith('/receipts/')||path.startsWith('/requests'))return {data:await requests(db,who,method,path,b,timing)};
+        if(extra)return {data:await extra(db,who,method,path,b,url)};
+        throw new Problem(404,'not_found');
+      });
+      res.writeHead(200,{'Content-Type':'application/json',...result.headers});res.end(JSON.stringify(result.data));
+    } catch(error) {
+      const known=error instanceof Problem;
+      if(!known) console.error('API request failed', /^[A-Z0-9]{5}$/.test(error?.code||'')?error.code:'internal');
+      req.resume();res.writeHead(known?error.status:503,{'Content-Type':'application/json'});res.end(JSON.stringify({error:known?error.message:'temporarily_unavailable'}));
+    }
+  });
+}
+if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){
+  const pool=database();await verifyRole(pool,'api');
+  const port=Number(process.env.PV_PORT||4410);const origin=process.env.PV_ORIGIN||'http://127.0.0.1:'+port;
+  const app=createApp({pool,origin});app.listen(port,process.env.PV_BIND||'127.0.0.1',()=>console.log('PocketVegas console '+origin));
+  const stop=()=>{app.close(()=>void pool.end());};
+  process.once('SIGINT',stop);process.once('SIGTERM',stop);
+}

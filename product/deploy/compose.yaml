@@ -1,0 +1,76 @@
+name: pocketvegas-product
+x-product: &product
+  image: pocketvegas-product:qualification
+  build:
+    context: ..
+    dockerfile: deploy/Dockerfile
+  restart: unless-stopped
+  read_only: true
+  init: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  ulimits:
+    core: 0
+  tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=32m"]
+  depends_on:
+    migrate: {condition: service_completed_successfully}
+services:
+  db:
+    image: postgres:17-alpine
+    env_file: ../.local/staging/db.env
+    restart: unless-stopped
+    volumes:
+      - database:/var/lib/postgresql/data
+      - ./db-init.sh:/docker-entrypoint-initdb.d/01-roles.sh:ro
+    networks: [data]
+    healthcheck:
+      test: ["CMD-SHELL","pg_isready -U pv_admin -d pocketvegas"]
+      interval: 2s
+      timeout: 3s
+      retries: 60
+  migrate:
+    <<: *product
+    restart: "no"
+    command: ["node","bin/migrate.js"]
+    env_file: ../.local/staging/admin.env
+    networks: [data]
+    depends_on:
+      db: {condition: service_healthy}
+  api:
+    <<: *product
+    env_file: ../.local/staging/api.env
+    command: ["node","src/server.js"]
+    networks: [data,front]
+    healthcheck:
+      test: ["CMD","node","-e","require('http').get({host:'127.0.0.1',port:4410,path:'/api/v1/health',headers:{host:'127.0.0.1:4443'}},r=>process.exit(r.statusCode===200?0:1)).on('error',()=>process.exit(1))"]
+      interval: 4s
+      timeout: 3s
+      retries: 30
+  room:
+    <<: *product
+    env_file: [../.local/staging/room.env, ../.local/staging/model.env]
+    command: ["node","src/worker.js","room"]
+    networks: [data,egress]
+    pids_limit: 160
+    mem_limit: 768m
+  decision:
+    <<: *product
+    env_file: ../.local/staging/decision.env
+    command: ["node","src/worker.js","decision"]
+    networks: [data]
+  tls:
+    image: caddy:2-alpine
+    volumes: [./Caddyfile:/etc/caddy/Caddyfile:ro, caddydata:/data, caddyconfig:/config]
+    ports: ["127.0.0.1:4443:4443"]
+    networks: [front]
+    depends_on:
+      api: {condition: service_healthy}
+    restart: unless-stopped
+networks:
+  data: {internal: true}
+  front: {}
+  egress: {}
+volumes:
+  database: {}
+  caddydata: {}
+  caddyconfig: {}

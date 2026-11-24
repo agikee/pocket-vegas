@@ -1,0 +1,135 @@
+import { fields,string,uuid,ensure,bool,current,choice,strings } from './input.js';
+import { row } from './db.js';
+import { digest,token,scope,ownerOnly } from './auth.js';
+
+export const scopes=['friends','access','requests','receipts'];
+export const grantFields=['invite'];
+const emptyGrant = () => ({invite:false,revision:0});
+function grant(g) { return g?{invite:g.invite,revision:g.revision}:emptyGrant(); }
+
+export async function relationship(db, owner, id, lock=false) {
+  const f=await row(db,`SELECT f.*, peer.id AS peer_id, peer.display_name AS peer_name
+    FROM pv.friendships f JOIN pv.owners peer ON peer.id=CASE WHEN f.sender=$1 THEN f.recipient ELSE f.sender END
+    WHERE f.id=$2 AND $1 IN(f.sender,f.recipient)`+(lock?' FOR UPDATE OF f':''),[owner,uuid(id)]);
+  ensure(f,404,'not_found'); return f;
+}
+async function describe(db,owner,f) {
+  const {rows}=await db.query('SELECT * FROM pv.grants WHERE friendship=$1',[f.id]);
+  return {id:f.id,peer:{id:f.peer_id,name:f.peer_name},direction:f.sender===owner?'sent':'received',state:f.state,revision:f.revision,
+    outgoing:grant(rows.find(g=>g.owner_id===owner)),incoming:grant(rows.find(g=>g.owner_id===f.peer_id))};
+}
+export async function friends(db,actor,method,id,action,b) {
+  if(['access','field'].includes(action) && method==='PUT') {
+    scope(actor,'access');
+    if(actor.agent) ensure(actor.agent.access_friend===id,403,'delegation_limit');
+  } else scope(actor,'friends');
+  if(!id && method==='GET'){
+    const {rows}=await db.query(`SELECT f.*,p.id AS peer_id,p.display_name AS peer_name FROM pv.friendships f
+      JOIN pv.owners p ON p.id=CASE WHEN f.sender=$1 THEN f.recipient ELSE f.sender END
+      WHERE $1 IN(f.sender,f.recipient) AND f.state<>'declined' ORDER BY p.display_name,f.id`,[actor.owner]);
+    const {rows:grants}=await db.query('SELECT * FROM pv.grants WHERE friendship=ANY($1::uuid[])',[rows.map(f=>f.id)]);
+    const byOwner=new Map(grants.map(g=>[g.friendship+'/'+g.owner_id,g]));
+    return rows.map(f=>({id:f.id,peer:{id:f.peer_id,name:f.peer_name},direction:f.sender===actor.owner?'sent':'received',state:f.state,revision:f.revision,
+      outgoing:grant(byOwner.get(f.id+'/'+actor.owner)),incoming:grant(byOwner.get(f.id+'/'+f.peer_id))}));
+  }
+  if(!id && method==='POST'){
+    fields(b,['shareCode']);
+    const p=await row(db,'SELECT id FROM pv.owners WHERE share_code=$1',[uuid(b.shareCode)]);ensure(p&&p.id!==actor.owner,404,'not_found');
+    const pair=[actor.owner,p.id].sort().join('/');
+    await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,1))',[pair]);
+    const existing=await row(db,'SELECT id,state FROM pv.friendships WHERE least(sender,recipient)=least($1::uuid,$2::uuid) AND greatest(sender,recipient)=greatest($1::uuid,$2::uuid) FOR UPDATE',[actor.owner,p.id]);
+    let fid=existing?.id;
+    if(!existing) fid=(await row(db,'INSERT INTO pv.friendships(sender,recipient) VALUES($1,$2) RETURNING id',[actor.owner,p.id])).id;
+    else if(existing.state==='declined') ensure(false,409,'request_closed');
+    return describe(db,actor.owner,await relationship(db,actor.owner,fid));
+  }
+  ensure(id,404,'not_found');
+  const f=await relationship(db,actor.owner,id,method!=='GET');
+  if(!action && method==='PUT'){
+    fields(b,['decision','revision']); choice(b.decision,['accepted','declined']);
+    ensure(f.recipient===actor.owner,403,'recipient_required'); current(f.revision,b.revision); ensure(f.state==='pending',409,'request_closed');
+    await db.query('UPDATE pv.friendships SET state=$2,revision=revision+1 WHERE id=$1',[id,b.decision]);
+    if(b.decision==='accepted') await db.query('INSERT INTO pv.grants(friendship,owner_id) VALUES($1,$2),($1,$3)',[id,f.sender,f.recipient]);
+    return describe(db,actor.owner,await relationship(db,actor.owner,id));
+  }
+  if(action==='field'&&method==='PUT'){
+    ensure(f.state==='accepted',404,'not_found');fields(b,['revision','field','enabled']);
+    const field=choice(b.field,grantFields),enabled=bool(b.enabled);
+    if(actor.agent)ensure(actor.agent.access_fields.includes(field),403,'delegation_limit');
+    const before=await row(db,'SELECT * FROM pv.grants WHERE friendship=$1 AND owner_id=$2 FOR UPDATE',[id,actor.owner]);
+    current(before.revision,b.revision);
+    if(before[field]!==enabled)await db.query('UPDATE pv.grants SET '+field+'=$3,revision=revision+1 WHERE friendship=$1 AND owner_id=$2',[id,actor.owner,enabled]);
+    return {saved:true};
+  }
+  ensure(f.state==='accepted'&&action==='access',404,'not_found');
+  if(method==='GET') return describe(db,actor.owner,f);
+  ensure(method==='PUT',404,'not_found'); fields(b,[...grantFields,'revision']);
+  const before=await row(db,'SELECT * FROM pv.grants WHERE friendship=$1 AND owner_id=$2 FOR UPDATE',[id,actor.owner]); current(before.revision,b.revision);
+  for(const field of grantFields) {
+    bool(b[field]);
+    if(actor.agent && b[field]!==before[field]) ensure(actor.agent.access_friend===id && actor.agent.access_fields.includes(field),403,'delegation_limit');
+  }
+  if(grantFields.some(k=>before[k]!==b[k])) await db.query(`UPDATE pv.grants SET invite=$3,revision=revision+1
+    WHERE friendship=$1 AND owner_id=$2`,[id,actor.owner,b.invite]);
+  if(actor.agent&&!actor.agent.scopes.includes('friends'))return {saved:true};
+  return describe(db,actor.owner,f);
+}
+
+export async function delegation(db,actor){
+  ensure(actor.agent,403,'agent_required');
+  const a=actor.agent;
+  if(!a.scopes.includes('access')||!a.access_friend)return {id:a.id,target:null};
+  const friend=await relationship(db,actor.owner,a.access_friend);
+  const g=await row(db,'SELECT * FROM pv.grants WHERE friendship=$1 AND owner_id=$2',[friend.id,actor.owner]);
+  if(friend.state!=='accepted'||!g)return {id:a.id,target:null};
+  return {id:a.id,target:{id:friend.id,state:friend.state,peer:{name:friend.peer_name},outgoing:{
+    revision:g.revision,...Object.fromEntries(a.access_fields.map(k=>[k,g[k]]))}}};
+}
+function publicAgent(a) {
+  return {id:a.id,name:a.name,scopes:a.scopes,accessFriend:a.access_friend,accessFields:a.access_fields,revision:a.revision,
+    state:a.revoked_at?'revoked':a.linked_at?'linked':new Date(a.pairing_until)>new Date()?'pairing':'expired'};
+}
+export async function agents(db,actor,method,id,b) {
+  ownerOnly(actor);
+  if(method==='GET'&&!id) return (await db.query('SELECT * FROM pv.agents WHERE owner_id=$1 AND revoked_at IS NULL ORDER BY name,id',[actor.owner])).rows.map(publicAgent);
+  let a;
+  if(id) {
+    a=await row(db,'SELECT * FROM pv.agents WHERE id=$1 AND owner_id=$2 AND revoked_at IS NULL FOR UPDATE',[uuid(id),actor.owner]);ensure(a,404,'not_found');
+    if(method==='DELETE'){
+      fields(b,['revision']);current(a.revision,b.revision);
+      await db.query('UPDATE pv.agents SET token_hash=NULL,pairing_hash=NULL,revoked_at=clock_timestamp(),revision=revision+1 WHERE id=$1',[id]);
+      return {disconnected:true};
+    }
+  }
+  ensure((!id&&method==='POST')||(id&&method==='PUT'),404,'not_found');
+  fields(b,id?['name','scopes','revision']:['name','scopes'],['accessFriend','accessFields']);
+  if(a) current(a.revision,b.revision);
+  const name=string(b.name,1,60), caps=strings(b.scopes,scopes);
+  const target=b.accessFriend==null?null:uuid(b.accessFriend), allowed=strings(b.accessFields??[],grantFields);
+  ensure(caps.includes('access') ? Boolean(target&&allowed.length) : target===null&&!allowed.length);
+  if(target) ensure((await relationship(db,actor.owner,target)).state==='accepted');
+  if(a) return publicAgent(await row(db,`UPDATE pv.agents SET name=$2,scopes=$3,access_friend=$4,access_fields=$5,revision=revision+1 WHERE id=$1 RETURNING *`,[id,name,caps,target,allowed]));
+  const code=token();
+  a=await row(db,`INSERT INTO pv.agents(owner_id,name,scopes,access_friend,access_fields,pairing_hash,pairing_until)
+    VALUES($1,$2,$3,$4,$5,$6,clock_timestamp()+interval '10 minutes') RETURNING *`,[actor.owner,name,caps,target,allowed,digest(code)]);
+  return {...publicAgent(a),pairingCode:code};
+}
+export async function renewPairing(db,actor,id,body) {
+  ownerOnly(actor);
+  fields(body,['revision']);
+  const agent=await row(db,'SELECT * FROM pv.agents WHERE id=$1 AND owner_id=$2 AND revoked_at IS NULL FOR UPDATE',[uuid(id),actor.owner]);
+  ensure(agent,404,'not_found');
+  current(agent.revision,body.revision);
+  ensure(!agent.linked_at,409,'already_linked');
+  const code=token();
+  const updated=await row(db,`UPDATE pv.agents SET pairing_hash=$2,pairing_until=clock_timestamp()+interval '10 minutes',
+    revision=revision+1 WHERE id=$1 RETURNING *`,[agent.id,digest(code)]);
+  return {...publicAgent(updated),pairingCode:code};
+}
+export async function pair(db,b) {
+  fields(b,['code']); ensure(typeof b.code==='string'&&/^[\w-]{43}$/.test(b.code),401,'invalid_pairing');
+  const secret=token();
+  const a=await row(db,`UPDATE pv.agents SET pairing_hash=NULL,pairing_until=NULL,linked_at=clock_timestamp(),token_hash=$2,revision=revision+1
+    WHERE pairing_hash=$1 AND pairing_until>clock_timestamp() AND revoked_at IS NULL RETURNING *`,[digest(b.code),digest(secret)]);
+  ensure(a,401,'invalid_pairing'); return {agent:publicAgent(a),ownerId:a.owner_id,token:secret};
+}

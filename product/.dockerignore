@@ -1,0 +1,14 @@
+**
+!package*.json
+!src/
+!src/**
+!connector/
+!connector/**
+!public/
+!public/**
+!db/
+!db/**
+!bin/
+!bin/migrate.js
+!deploy/
+!deploy/Dockerfile

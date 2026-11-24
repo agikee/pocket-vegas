@@ -1,0 +1,35 @@
+{
+  "name": "pocketvegas-product",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "engines": {
+    "node": ">=24.12"
+  },
+  "scripts": {
+    "db:up": "python3 bin/local-db.py up",
+    "db:stop": "python3 bin/local-db.py stop",
+    "migrate": "node --env-file-if-exists=.env bin/migrate.js",
+    "start": "node --env-file-if-exists=.env src/server.js",
+    "test": "node --test --test-concurrency=1 test/*.test.js",
+    "agent": "node connector/cli.js",
+    "worker": "node --env-file-if-exists=.env src/worker.js",
+    "up": "python3 bin/local.py up",
+    "down": "python3 bin/local.py down",
+    "status": "python3 bin/local.py status",
+    "bench": "node test/benchmark.js",
+    "verify:openai": "node --env-file-if-exists=.env test/live-openai.js",
+    "verify:codex": "node test/codex-host.js",
+    "verify:setup": "python3 test/clean-start.py"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/server": "2.4.0",
+    "pg": "8.23.1",
+    "quickjs-emscripten": "0.32.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/client": "2.4.0",
+    "playwright": "1.65.1"
+  }
+}

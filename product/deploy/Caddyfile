@@ -1,0 +1,9 @@
+{
+    admin off
+    default_sni 127.0.0.1
+    auto_https disable_redirects
+}
+https://127.0.0.1:4443 {
+    tls internal
+    reverse_proxy api:4410
+}
