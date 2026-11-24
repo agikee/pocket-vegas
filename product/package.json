@@ -21,7 +21,11 @@
     "verify:openai": "node --env-file-if-exists=.env test/live-openai.js",
     "verify:codex": "node test/codex-host.js",
     "verify:two-host": "node test/two-host-pilot.js",
-    "verify:setup": "python3 test/clean-start.py"
+    "verify:setup": "python3 test/clean-start.py",
+    "preworker": "python3 bin/build-room.py",
+    "pretest": "python3 bin/build-room.py",
+    "prebench": "python3 bin/build-room.py",
+    "preverify:openai": "python3 bin/build-room.py"
   },
   "dependencies": {
     "@modelcontextprotocol/server": "2.4.0",

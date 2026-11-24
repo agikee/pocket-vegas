@@ -47,6 +47,7 @@ with (state/'services.lock').open('a') as lock:
             time.sleep(.2)
         if any(matches(pid,r) for r,pid in active.items()):raise SystemExit('Previous release is draining. Retry up.')
         active={};write_registry(active)
+    run('python3','bin/build-room.py')
     marker=state/'installed-lock';lockhash=hashlib.sha256(Path('package-lock.json').read_bytes()).hexdigest()
     if not Path('node_modules/pg').is_dir() or not marker.exists() or marker.read_text()!=lockhash:
         run('npm','ci','--no-audit');marker.write_text(lockhash)

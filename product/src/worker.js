@@ -21,6 +21,9 @@ if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){
   },60000);
   const onMetrics=m=>{
     totals.turns+=m.turns;
+    totals[m.reason]=(totals[m.reason]||0)+1;
+    totals.maxQueueMs=Math.max(totals.maxQueueMs||0,Math.ceil(m.queueMs));
+    totals.peakGuestRss=Math.max(totals.peakGuestRss||0,m.rss);
     if(m.startupMs){totals.guestStarts++;totals.guestStartupMs+=Math.round(m.startupMs);totals.guestRssBytes+=m.rss;}
   };
   async function decisionBatch(){

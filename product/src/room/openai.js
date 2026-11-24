@@ -1,5 +1,6 @@
 import { request } from 'node:https';
-export const model='gpt-6.1-terra';
+import { roomPolicy } from './policy.js';
+export const model=roomPolicy.model;
 // Resolve the outer promise only once the authorized request has been handed
 // to the socket. The caller holds both owners' authority locks until then.
 export function openAI(input,{signal},send=request,key=process.env.PV_OPENAI_API_KEY){

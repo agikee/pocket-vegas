@@ -1,4 +1,9 @@
+FROM node:24-bookworm AS guest-launcher
+COPY src/room/guest-launch.c /tmp/guest-launch.c
+RUN cc -O2 -Wall -Werror -o /pv-room-node /tmp/guest-launch.c
+
 FROM node:24-bookworm-slim
+COPY --from=guest-launcher /pv-room-node /usr/local/bin/pv-room-node
 ENV NODE_ENV=production
 WORKDIR /app
 COPY package.json package-lock.json ./
