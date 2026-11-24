@@ -36,3 +36,11 @@ export async function readBody(req) {
   try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); }
   catch { throw new Problem(400,'invalid_json'); }
 }
+
+export function handle(value,{claim=false}={}) {
+  const raw=string(value,3,41).replace(/^@/,'');
+  ensure(/^[A-Za-z][A-Za-z0-9_]{2,39}$/.test(raw),400,'invalid_handle');
+  const canonical=raw.toLowerCase();
+  ensure(!claim || !canonical.startsWith('pv_'),400,'invalid_handle');
+  return canonical;
+}

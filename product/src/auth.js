@@ -1,6 +1,6 @@
 import { randomBytes, createHash, timingSafeEqual, scrypt } from 'node:crypto';
 import { promisify } from 'node:util';
-import { fields,string,ensure,bool,current } from './input.js';
+import { fields,string,ensure,bool,current,handle,uuid } from './input.js';
 import { row, transaction } from './db.js';
 const derive = promisify(scrypt);
 const options = {N:65536,r:8,p:1,maxmem:96*1024*1024};
@@ -27,11 +27,13 @@ async function throttle(pool,bucket,max) {
   ensure(r.hits<=max,429,'try_again_later');
 }
 export function publicOwner(o) {
-  return {id:o.id,name:o.display_name,email:o.email,shareCode:o.share_code,consent:{version:o.consent_version,allowed:o.consent_allowed && o.consent_version===notice.version,revision:o.consent_rev,effectiveAt:o.decided_at}};
+  return {id:o.id,name:o.display_name,email:o.email,shareCode:o.share_code,handle:o.handle,
+    handleClaimed:!o.handle.startsWith('pv_'),incomingAgentId:o.incoming_agent,consent:{version:o.consent_version,allowed:o.consent_allowed && o.consent_version===notice.version,revision:o.consent_rev,effectiveAt:o.decided_at}};
 }
 export async function entry(pool,path,b,remote,origin) {
   const signup=path==='/signup';
-  fields(b,signup?['name','email','password','consentVersion','consentAllowed']:['email','password']);
+  fields(b,signup?['name','email','password','consentVersion','consentAllowed']:['email','password'],signup?['handle']:[]);
+  const claimed=signup && b.handle!==undefined ? handle(b.handle,{claim:true}) : null;
   const email=string(b.email,3,254).toLowerCase(); ensure(/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email));
   await throttle(pool,'ip:'+remote,120);
   await throttle(pool,'email:'+email,30);
@@ -50,8 +52,10 @@ export async function entry(pool,path,b,remote,origin) {
   const secret=token();
   const data=await transaction(pool,async db=>{
     if(signup) {
-      owner=await row(db,`INSERT INTO pv.owners(display_name,email,password_hash,consent_version,consent_allowed) VALUES($1,$2,$3,$4,$5)
-        ON CONFLICT(email) DO NOTHING RETURNING *`,[b.name.trim(),email,encoded,notice.version,b.consentAllowed]);
+      owner=await row(db,`INSERT INTO pv.owners(display_name,email,password_hash,consent_version,consent_allowed,handle)
+        VALUES($1,$2,$3,$4,$5,COALESCE($6,'pv_' || replace(gen_random_uuid()::text,'-','')))
+        ON CONFLICT DO NOTHING RETURNING *`,[b.name.trim(),email,encoded,notice.version,b.consentAllowed,claimed]);
+      if(!owner && claimed && await row(db,'SELECT 1 FROM pv.owners WHERE handle=$1',[claimed]))ensure(false,409,'handle_taken');
       ensure(owner,409,'registration_unavailable');
       await db.query('INSERT INTO pv.consent_events(owner_id,revision,version,allowed) VALUES($1,1,$2,$3)',[owner.id,notice.version,b.consentAllowed]);
     }
@@ -82,6 +86,32 @@ export async function account(db,actor,path,method,b,origin) {
   ownerOnly(actor);
   if(path==='/logout' && method==='POST'){
     fields(b,[]); await db.query('DELETE FROM pv.sessions WHERE digest=$1',[actor.session]); return {data:{signedOut:true},headers:{'Set-Cookie':cookie(origin,'',0)}};
+  }
+  if(path==='/me/handle' && method==='PUT'){
+    fields(b,['handle']);
+    const wanted=handle(b.handle,{claim:true});
+    const owner=await row(db,'SELECT handle FROM pv.owners WHERE id=$1 FOR UPDATE',[actor.owner]);
+    ensure(owner.handle===wanted || owner.handle.startsWith('pv_'),409,'handle_already_claimed');
+    try{
+      await db.query('UPDATE pv.owners SET handle=$2 WHERE id=$1',[actor.owner,wanted]);
+    }catch(error){
+      if(error.constraint==='owner_handle_unique')ensure(false,409,'handle_taken');
+      throw error;
+    }
+    return account(db,actor,'/me','GET',{},origin);
+  }
+  if(path==='/me/incoming-agent' && method==='PUT'){
+    fields(b,['agentId']);
+    const selected=b.agentId===null?null:uuid(b.agentId);
+    if(selected){
+      const agent=await row(db,`SELECT id FROM pv.agents WHERE id=$1 AND owner_id=$2 AND revoked_at IS NULL
+        AND linked_at IS NOT NULL AND host NOT IN ('dots','muse')
+        AND ARRAY['requests','receipts'] <@ scopes FOR SHARE`,[selected,actor.owner]);
+      ensure(agent,409,'incoming_agent_unavailable');
+    }
+    await db.query(`UPDATE pv.owners SET incoming_agent=$2,incoming_rev=incoming_rev+1
+      WHERE id=$1 AND incoming_agent IS DISTINCT FROM $2::uuid`,[actor.owner,selected]);
+    return account(db,actor,'/me','GET',{},origin);
   }
   const o=await row(db,'SELECT * FROM pv.owners WHERE id=$1'+(path==='/consent'?' FOR UPDATE':''),[actor.owner]);
   if(path==='/me' && method==='GET'){

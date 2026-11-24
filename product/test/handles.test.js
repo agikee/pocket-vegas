@@ -1,0 +1,52 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { cluster,service,client } from './harness.js';
+
+test('owners claim unique handles, accept and grant once, and choose just one private receiving connection',async t=>{
+  const db=await cluster(t),api=await service(t,db.pool('api'));
+  const a=client(api.origin),b=client(api.origin),c=client(api.origin);
+  const aster=await a.signup('Aster'),robin=await b.signup('Robin'),other=await c.signup('Robin Park');
+  assert.notEqual(aster.handle,robin.handle);
+  assert.equal(aster.handleClaimed,false);
+  const claim=(who,handle)=>who.call('/me/handle','PUT',{handle});
+  assert.equal((await claim(a,'@AsterFinch')).handle,'asterfinch');
+  const simultaneous=await Promise.all([b,c].map(w=>w.raw('/me/handle','PUT',{handle:'RobinReed'})));
+  assert.deepEqual(simultaneous.map(r=>r.status).sort(),[200,409]);
+  const winner=simultaneous[0].status===200?b:c,otherAccount=winner===b?c:b;
+  await claim(otherAccount,'other_robin');
+  assert.equal((await a.raw('/me/handle','PUT',{handle:'new-id'})).status,400);
+  assert.equal((await a.raw('/me/handle','PUT',{handle:'also_valid'})).status,409);
+  assert.equal((await a.raw('/people/lookup','POST',{handle:'robin'})).status,404);
+  assert.deepEqual(await a.call('/people/lookup','POST',{handle:'@ROBINREED'}),{name:winner===b?'Robin':'Robin Park',handle:'robinreed'});
+  assert.deepEqual((await a.call('/friends/resolve','POST',{query:'Robin'})).matches,[]);
+  for(const [person,handle] of [[winner,'robinreed'],[otherAccount,'other_robin']]){
+    const f=await a.call('/friends','POST',{handle});
+    assert.equal(f.peer.handle,handle);
+    assert.equal((await a.raw('/friends/'+f.id,'PUT',{decision:'accepted',invite:true,revision:1})).status,403);
+    const accepted=await person.call('/friends/'+f.id,'PUT',{decision:'accepted',invite:true,revision:1});
+    assert.equal(accepted.outgoing.invite,true);
+    assert.equal(accepted.incoming.invite,false);
+  }
+  const matches=(await a.call('/friends/resolve','POST',{query:'rOBin'})).matches;
+  assert.deepEqual(matches.map(m=>m.handle),['other_robin','robinreed']);
+  assert.deepEqual((await a.call('/friends/resolve','POST',{query:'@RobinReed'})).matches,[matches[1]]);
+  const item=await b.call('/agents','POST',{name:'Receiver',scopes:['requests','receipts']});
+  const pick=(who,id)=>who.raw('/me/incoming-agent','PUT',{agentId:id});
+  assert.equal((await pick(b,item.id)).status,409);
+  const paired=await b.call('/pair','POST',{code:item.pairingCode});
+  assert.equal((await pick(a,item.id)).status,409);
+  assert.equal((await pick(b,item.id)).data.incomingAgentId,item.id);
+  assert.equal((await client(api.origin,paired.token).raw('/people/lookup','POST',{handle:'asterfinch'})).status,403);
+  await b.call('/agents/'+item.id,'PUT',{revision:paired.agent.revision,name:'Receiver',scopes:['requests']});
+  assert.equal((await b.call('/me')).incomingAgentId,null);
+  assert.equal((await pick(b,item.id)).status,409);
+  const hosted=await b.call('/agents','POST',{name:'Hosted',host:'muse',scopes:['requests','receipts']});
+  await b.call('/agents/'+hosted.id+'/hosted','POST',{revision:hosted.revision});
+  assert.equal((await pick(b,hosted.id)).data.error,'incoming_agent_unavailable');
+  const signup=async handle=>client(api.origin).raw('/signup','POST',{name:'New owner',handle,email:randomUUID()+'@example.invalid',password:randomUUID(),consentVersion:aster.consent.version,consentAllowed:true});
+  assert.equal((await signup('NewOwner')).data.handle,'newowner');
+  assert.equal((await signup('@newOWNER')).data.error,'handle_taken');
+  assert.equal((await signup(aster.handle)).status,400);
+  assert.notEqual(other.id,robin.id);
+});

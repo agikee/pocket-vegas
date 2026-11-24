@@ -61,9 +61,10 @@ export function createApp({pool,origin,extra,timing}) {
       else result=await transaction(pool,async db=>{
         if(path==='/pair'&&method==='POST')return {data:await pair(db,b)};
         const who=await identify(db,req,origin,path==='/logout');
-        if(['/me','/consent','/logout'].includes(path))return account(db,who,path,method,b,origin);
+        if(['/me','/me/handle','/me/incoming-agent','/consent','/logout'].includes(path))return account(db,who,path,method,b,origin);
+        if(path==='/meetings'||path.startsWith('/meetings/'))return {data:await agentRoute(db,who,method,path,b,timing)};
         if(path.startsWith('/connector/deliveries')||/^\/agents\/[^/]+\/last-delivery$/.test(path))return {data:await agentDelivery(db,who,method,path,b)};
-        if(path==='/connector/status'||path==='/connector/delegation'||/^\/friends(?:\/|$)/.test(path)||path.startsWith('/receipts')||path.startsWith('/requests'))
+        if(path==='/people/lookup'||path==='/connector/status'||path==='/connector/delegation'||/^\/friends(?:\/|$)/.test(path)||path.startsWith('/receipts')||path.startsWith('/requests'))
           return {data:await agentRoute(db,who,method,path,b,timing)};
         const hosted=/^\/agents\/([^/]+)\/hosted$/.exec(path);
         if(hosted&&method==='POST')return {data:await createHostedCredential(db,who,hosted[1],b,origin)};

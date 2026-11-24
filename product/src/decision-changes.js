@@ -24,6 +24,14 @@ export async function decisionChanges(db,actor,body){
   const changes={};
   for(const name of ['requests','receipts']){
     const rows=await requests(db,actor,'GET','/'+name);
+    // Only annotate the console's read model. The released receipt API and
+    // agent delivery journal keep their fixed five-field contract.
+    if(!actor.agent && rows.length){
+      const routes=await db.query('SELECT request_id FROM pv.meeting_routes WHERE request_id=ANY($1::uuid[])',
+        [rows.map(r=>r.id)]);
+      const meetings=new Set(routes.rows.map(r=>r.request_id));
+      for(const r of rows)if(meetings.has(r.id))r.kind='meeting';
+    }
     changes[name]=delta(rows,body[name]);
   }
   return changes;

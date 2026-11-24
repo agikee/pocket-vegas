@@ -65,6 +65,14 @@ async function approve(db,actor,id,b,timing){
   const r=await row(db,`SELECT *,expires_at>clock_timestamp() AS open,coalesce(cutoff>clock_timestamp(),true) AS reversible
     FROM pv.requests WHERE id=$1 AND $2 IN(sender,recipient) FOR UPDATE`,[uuid(id),actor.owner]);
   ensure(r,404,'not_found');
+  if(r.agent_b && actor.agent && actor.owner===r.recipient){
+    const guard=await row(db,`SELECT recipient_agent,CASE WHEN $3 THEN pv.meeting_permitted(request_id,$2) END AS allowed
+      FROM pv.meeting_routes WHERE request_id=$1`,[r.id,notice.version,decision==='approve']);
+    if(guard){
+      ensure(guard.recipient_agent===actor.agent.id,404,'not_found');
+      if(decision==='approve')ensure(guard.allowed,403,'meeting_authority_revoked');
+    }
+  }
   const accepted=decision==='approve'?answers(b.accepted,r.option_count):null;
   if(r.revision===b.revision+1){
     if(decision==='approve'&&r.status==='approved'&&actor.owner===r.recipient&&r.agent_b===actor.agent.id){
@@ -118,7 +126,7 @@ export async function requests(db,actor,method,path,b,timing=releaseTiming){
       CASE WHEN r.sender=$1 THEN 'sent' ELSE 'received' END AS direction,
       CASE WHEN status='pending' AND expires_at<=clock_timestamp() THEN 'expired' ELSE status END AS status
       FROM pv.requests r JOIN pv.owners o ON o.id=CASE WHEN r.sender=$1 THEN r.recipient ELSE r.sender END
-      WHERE $1 IN (r.sender,r.recipient) AND ($2::uuid IS NULL OR $2 IN(agent_a,agent_b) OR (status='pending' AND r.recipient=$1))
+      WHERE $1 IN (r.sender,r.recipient) AND ($2::uuid IS NULL OR $2 IN(agent_a,agent_b) OR (status='pending' AND r.agent_b IS NULL AND r.recipient=$1))
       ORDER BY r.created_at DESC,r.id LIMIT 100`,[actor.owner,actor.agent?.id??null])).rows;
   }
   ensure(false,404,'not_found');
