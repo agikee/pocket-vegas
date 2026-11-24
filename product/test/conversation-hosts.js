@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
-import {spawn} from 'node:child_process';
+import {execFileSync,spawn} from 'node:child_process';
 import {once} from 'node:events';
 import {mkdir} from 'node:fs/promises';
 import {join} from 'node:path';
@@ -18,6 +18,7 @@ import {Client} from '@modelcontextprotocol/client';
 import {StdioClientTransport} from '@modelcontextprotocol/client/stdio';
 
 test('native chats on one pairing see only their own requests and released outcomes',async t=>{
+  execFileSync(process.execPath,['bin/build-connector.js'],{cwd:productRoot,stdio:'pipe'});
   const x=await enrolled(t,{intakeSeconds:3600,decisionSeconds:0.1,releaseSeconds:0.15});
   const program=join(productRoot,'.local/connect/pocketvegas.mjs');
   async function pair(owner,host){

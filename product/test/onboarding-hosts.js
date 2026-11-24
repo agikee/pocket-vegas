@@ -14,6 +14,9 @@ import { extensionClient } from './desktop-extension.js';
 import { antigravityStatus } from './antigravity-host.js';
 import { claudeTool } from './claude-host.js';
 import { decide } from '../src/worker.js';
+import { agentApi } from '../connector/client.js';
+import { chatIdentity } from '../connector/chat-identity.js';
+import { createChatBinding } from '../connector/conversation.js';
 
 const root=await mkdtemp(join(tmpdir(),'pv-host-check-')),cleanup=[];
 const exec=promisify(execFile);
@@ -46,14 +49,17 @@ try{
     await run(process.execPath,args,env,profile);
     assert.equal((await who.call('/agents'))[0].verifiedAt,null);
     const revoke=async()=>{const registered=(await who.call('/agents'))[0];await who.call('/agents/'+registered.id,'DELETE',{revision:registered.revision});};
-    let invoke;
+    let invoke,thread;
     if(host==='codex'){
-      const registered=await startHost(profile,null,{registeredServer:name});cleanup.push(registered.close);invoke=registered.invoke;
-    }else if(host==='claude-code'){invoke=(tool,data,revoked)=>claudeTool(profile,env,name,tool,data,revoked);}
+      const registered=await startHost(profile,null,{registeredServer:name});cleanup.push(registered.close);invoke=registered.invoke;thread=registered.id;
+    }else if(host==='claude-code'){
+      thread=randomUUID();
+      invoke=(tool,data,revoked)=>claudeTool(profile,env,name,tool,data,revoked,undefined,thread);
+    }
     if(invoke){
       assert.equal((await invoke('connection_status')).id,agent.id);assert.ok((await who.call('/agents'))[0].verifiedAt);
       console.log(host+' verified through the real host in '+((performance.now()-start)/1000).toFixed(1)+' s');
-      connections.push({invoke,who,owner,revoke});
+      connections.push({invoke,who,owner,revoke,thread,id:agent.id,file:join(profile,'.config/pocketvegas/connections',agent.id,'agent.json')});
     }else{
       if(host==='antigravity'){
         const list=await exec('agy',['mcp','list'],{env,cwd:profile});assert.ok(list.stdout.includes(name));
@@ -71,12 +77,17 @@ try{
       console.log(host+' clean registration confirmed in '+((performance.now()-start)/1000).toFixed(1)+' s; in-host call unverified');
     }
   }
-  const [a,b]=connections;
+  const [b,a]=connections; // Claude initiates; a trusted launcher enrolls the specific Codex thread.
+  await b.who.call('/me/incoming-agent','PUT',{agentId:b.id});
   const friend=await a.invoke('friend_request',{shareCode:b.owner.shareCode});
   await b.invoke('answer_friend',{id:friend.id,revision:1,decision:'accepted'});
   await b.who.call('/friends/'+friend.id+'/access','PUT',{revision:1,invite:true});
   const proposal=randomUUID();
   const {id}=await a.invoke('create_request',{friend:friend.id,key:randomUUID(),proposal,optionCount:3,accepted:[2,3]});
+  assert.deepEqual(await b.invoke('list_requests'),[]);
+  const paired=await agentApi(b.file),identity=await chatIdentity(paired,b.file);
+  const namespace=await identity('list_requests',{mcpReq:{_meta:{threadId:b.thread}}});
+  await createChatBinding(paired,b.file,namespace).bindIncoming(id,'request');
   await b.invoke('answer_request',{id,revision:1,accepted:[1,2],decision:'approve'});
   if(x){await delay(7100);await decide(x.pools.decision);}
   else{await delay(66000);}

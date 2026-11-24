@@ -313,6 +313,19 @@ async function qualify(root, script, senderHost, receiverHost, index, unrelated)
     );
   }
 }
+// Default to the current native conversation qualification on this machine.
+// The archived six-direction matrix requires its matching service and physical topology.
+const historicalFlag='--historical=2be6a1a';
+if(process.argv.length===2){
+  console.log('Running scoped native Codex and Claude Code checks on this machine. The historical six-direction matrix requires '+historicalFlag+' and its private staging release.');
+  await import('./conversation-hosts.js');
+}else if(process.argv[2]!==historicalFlag){
+  throw Error('Use no arguments for current native qualification, or '+historicalFlag+' with the matching historical staging stack. See docs/qualification.md.');
+}else{
+  process.argv.splice(2,1);
+  const check=execFileSync('limactl',['shell','pv-product-stage','--','docker','exec','pocketvegas-product-db-1',
+    'psql','-XqAt','-U','pv_admin','-d','pocketvegas','-c',"SELECT to_regclass('pv.conversation_rooms') IS NULL"],{encoding:'utf8'}).trim();
+  if(check!=='t')throw Error('The historical six-direction matrix requires a pre-conversation staging release.');
 const root = await mkdtemp(join(tmpdir(), 'pv-decision-matrix-'));
 try {
   const script = await download(root),
@@ -332,4 +345,5 @@ try {
 } finally {
   // Codex may still be finishing a background plugin-cache rename on exit.
   await rm(root, { recursive: true, force: true, maxRetries: 12, retryDelay: 150 });
+}
 }

@@ -1,5 +1,6 @@
 """Exercise production containers over verified TLS with independent owners and agents."""
 from pathlib import Path
+import secrets
 import http.cookiejar,json,ssl,urllib.request,urllib.error,uuid
 root=Path(__file__).resolve().parents[1]
 base=root/'.local/staging/qualification'
@@ -22,3 +23,15 @@ def signup(client,name):
     status,body,headers=send_http(client,origin+'/api/v1/signup','POST',json.dumps(data).encode(),{'Origin':origin,'Content-Type':'application/json'})
     assert status==200 and '__Host-pv=' in headers['Set-Cookie'] and 'Secure' in headers['Set-Cookie']
     return json.loads(body)
+
+def scoped_request(client,terms,sender,receiver,check_retry=False):
+    """Synthetic dispatcher for one room. Keep both participant bearers out of reports."""
+    ctl='/connector/conversations/'
+    start={'kind':'request','binding':secrets.token_urlsafe(32),'input':terms}
+    participant=call(client,ctl+'start','POST',start,sender)
+    if check_retry:
+        assert participant==call(client,ctl+'start','POST',start,sender)
+    selected=call(client,ctl+'receive','POST',
+                  {'id':participant['id'],'kind':'request','binding':secrets.token_urlsafe(32)},receiver)
+    assert participant['id']==selected['id'] and participant['token']!=selected['token']
+    return participant['id'],participant['token'],selected['token']

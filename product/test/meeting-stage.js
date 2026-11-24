@@ -41,8 +41,8 @@ function credentials(user) {
   return {username:user,password,organizer:user+'@example.invalid'};
 }
 function calendar(user) {return '/remote.php/dav/calendars/'+user+'/personal/';}
-async function davCall(account,path,method,headers={},body) {
-  return fetch(dav+path,{method,headers:{...headers,Authorization:'Basic '+Buffer.from(account.username+':'+account.password).toString('base64')},body,redirect:'error',signal:AbortSignal.timeout(8000)});
+async function davCall(account,path,method,headers={},body,timeoutMs=8000) {
+  return fetch(dav+path,{method,headers:{...headers,Authorization:'Basic '+Buffer.from(account.username+':'+account.password).toString('base64')},body,redirect:'error',signal:AbortSignal.timeout(timeoutMs)});
 }
 async function countUid(account,id) {
   const query='<c:calendar-query xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:prop><d:getetag/></d:prop><c:filter><c:comp-filter name="VCALENDAR"><c:comp-filter name="VEVENT"><c:prop-filter name="UID"><c:text-match collation="i;octet">'+id+'@pocketvegas</c:text-match></c:prop-filter></c:comp-filter></c:comp-filter></c:filter></c:calendar-query>';
@@ -54,8 +54,18 @@ async function busy(account,slot,marker) {
   const t=Date.parse(slot.start);
   const body=['BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//PV//Stage//EN','BEGIN:VEVENT','UID:'+randomUUID(),'DTSTAMP:'+fmtUTC(Date.now()),
     'DTSTART:'+fmtUTC(t),'DTEND:'+fmtUTC(t+slot.durationMinutes*60000),'SUMMARY:'+marker,'END:VEVENT','END:VCALENDAR',''].join('\r\n');
-  const r=await davCall(account,calendar(account.username)+randomUUID()+'.ics','PUT',{'Content-Type':'text/calendar','If-None-Match':'*'},body);
-  assert.equal(r.status,201);
+  // A new synthetic principal lazily initializes its private calendar on the
+  // first DAV write. Keep this setup delay outside the measured host operation.
+  const path=calendar(account.username)+randomUUID()+'.ics';
+  try{
+    const response=await davCall(account,path,'PUT',{'Content-Type':'text/calendar','If-None-Match':'*'},body,30000);
+    assert.equal(response.status,201);
+  }catch(error){
+    if(error.name!=='TimeoutError')throw error;
+    const confirm=await davCall(account,path,'GET',{},undefined,15000);
+    assert.equal(confirm.status,200,'Timed-out fixture write did not commit');
+    assert.ok((await confirm.text()).includes(marker),'Committed fixture has the expected synthetic marker');
+  }
 }
 // Lose exactly the first organizer write acknowledgment, after Nextcloud commits.
 // Gate the following read so both owner consoles can be checked during recovery.
@@ -92,8 +102,9 @@ async function configure(seat,account,peer,base) {
   const r=await exec(process.execPath,[seat.bin,'meetings-configure',seat.file,profile],{cwd:seat.profile,env:seat.env});
   assert.equal(JSON.parse(r.stdout).configured,true);
 }
+const senderThread=randomUUID();
 function nativeSpeech(seat,text){
-  return claudeTool(seat.profile,seat.env,'pocketvegas-'+seat.agent.id.slice(0,12),'schedule_meeting',{},false,{text,parse:parseMeetingSentence});
+  return claudeTool(seat.profile,seat.env,'pocketvegas-'+seat.agent.id.slice(0,12),'schedule_meeting',{},false,{text,parse:parseMeetingSentence},senderThread);
 }
 async function seen(seat,id,status) {
   const result=await seat.who.call('/meetings/'+id);
@@ -130,6 +141,7 @@ try {
   const busySlot=resolveSlot('tomorrow at 4 PM',zone,30);
   const marker='private-'+randomUUID();
   await busy(b,busySlot,marker);
+  info('The receiving owner’s synthetic conflict is ready.');
   const agreement=await nativeSpeech(sender,spoken);
   assert.equal(agreement.status,'pending');
   assert.deepEqual(agreement.slot,resolveSlot('tomorrow at 3 PM',zone,30));
@@ -151,8 +163,8 @@ try {
   const roomMarker='room-'+randomUUID();
   const sandbox=execFileSync('limactl',['shell','pv-product-stage','--','docker','exec','-i','pocketvegas-product-room-1','node',
     '--input-type=module','-',agreement.id,refusal.id,roomMarker],{input:await readFile(new URL('./meeting-stage-room.js',import.meta.url)),encoding:'utf8',timeout:25000});
-  assert.deepEqual(JSON.parse(sandbox),{guests:2,turns:8});
-  info('Two disposable Linux guests each completed four scripted turns with only numbered approvals and room-local dialogue.');
+  assert.deepEqual(JSON.parse(sandbox),{guests:2,turns:8,overlappingRooms:2});
+  info('Two concurrent Linux guests each completed four turns. Each received only its own numbered approvals and distinct private dialogue.');
   await until(()=>relay.dropped(),'committed invitation with interrupted response');
   for(const seat of actors)assert.equal(await seen(seat,agreement.id,'agreed'),true);
   assert.equal(await countUid(a,agreement.id),1);
@@ -162,19 +174,20 @@ try {
     await until(()=>seen(seat,refusal.id,'declined'),'released decline',15);
     assert.equal(await seen(seat,agreement.id,'booked'),true);
   }
-  const [senderStatus,receiverStatus]=await Promise.all([sender.invoke('meeting_status',{person:'Robin'}),resumed.invoke('meeting_status',{person:'Aster'})]);
-  for(const rows of [senderStatus,receiverStatus]){
-    assert.equal(rows.find(r=>r.id===agreement.id)?.status,'booked');
-    assert.equal(rows.find(r=>r.id===refusal.id)?.status,'declined');
-    assert.ok([marker,roomMarker].every(v=>!JSON.stringify(rows).includes(v)));
-  }
+  const name='pocketvegas-'+sender.agent.id.slice(0,12);
+  const statuses=await claudeTool(sender.profile,sender.env,name,'meeting_status',{person:'Robin'},false,undefined,senderThread);
+  assert.equal(statuses.find(r=>r.id===agreement.id)?.status,'booked');
+  assert.equal(statuses.find(r=>r.id===refusal.id)?.status,'declined');
+  assert.ok([marker,roomMarker].every(v=>!JSON.stringify(statuses).includes(v)));
+  assert.deepEqual(await sender.invoke('meeting_status',{}),[]);
+  assert.deepEqual(await resumed.invoke('meeting_status',{}),[]);
   assert.equal((await nativeSpeech(sender,spoken)).id,agreement.id);
   assert.equal(relay.writes.get(calendar(a.username)+agreement.id+'.ics'),1);
   for(const account of [a,b]){
     assert.equal(await countUid(account,agreement.id),1);
     assert.equal(await countUid(account,refusal.id),0);
   }
-  info('Both hosts read booked and declined. The provider committed one organizer invitation and one attendee event after the lost acknowledgment.');
+  info('Both owners and the originating chat saw booked and declined. Fresh chats on both hosts saw neither. The provider committed one organizer invitation and one attendee event after the lost acknowledgment.');
   await receiver.stop();receiver.stop=async()=>{};
   const canceled=await nativeSpeech(sender,'Schedule a meeting for tomorrow at 5 PM with Robin');
   assert.equal(canceled.status,'pending');
@@ -202,7 +215,7 @@ try {
     if(receipts===2 && !answers && !envelopes && !jobs)return true;
     await delay(2500);
   },'normal cleanup of envelopes, submitted answers, and room jobs',75);
-  console.log(JSON.stringify({run:tag,connector:shipped,hosts:['Claude Code','Codex'],model:'scripted loopback',provider:'Nextcloud',cases:3,guests:2,turns:8,receipts:2,organizerWrites:1,recipientCopies:1,paidInference:0}));
+  console.log(JSON.stringify({run:tag,connector:shipped,hosts:['Claude Code','Codex'],model:'scripted loopback',provider:'Nextcloud',cases:3,guests:2,overlappingRooms:2,turns:8,receipts:2,organizerWrites:1,recipientCopies:1,paidInference:0}));
 } finally {
   if(listener){listener.kill();await listenerDone;}
   if(relay)await relay.close();

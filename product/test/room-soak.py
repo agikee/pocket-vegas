@@ -25,6 +25,7 @@ def owner(name):
     info=stage.signup(http,name)
     agent=stage.call(http,'/agents','POST',{'name':'Synthetic host','scopes':['requests','receipts','friends']})
     token=stage.call(http,'/pair','POST',{'code':agent['pairingCode']})['token']
+    stage.call(http,'/me/incoming-agent','PUT',{'agentId':agent['id']})
     return http,info,token
 def pair(label):
     left,right=owner(label+' A'),owner(label+' B')
@@ -35,19 +36,29 @@ def pair(label):
 
 pairs=[pair('First'),pair('Second')]
 rooms={}
+participants={}
 seen=[{} for _ in range(8)]
 stop=Event()
 errors=[]
 def observe(index,http,token):
     try:
         while not stop.is_set():
-            view=stage.call(http,'/receipts',agent=token)
-            now=time.time()
-            assert phrase not in json.dumps(view).encode()
-            for receipt in view:
-                assert set(receipt)=={'id','proposal','friend','option','outcome'}
-                assert receipt['option']==2 and receipt['outcome']=='agreed'
-                seen[index].setdefault(receipt['id'],now)
+            if token is None:
+                results=[(stage.call(http,'/receipts'),time.time())]
+            else:
+                results=[]
+                for job,(pair_index,start,seats,count) in list(participants.items()):
+                    if pair_index!=index//4 or count==7 or job in seen[index] or time.time()-start<55:continue
+                    view=stage.call(http,'/receipts',agent=seats[(index%4)//2])
+                    observed=time.time()
+                    assert all(row['id']==job for row in view)
+                    results.append((view,observed))
+            for view,observed in results:
+                assert phrase not in json.dumps(view).encode()
+                for receipt in view:
+                    assert set(receipt)=={'id','proposal','friend','option','outcome'}
+                    assert receipt['option']==2 and receipt['outcome']=='agreed'
+                    seen[index].setdefault(receipt['id'],observed)
             stop.wait(.15)
     except Exception as error:
         errors.append(type(error).__name__)
@@ -62,8 +73,10 @@ def admit(pair_index,count):
     left,right,f=pairs[pair_index]
     http=stage.web(ca)
     proposal=str(uuid.uuid4())
-    job=stage.call(http,'/requests','POST',{'key':proposal,'proposal':proposal,'friend':f,'optionCount':count,'accepted':[1,2]},left[2])['id']
-    stage.call(http,'/requests/'+job+'/approval','PUT',{'decision':'approve','revision':1,'accepted':[2,3]},right[2])
+    terms={'key':proposal,'proposal':proposal,'friend':f,'optionCount':count,'accepted':[1,2]}
+    job,sender,receiver=stage.scoped_request(http,terms,left[2],right[2])
+    stage.call(http,'/requests/'+job+'/approval','PUT',{'decision':'approve','revision':1,'accepted':[2,3]},receiver)
+    participants[job]=(pair_index,time.time(),(sender,receiver),count)
     return job,(pair_index,count,proposal)
 def guests():
     return sum(sum(line.rstrip().endswith(' /app/src/room/guest.js')
@@ -94,7 +107,7 @@ with ThreadPoolExecutor(max_workers=6) as pool:
             next_wave+=10
         for job,when in list(pending.items()):
             if now>=when:
-                stage.call(stage.web(ca),'/requests/'+job+'/approval','PUT',{'revision':2,'decision':'withdraw'},pairs[0][0][2])
+                stage.call(stage.web(ca),'/requests/'+job+'/approval','PUT',{'revision':2,'decision':'withdraw'},participants[job][2][0])
                 del pending[job]
         load=int(sql('SELECT count(*) FROM pv.room_slots WHERE backend IS NOT NULL'))
         peak_slots=max(peak_slots,load)
@@ -147,35 +160,11 @@ for i in range(2):
 assert phrase not in docker('compose','exec','-T','db','pg_dump','-U','pv_admin','--data-only','pocketvegas')
 assert sql('SELECT (SELECT count(*) FROM pv.room_jobs),(SELECT count(*) FROM pv.answers),(SELECT count(*) FROM pv.room_slots WHERE backend IS NOT NULL)')=='0|0|0'
 assert guests()==0
-# Exercise the production durable journal and acknowledgement for every paired agent.
-journal_js="""
-import {mkdtemp,writeFile,readdir,readFile,rm} from 'node:fs/promises';
-import {readFileSync} from 'node:fs';
-import {receiptSink,deliver} from './connector/delivery.js';
-import assert from 'node:assert/strict';
-import {request} from 'node:http';
-const {token,ids,agentId}=JSON.parse(readFileSync(0,'utf8'));
-const file=(await mkdtemp('/tmp/soak-journal-'))+'/device';
-try {
- await writeFile(file,JSON.stringify({agentId}),{mode:0o600});
- const sink=await receiptSink(file);
- async function api(path,method='GET',body){
-   const options={method,headers:{Host:'127.0.0.1:4444',Authorization:'Bearer '+token,...(body?{'Content-Type':'application/json'}:{})}};
-   const res=await new Promise((ok,no)=>{const req=request('http://127.0.0.1:4410/api/v1'+path,options,ok);req.on('error',no);req.end(body?JSON.stringify(body):undefined);});
-   assert.equal(res.statusCode,200);const parts=[];for await(const part of res)parts.push(part);return JSON.parse(Buffer.concat(parts));
- }
- while(await deliver(api,sink)){}
- const dir=file+'.receipts/'+agentId;
- const entries=await readdir(dir);
- assert.deepEqual(entries.sort(),ids.map(id=>id+'.json').sort());
- for(const f of entries){const raw=await readFile(dir+'/'+f,'utf8');assert.ok(!raw.includes('pv-private-phrase-'));const r=JSON.parse(raw);assert.deepEqual(Object.keys(r).sort(),['friend','id','option','outcome','proposal']);assert.equal(r.option,2);}
-} finally {await rm(file.slice(0,-7),{recursive:true,force:true});}
-"""
-for i,(left,right,_) in enumerate(pairs):
+# Scoped outcomes must never be copied to a connection-wide delivery journal.
+for left,right,_ in pairs:
     for http,_,token in (left,right):
-        agent=stage.call(http,'/agents')[0]['id']
-        docker('compose','exec','-T','api','node','--input-type=module','-e',journal_js,
-               input=json.dumps({'token':token,'ids':list(expected[i]),'agentId':agent}).encode())
+        assert not stage.call(http,'/connector/deliveries',agent=token)
+        assert not stage.call(http,'/receipts',agent=token)
 def p95(values):
     return round(sorted(values)[math.ceil(.95*len(values))-1],1)
 reasons=Counter(e['reason'] for e in ends)

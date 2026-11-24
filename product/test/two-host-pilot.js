@@ -11,6 +11,19 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { chromium } from 'playwright';
 
+// Default to the current native conversation qualification on this machine.
+// The archived two-VM pilot requires its matching service and physical topology.
+const historicalFlag='--historical=1b87a98';
+if(process.argv.length===2){
+  console.log('Running scoped native Codex and Claude Code checks on this machine. The historical two-VM pilot requires '+historicalFlag+' and its private staging release.');
+  await import('./conversation-hosts.js');
+}else if(process.argv[2]!==historicalFlag){
+  throw Error('Use no arguments for current native qualification, or '+historicalFlag+' with the matching historical staging stack. See docs/qualification.md.');
+}else{
+  process.argv.splice(2,1);
+  const check=execFileSync('limactl',['shell','pv-product-stage','--','docker','exec','pocketvegas-product-db-1',
+    'psql','-XqAt','-U','pv_admin','-d','pocketvegas','-c',"SELECT to_regclass('pv.conversation_rooms') IS NULL"],{encoding:'utf8'}).trim();
+  if(check!=='t')throw Error('The historical two-VM pilot requires a pre-conversation staging release.');
 const origin='https://127.0.0.1:4443';
 const [first,second]=process.argv.slice(2);
 assert.ok([first,second].every(s=>typeof s==='string'&&/^pv-pilot-[a-z0-9-]+$/.test(s))&&first!==second,
@@ -146,3 +159,4 @@ try{
    receiptFingerprint:createHash('sha256').update(id).digest('hex').slice(0,16),
    journalEntriesAfterRetry:[1,1],outsiderLookup:404,paidInference:false}));
 }finally{await Promise.allSettled(seats.map(s=>s.close()));await browser.close();}
+}
