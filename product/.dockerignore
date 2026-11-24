@@ -10,5 +10,6 @@
 !db/**
 !bin/
 !bin/migrate.js
+!bin/build-connector.js
 !deploy/
 !deploy/Dockerfile

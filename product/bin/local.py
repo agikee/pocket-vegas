@@ -51,6 +51,7 @@ with (state/'services.lock').open('a') as lock:
     marker=state/'installed-lock';lockhash=hashlib.sha256(Path('package-lock.json').read_bytes()).hexdigest()
     if not Path('node_modules/pg').is_dir() or not marker.exists() or marker.read_text()!=lockhash:
         run('npm','ci','--no-audit');marker.write_text(lockhash)
+    run('node','bin/build-connector.js')
     run('python3','bin/local-db.py','up')
     run('node','--env-file-if-exists=.env','bin/migrate.js')
     # Read only the standalone product configuration and keep the gateway key out

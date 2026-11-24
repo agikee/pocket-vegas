@@ -3,6 +3,7 @@ import { row } from './db.js';
 import { digest,token,scope,ownerOnly } from './auth.js';
 
 export const scopes=['friends','access','requests','receipts'];
+const hosts=['generic','codex','claude-desktop','claude-code','antigravity','dots','muse'];
 export const grantFields=['invite'];
 const emptyGrant = () => ({invite:false,revision:0});
 function grant(g) { return g?{invite:g.invite,revision:g.revision}:emptyGrant(); }
@@ -87,31 +88,34 @@ export async function delegation(db,actor){
 }
 function publicAgent(a) {
   return {id:a.id,name:a.name,scopes:a.scopes,accessFriend:a.access_friend,accessFields:a.access_fields,revision:a.revision,
+    host:a.host,verifiedAt:a.verified_at??null,
     state:a.revoked_at?'revoked':a.linked_at?'linked':new Date(a.pairing_until)>new Date()?'pairing':'expired'};
 }
 export async function agents(db,actor,method,id,b) {
   ownerOnly(actor);
-  if(method==='GET'&&!id) return (await db.query('SELECT * FROM pv.agents WHERE owner_id=$1 AND revoked_at IS NULL ORDER BY name,id',[actor.owner])).rows.map(publicAgent);
+  if(method==='GET'&&!id) return (await db.query('SELECT a.*,c.verified_at FROM pv.agents a LEFT JOIN pv.agent_checks c ON c.agent=a.id WHERE owner_id=$1 AND revoked_at IS NULL ORDER BY name,id',[actor.owner])).rows.map(publicAgent);
   let a;
   if(id) {
     a=await row(db,'SELECT * FROM pv.agents WHERE id=$1 AND owner_id=$2 AND revoked_at IS NULL FOR UPDATE',[uuid(id),actor.owner]);ensure(a,404,'not_found');
     if(method==='DELETE'){
       fields(b,['revision']);current(a.revision,b.revision);
       await db.query('UPDATE pv.agents SET token_hash=NULL,pairing_hash=NULL,revoked_at=clock_timestamp(),revision=revision+1 WHERE id=$1',[id]);
+      if(['dots','muse'].includes(a.host))await db.query('DELETE FROM pv.hosted_grants WHERE agent=$1',[id]);
       return {disconnected:true};
     }
   }
   ensure((!id&&method==='POST')||(id&&method==='PUT'),404,'not_found');
-  fields(b,id?['name','scopes','revision']:['name','scopes'],['accessFriend','accessFields']);
+  fields(b,id?['name','scopes','revision']:['name','scopes'],id?['accessFriend','accessFields']:['accessFriend','accessFields','host']);
   if(a) current(a.revision,b.revision);
   const name=string(b.name,1,60), caps=strings(b.scopes,scopes);
   const target=b.accessFriend==null?null:uuid(b.accessFriend), allowed=strings(b.accessFields??[],grantFields);
   ensure(caps.includes('access') ? Boolean(target&&allowed.length) : target===null&&!allowed.length);
   if(target) ensure((await relationship(db,actor.owner,target)).state==='accepted');
-  if(a) return publicAgent(await row(db,`UPDATE pv.agents SET name=$2,scopes=$3,access_friend=$4,access_fields=$5,revision=revision+1 WHERE id=$1 RETURNING *`,[id,name,caps,target,allowed]));
+  if(a) return publicAgent(await row(db,`UPDATE pv.agents SET name=$2,scopes=$3,access_friend=$4,access_fields=$5,revision=revision+1 WHERE id=$1 RETURNING *,(SELECT verified_at FROM pv.agent_checks WHERE agent=$1) AS verified_at`,[id,name,caps,target,allowed]));
+  const host=choice(b.host??'generic',hosts);
   const code=token();
-  a=await row(db,`INSERT INTO pv.agents(owner_id,name,scopes,access_friend,access_fields,pairing_hash,pairing_until)
-    VALUES($1,$2,$3,$4,$5,$6,clock_timestamp()+interval '10 minutes') RETURNING *`,[actor.owner,name,caps,target,allowed,digest(code)]);
+  a=await row(db,`INSERT INTO pv.agents(owner_id,name,scopes,access_friend,access_fields,pairing_hash,host,pairing_until)
+    VALUES($1,$2,$3,$4,$5,$6,$7,clock_timestamp()+interval '10 minutes') RETURNING *`,[actor.owner,name,caps,target,allowed,digest(code),host]);
   return {...publicAgent(a),pairingCode:code};
 }
 export async function renewPairing(db,actor,id,body) {
@@ -121,15 +125,23 @@ export async function renewPairing(db,actor,id,body) {
   ensure(agent,404,'not_found');
   current(agent.revision,body.revision);
   ensure(!agent.linked_at,409,'already_linked');
+  if(agent.host==='dots')await db.query('DELETE FROM pv.hosted_grants WHERE agent=$1',[id]);
   const code=token();
   const updated=await row(db,`UPDATE pv.agents SET pairing_hash=$2,pairing_until=clock_timestamp()+interval '10 minutes',
     revision=revision+1 WHERE id=$1 RETURNING *`,[agent.id,digest(code)]);
   return {...publicAgent(updated),pairingCode:code};
 }
 export async function pair(db,b) {
-  fields(b,['code']); ensure(typeof b.code==='string'&&/^[\w-]{43}$/.test(b.code),401,'invalid_pairing');
+  fields(b,['code'],['agentId','host']); ensure(typeof b.code==='string'&&/^[\w-]{43}$/.test(b.code),401,'invalid_pairing');
   const secret=token();
   const a=await row(db,`UPDATE pv.agents SET pairing_hash=NULL,pairing_until=NULL,linked_at=clock_timestamp(),token_hash=$2,revision=revision+1
-    WHERE pairing_hash=$1 AND pairing_until>clock_timestamp() AND revoked_at IS NULL RETURNING *`,[digest(b.code),digest(secret)]);
+    WHERE pairing_hash=$1 AND pairing_until>clock_timestamp() AND revoked_at IS NULL AND host NOT IN ('dots','muse')
+    AND ($3::uuid IS NULL OR id=$3) AND ($4::text IS NULL OR host=$4) RETURNING *`,[digest(b.code),digest(secret),b.agentId===undefined?null:uuid(b.agentId),b.host===undefined?null:choice(b.host,hosts)]);
   ensure(a,401,'invalid_pairing'); return {agent:publicAgent(a),ownerId:a.owner_id,token:secret};
+}
+
+export async function connectionStatus(db,actor){
+  ensure(actor.agent,403,'agent_required');
+  await db.query('INSERT INTO pv.agent_checks(agent) VALUES($1) ON CONFLICT DO NOTHING',[actor.agent.id]);
+  return {id:actor.agent.id,name:actor.agent.name,host:actor.agent.host,connected:true};
 }

@@ -11,13 +11,13 @@ export function apiClient(origin,token) {
     const result=await res.json();if(!res.ok) throw Object.assign(new Error(result.error),{status:res.status});return result;
   };
 }
-export async function linkDevice(origin,code,file) {
+export async function linkDevice(origin,code,file,expected={}) {
   await mkdir(dirname(file),{recursive:true,mode:0o700});
   // Reserve the private destination first so a retry cannot overwrite a different connection.
   const {open,unlink}=await import('node:fs/promises');
   const out=await open(file,'wx',0o600);
   try{
-    const pair=await apiClient(origin)('/pair','POST',{code});
+    const pair=await apiClient(origin)('/pair','POST',{code,...expected});
     await out.writeFile(JSON.stringify({origin,agentId:pair.agent.id,token:pair.token})+'\n');
     await out.sync();return {name:pair.agent.name,id:pair.agent.id};
   }catch(error){await unlink(file);throw error;}finally{await out.close();}

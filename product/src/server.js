@@ -1,3 +1,5 @@
+import { hostedRoute,createHostedCredential } from './hosted.js';
+import { agentRoute } from './agent-routes.js';
 import { decisionChanges } from './decision-changes.js';
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
@@ -5,13 +7,20 @@ import { fileURLToPath } from 'node:url';
 import { resolve, extname } from 'node:path';
 import { database,productRoot,transaction,verifyRole } from './db.js';
 import { entry,identify,account,notice } from './auth.js';
-import { agentDelivery,requests } from './requests.js';
+import { agentDelivery } from './requests.js';
 import { commands } from './commands.js';
-import { agents,friends,pair,renewPairing,delegation } from './directory.js';
+import { agents,pair,renewPairing } from './directory.js';
 import { ensure,Problem,readBody } from './input.js';
 
 const types={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.woff2':'font/woff2','.webp':'image/webp'};
 async function asset(path,res) {
+  if(['/connect/pocketvegas.mjs','/connect/pocketvegas.mcpb'].includes(path)){
+    const name=path.slice(9);
+    let bytes;
+    try{bytes=await readFile(resolve(productRoot,'.local/connect',name));}catch{throw new Problem(503,'connector_build_required');}
+    res.writeHead(200,{'Content-Type':'application/octet-stream','Content-Disposition':'attachment; filename="'+name+'"'});
+    res.end(bytes);return;
+  }
   const file=path==='/'?'index.html':/^\/assets\/[a-z0-9._-]+$/.test(path)?path.slice(1):null;
   ensure(file && types[extname(file)],404,'not_found');
   let bytes;
@@ -28,6 +37,7 @@ export function createApp({pool,origin,extra,timing}) {
     try {
       ensure(req.headers.host===site.host,400,'invalid_host');
       const url=new URL(req.url,origin);
+      if(await hostedRoute(pool,req,res,url,origin,timing))return;
       if(req.method==='GET' && !url.pathname.startsWith('/api/v1/')) return await asset(url.pathname,res);
       ensure(url.pathname.startsWith('/api/v1/'),404,'not_found');
       const path=url.pathname.slice(7), method=req.method;
@@ -53,16 +63,16 @@ export function createApp({pool,origin,extra,timing}) {
         const who=await identify(db,req,origin,path==='/logout');
         if(['/me','/consent','/logout'].includes(path))return account(db,who,path,method,b,origin);
         if(path.startsWith('/connector/deliveries')||/^\/agents\/[^/]+\/last-delivery$/.test(path))return {data:await agentDelivery(db,who,method,path,b)};
-        if(path==='/connector/delegation'&&method==='GET')return {data:await delegation(db,who)};
-        const f=/^\/friends(?:\/([^/]+)(?:\/(access|field))?)?$/.exec(path);
-        if(f)return {data:await friends(db,who,method,f[1],f[2],b)};
+        if(path==='/connector/status'||path==='/connector/delegation'||/^\/friends(?:\/|$)/.test(path)||path.startsWith('/receipts')||path.startsWith('/requests'))
+          return {data:await agentRoute(db,who,method,path,b,timing)};
+        const hosted=/^\/agents\/([^/]+)\/hosted$/.exec(path);
+        if(hosted&&method==='POST')return {data:await createHostedCredential(db,who,hosted[1],b,origin)};
         const renewal=/^\/agents\/([^/]+)\/pairing$/.exec(path);
         if(renewal&&method==='POST')return {data:await renewPairing(db,who,renewal[1],b)};
         const a=/^\/agents(?:\/([^/]+))?$/.exec(path);
         if(a)return {data:await agents(db,who,method,a[1],b)};
         if(path.startsWith('/commands')||path.startsWith('/connector/inbox'))return {data:await commands(db,who,method,path,b)};
         if(path==='/decision-changes'&&method==='POST')return {data:await decisionChanges(db,who,b)};
-        if(path==='/receipts'||path.startsWith('/receipts/')||path.startsWith('/requests'))return {data:await requests(db,who,method,path,b,timing)};
         if(extra)return {data:await extra(db,who,method,path,b,url)};
         throw new Problem(404,'not_found');
       });

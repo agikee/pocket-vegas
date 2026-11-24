@@ -2,14 +2,15 @@ import { McpServer } from '@modelcontextprotocol/server';
 import { serveStdio } from '@modelcontextprotocol/server/stdio';
 import * as z from 'zod/v4';
 import { deliver,receiptSink } from './delivery.js';
-export async function serve(api,file){
-  const receive=await receiptSink(file);
-  return serveStdio(()=>{
+const uri='pocketvegas://owner/decision-receipts';
+export function toolServer(api){
     const mcp=new McpServer({name:'pocketvegas',version:'1.0.0'});
-    const tool=(name,description,schema,run)=>mcp.registerTool(name,{description,inputSchema:schema},async args=>{
+    const reads=new Set(['connection_status','friends','delegation','list_requests','receipt','receipts']);
+    const tool=(name,description,schema,run)=>mcp.registerTool(name,{description,inputSchema:schema,annotations:{readOnlyHint:reads.has(name)}},async args=>{
       try{return {content:[{type:'text',text:JSON.stringify(await run(args))}]};}
       catch(error){return {isError:true,content:[{type:'text',text:error.status?error.message:'Connection unavailable'}]};}
     });
+    tool('connection_status','Confirm this connection and return the name and ID of the paired PocketVegas agent.',z.strictObject({}),()=>api('/connector/status'));
     tool('friends','List my friend relationships and the permissions in each direction.',z.object({}),()=>api('/friends'));
     tool('delegation','Inspect this agent’s ID and its bounded permission grant.',z.object({}),()=>api('/connector/delegation'));
     tool('change_field','Set one permission within the delegated target and fields.',z.object({id:z.uuid(),revision:z.int().positive(),field:z.literal('invite'),enabled:z.boolean()}),({id,...body})=>api('/friends/'+id+'/field','PUT',body));
@@ -22,9 +23,14 @@ export async function serve(api,file){
     tool('answer_request','Resolve the proposal and option meanings locally. Approve with only the option numbers your owner accepts. Decline an unknown reference or withdraw an existing request.',z.strictObject({id:z.uuid(),revision:z.int().positive(),decision:z.enum(['approve','decline','withdraw']),accepted:choices.optional()}),({id,...args})=>api('/requests/'+id+'/approval','PUT',args));
     tool('receipt','Retrieve a previously released outcome by its stable ID.',z.object({id:z.uuid()}),({id})=>api('/receipts/'+id));
     tool('receipts','Read only my authorized decision outcomes.',z.object({}),()=>api('/receipts'));
-    const uri='pocketvegas://owner/decision-receipts';
     mcp.registerResource('decision-receipts',uri,{mimeType:'application/json',description:'Authorized outcomes for this paired agent.'},async resource=>({
       contents:[{uri:resource.href,mimeType:'application/json',text:JSON.stringify(await api('/receipts'))}]}));
+    return mcp;
+}
+export async function serve(api,file){
+  const receive=await receiptSink(file);
+  return serveStdio(()=>{
+    const mcp=toolServer(api);
     let subscribed=false,latest=null,running=false;
     mcp.server.registerCapabilities({resources:{subscribe:true}});
     mcp.server.setRequestHandler('resources/subscribe',async request=>{
