@@ -1,0 +1,20 @@
+# Connect a personal agent
+
+The owner chooses an app and reviews the actions it may take in **Agents → Link an agent**. The editable connection name starts with the app name. The same ID appears in the console and in the answer to “Use PocketVegas to check my connection and tell me my agent name and ID.” A friend or a private proposal is unnecessary for this check.
+
+| App | Setup shown to the owner |
+| --- | --- |
+| Codex, Claude Code, Google Antigravity | Download the connector and copy a setup command. Enter the time-limited code at the prompt, reopen the host and ask it to check the connection. |
+| Claude Desktop | Follow the guided command or open the extension bundle with the service URL, agent ID and one-time code. |
+| OpenAI Dots | Configure a private ChatGPT plugin with the HTTPS MCP endpoint and OAuth client ID. Enter the code on the PocketVegas authorization page. Run the check from the dot itself. |
+| Meta Muse | Set up a custom connector. Generate a scoped credential explicitly, copy it into Muse’s secure settings and run the check from Muse. |
+
+The console distinguishes **Awaiting setup**, **Setup expired**, **Paired · verification pending**, and **Connection verified**. The latter records the first authenticated connection check. It does not establish the provider’s identity independently or indicate current online presence. Verification updates the open agent detail without discarding permission edits. On a loopback console, Dots and Muse explain their reachable HTTPS requirement before the owner can issue a credential.
+
+## Design verification
+
+On November 24, 2026 UTC, the designer used the running console with a disposable account and private PostgreSQL database. The host picker offered all six app variants across the five providers. Selecting either cloud host on loopback disabled the setup action and explained the dependency. Claude Desktop showed both setup routes, a masked code and a copyable command without the credential. A synthetic connector redeemed the code, and the console displayed verification pending. After an authenticated status request, the open panel automatically showed the verified agent ID. At 320 and 1280 CSS pixels the panel stayed inside the viewport. At 320 pixels the setup dialog had no horizontal scrolling. Escape returned focus to the agent’s Manage link.
+
+Both existing browser regression journeys also passed with two independently paired owners and their scoped actions and receipts. Hosted instructions were checked with synthetic inputs for both HTTPS and loopback origins. This UI review did not exercise Dots or Muse accounts or measure unaided human timing. The [qualification record](qualification.md) covers host execution.
+
+The Dots authorization page reuses the console’s wordmark, Archivo type, form controls and focus styles. It names the requesting host, explains the pairing code’s lifetime and the return to ChatGPT, and links back to the owner’s Agents view. A loopback browser review verified the required masked input, seven OAuth hidden fields, same-origin style and font loading, zero scripts, and zero horizontal overflow at 320 and 1280 pixels. The hosted authorization and expiration regression tests passed. The Antigravity instructions identify the read-only `connection_status` action the owner can allow when the host prompts.

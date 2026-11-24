@@ -1,5 +1,6 @@
 import {receiptLine,api,h,icon,link,field,submit,announce,modal,initials,message,empty} from './ui.js';
 import {signup,desk,friendsPage,friendDetail,agentsPage,settings,permissions} from './views.js';
+import {cloudUnavailable,connectionPanel,hostName,hostNote,hostSubmitLabel,pairingBody,stateLabel} from './onboarding.js';
 import {requestsPage,commandFields,syncFriends} from './requests.js';
 
 const $=id=>document.getElementById(id);
@@ -74,9 +75,34 @@ function confirmation(title,text,label,action){
  $('cancel-action').onclick=()=>$('overlay').close();$('confirm-action').onclick=async e=>{e.target.disabled=true;try{await action();$('overlay').close();await render();}catch(err){$('overlay').close();report(err);}};
 }
 
-function showPairing(result){
- modal('Pair '+result.name,'<p>On your agent’s machine, start the connector in the product directory.</p><p><code>npm run agent -- pair '+h(location.origin)+'</code></p><label class="field">One-time pairing code<input readonly value="'+h(result.pairingCode)+'"></label><p class="note">Paste this code into the connector within ten minutes. Once linked, run <code>npm run agent -- serve</code> to receive console instructions.</p><div class="form-foot"><button class="primary" id="pair-done">Check connection</button></div>');
-   $('pair-done').onclick=()=>void render();
+function showPairing(result,secret){
+ const originRoute=location.hash;
+ const dialog=$('overlay');
+ modal('Connect '+result.name,pairingBody(result,secret));
+ dialog.addEventListener('close',()=>{
+   if(dialog.open||location.hash!==originRoute||!['BODY','DIALOG','HTML'].includes(document.activeElement?.tagName))return;
+   const control=document.querySelector('#main [data-renew],#main [data-open-muse],#main a[href="#agent/'+CSS.escape(result.id)+'"]');
+   control?.focus({preventScroll:true});
+ },{once:true});
+ const done=$('pair-done');
+ if(done)done.onclick=async()=>{
+   done.disabled=true;
+   try{
+     const agent=(await api('/agents')).find(a=>a.id===result.id);
+     if(!agent){$('overlay').close();go('agents');return;}
+     if(agent.state==='expired'||agent.state==='linked'){
+       $('overlay').close();go('agent/'+agent.id);announce(stateLabel(agent)+'.');return;
+     }
+     announce('Waiting for setup. Complete the connection in your agent app.');
+     let status=$('pair-status');
+     if(!status){
+       status=document.createElement('p');status.id='pair-status';status.className='note';status.setAttribute('role','status');
+       done.closest('.form-foot').before(status);
+     }
+     status.textContent='Still waiting for your agent to pair.';
+   }catch(e){report(e);}
+   finally{if(done.isConnected)done.disabled=false;}
+ };
 }
 
 async function command(body){
@@ -109,6 +135,17 @@ document.addEventListener('change',event=>{
    if(input.name==='agent')input.form.querySelector('[data-command-fields]').innerHTML=commandFields(state,input.value);
    syncFriends(input.form,state);
  }
+ if(input.name==='host'&&input.form?.dataset.op==='agent'){
+   const form=input.form;
+   const name=form.elements.name;
+   if(!name.value.trim()||name.value===name.defaultValue){
+     name.defaultValue=hostName(input.value);name.value=name.defaultValue;
+   }
+   form.querySelector('.host-note').textContent=hostNote(input.value);
+   const primary=form.querySelector('button[type=submit]');
+   primary.textContent=hostSubmitLabel(input.value);
+   primary.disabled=cloudUnavailable(input.value);
+ }
  if(input.name==='access'&&input.checked&&input.form?.dataset.op==='agent')input.form.querySelector('details').open=true;
 });
 document.addEventListener('submit',async event=>{
@@ -130,7 +167,9 @@ document.addEventListener('submit',async event=>{
    if(scopes.includes('access')&&(!b.accessFriend||!b.accessFields.length)){form.querySelector('details').open=true;
     form.elements[b.accessFriend?'field-invite':'target'].focus();
     throw Object.assign(new Error('choose_limits'),{status:400});}
-   const id=form.dataset.id;if(id)b.revision=Number(form.dataset.revision);
+   const id=form.dataset.id;
+   if(id)b.revision=Number(form.dataset.revision);
+   else{b.host=val('host');if(cloudUnavailable(b.host))return;}
    const result=await api(id?'/agents/'+id:'/agents',id?'PUT':'POST',b);
    if(id){announce('Agent permissions saved.');await render();return;}
    history.replaceState(null,'','#agents');await render();
@@ -152,6 +191,49 @@ document.addEventListener('click',async event=>{
  if(el.matches('.skip')){event.preventDefault();$('main').focus();return;}
  try{
   if(el.matches('[data-add-friend]'))document.querySelector('input[name=code]')?.focus();
+  if(el.dataset.copySetup){
+   const input=$(el.dataset.copySetup);
+   if(!input?.isConnected)return;
+   try{await navigator.clipboard.writeText(input.value??input.textContent);el.textContent='Copied';}
+   catch{
+     input.focus();
+     if(input.select)input.select();
+     else{
+       const range=document.createRange();range.selectNodeContents(input);
+       const selection=window.getSelection();selection.removeAllRanges();selection.addRange(range);
+     }
+     announce('Selection ready. Use your copy shortcut.');
+   }
+   return;
+  }
+  if(el.dataset.openMuse){
+   const agent=state.agents.find(a=>a.id===el.dataset.openMuse);
+   if(agent)showPairing(agent);
+   return;
+  }
+  if(el.dataset.issueToken){
+   const agent=state.agents.find(a=>a.id===el.dataset.issueToken);
+   if(!agent||agent.host!=='muse'||cloudUnavailable(agent.host))return;
+   el.disabled=true;
+   try{
+     const {agent:paired,token}=await api('/agents/'+agent.id+'/hosted','POST',{revision:agent.revision});
+     state.agents=state.agents.map(a=>a.id===agent.id?{...a,...paired}:a);
+     showPairing(paired,token);
+   }catch(error){
+     if(error.message!=='renew_pairing')throw error;
+     $('overlay').close();go('agent/'+agent.id);announce('Setup expired. Generate a new code to continue.');
+   }finally{if(el.isConnected)el.disabled=false;}
+   return;
+  }
+  if(el.dataset.checkAgent){
+   const id=el.dataset.checkAgent;
+   const agents=await api('/agents'),agent=agents.find(a=>a.id===id);
+   if(!agent){go('agents');return;}
+   state.agents=agents;
+   if(agent.verifiedAt)refreshConnectionPanel(agent);
+   announce(agent.verifiedAt?'Connection verified for '+agent.name+'.':'Waiting for '+agent.name+' to call PocketVegas.');
+   return;
+  }
   if(el.dataset.renew){
    const a=state.agents.find(a=>a.id===el.dataset.renew);
    const result=await api('/agents/'+a.id+'/pairing','POST',{revision:a.revision});
@@ -166,6 +248,32 @@ document.addEventListener('click',async event=>{
   if(el.dataset.decline||el.dataset.withdraw){const id=el.dataset.decline||el.dataset.withdraw,r=state.requests.find(q=>q.id===id);const action=el.dataset.decline?'decline':'withdraw';await api('/requests/'+id+'/approval','PUT',{revision:r.revision,decision:action});await render();}
  }catch(e){report(e);}
 });
+function refreshConnectionPanel(agent){
+ const panel=document.querySelector('[data-connection-id]');
+ if(panel?.dataset.connectionId!==agent.id||panel.dataset.connectionState===stateLabel(agent))return;
+ const checking=panel.querySelector('[data-check-agent]')===document.activeElement;
+ panel.outerHTML=connectionPanel(agent);
+ if(checking){
+   const title=document.querySelector('.connection-panel h2');title.tabIndex=-1;title.focus({preventScroll:true});
+ }
+}
+let watchingConnection=false;
+async function watchConnection(){
+ const panel=document.querySelector('[data-connection-id]');
+ if(!panel||document.hidden||$('overlay').open||watchingConnection)return;
+ const previous=state.agents?.find(a=>a.id===panel.dataset.connectionId);
+ if(!previous||previous.verifiedAt||previous.state!=='linked')return;
+ watchingConnection=true;
+ try{
+   const agent=(await api('/agents')).find(a=>a.id===previous.id);
+   if(!panel.isConnected||!agent?.verifiedAt)return;
+   state.agents=state.agents.map(a=>a.id===agent.id?agent:a);
+   refreshConnectionPanel(agent);
+   announce('Connection verified for '+agent.name+'.');
+ }catch{ /* The manual check can display the API error. */ }
+ finally{watchingConnection=false;}
+}
+setInterval(watchConnection,3000);
 window.addEventListener('hashchange',()=>void render(true));
 const phone=matchMedia('(max-width:720px)');
 function arrangeDesk(){

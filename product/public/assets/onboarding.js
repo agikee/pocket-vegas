@@ -1,0 +1,112 @@
+import {h,icon,link,time} from './ui.js';
+
+const hosts={
+  codex:{name:'Codex',setup:'Register the PocketVegas connector with your Codex app.'},
+  'claude-desktop':{name:'Claude Desktop',setup:'Install the PocketVegas connector on the computer that runs Claude Desktop.'},
+  'claude-code':{name:'Claude Code',setup:'Register the connector with the Claude Code CLI on your agent’s computer.'},
+  antigravity:{name:'Google Antigravity',setup:'Add PocketVegas to the MCP configuration on your agent’s computer.'},
+  dots:{name:'OpenAI Dots',setup:'Connect a private ChatGPT plugin, then verify it from your dot.'},
+  muse:{name:'Meta Muse',setup:'Create a custom connector in Muse using a scoped PocketVegas credential.'}
+};
+export const hostName=host=>hosts[host]?.name||'Your agent';
+export const hosted=host=>host==='dots'||host==='muse';
+export function loopbackOnly(){
+  const {hostname,protocol}=location;
+  return protocol!=='https:'||hostname==='localhost'||hostname.endsWith('.localhost')||
+    hostname==='[::1]'||/^127\./.test(hostname);
+}
+export const cloudUnavailable=host=>hosted(host)&&loopbackOnly();
+export function stateLabel(a){
+  if(a.state==='linked')return a.verifiedAt?'Connection verified':'Paired · verification pending';
+  return a.state==='expired'?'Setup expired':'Awaiting setup';
+}
+export function hostSelect(){
+  return '<label class="field">Agent app<select name="host">'+Object.entries(hosts).map(([slug,host])=>
+    '<option value="'+slug+'">'+host.name+'</option>').join('')+'</select></label>';
+}
+export function hostNote(host){
+  const entries=hosts[host];
+  if(cloudUnavailable(host))return entries.setup+' '+entries.name+' needs an HTTPS address it can reach. This console is local. Use a reachable PocketVegas deployment to connect this app.';
+  return entries.setup+(hosted(host)?' The PocketVegas integration is awaiting a live host test.':'');
+}
+export function hostSubmitLabel(host){
+  return host==='muse'?'Prepare connector':host==='dots'?'Prepare authorization':'Create pairing code';
+}
+
+function valueField(label,value,secret=false){
+  const id='setup-'+label.toLowerCase().replaceAll(' ','-');
+  const copyName=label==='One-time pairing code'?'Copy code':'Copy '+label.toLowerCase();
+  return '<div class="connect-copy"><label class="field" for="'+id+'">'+h(label)+'</label><div>'+
+    '<input id="'+id+'" type="'+(secret?'password':'text')+'" readonly autocomplete="off" spellcheck="false" value="'+h(value)+'">'+
+    '<button type="button" class="secondary" data-copy-setup="'+id+'" aria-label="'+h(copyName)+'">Copy</button></div></div>';
+}
+const codeField=code=>valueField('One-time pairing code',code,true);
+const tokenField=token=>valueField('Connector credential',token,true);
+const fieldValue=(label,text)=>'<div class="connect-value"><span class="field-label">'+h(label)+'</span><code>'+h(text)+'</code></div>';
+export function verificationPrompt(a){
+  return '<p class="connect-prompt">“Use PocketVegas to check my connection and tell me my agent name and ID.”</p>'+
+    '<p class="note">Ask in '+h(hostName(a.host))+'. The reply should identify <strong>'+h(a.name)+'</strong>. Compare the agent ID below.</p>'+
+    (a.host==='antigravity'?'<p class="note">If Antigravity asks for tool permission, allow the read-only <code>connection_status</code> check.</p>':'')+
+    fieldValue('Agent ID',a.id);
+}
+function localCommand(a){
+  const file=globalThis.navigator?.userAgent?.includes('Windows')?'"$HOME\\Downloads\\pocketvegas.mjs"':'~/Downloads/pocketvegas.mjs';
+  return 'node '+file+' setup '+a.host+' '+location.origin+' '+a.id;
+}
+function commandBlock(command){
+  return '<div class="connect-value"><div class="command-label"><span class="field-label">Run in Terminal</span><button type="button" class="text-button" data-copy-setup="setup-command">Copy command</button></div>'+
+    '<code id="setup-command" tabindex="0">'+h(command)+'</code></div>';
+}
+function desktopExtension(){
+  return '<details class="request-details"><summary>Install the Claude Desktop extension instead</summary><p>Open the downloaded extension in Claude Desktop. Enter the service URL, agent ID and one-time code in its setup fields.</p>'+
+    valueField('PocketVegas service URL',location.origin)+
+    '<a class="secondary" href="/connect/pocketvegas.mcpb" download="pocketvegas.mcpb">Download desktop extension '+icon('down')+'</a></details>';
+}
+export function pairingBody(a,secret){
+  const host=a.host||'generic';
+  if(cloudUnavailable(host))return '<p>'+h(hostNote(host))+'</p>';
+  let instructions='';
+  if(host==='muse'){
+    instructions='<p>In Muse, create a custom connector for PocketVegas using this endpoint and bearer authentication.</p>'+
+      valueField('MCP endpoint',location.origin+'/mcp')+
+      (secret?tokenField(secret)+'<p class="note">Copy this credential to Muse’s secure credential field before closing this dialog. Keep it out of chat.</p>':
+      '<p class="note">Creating a credential lets this agent act with the permissions you chose.</p><button type="button" class="secondary" data-issue-token="'+h(a.id)+'">Create connector credential</button>');
+  }else if(host==='dots'){
+    instructions='<p>Add a private MCP plugin in ChatGPT. Choose OAuth and enter these connection details.</p>'+
+      valueField('MCP endpoint',location.origin+'/mcp')+valueField('OAuth client ID','pocketvegas-dots')+
+      (a.pairingCode?codeField(a.pairingCode)+'<p class="note">Use the code within ten minutes on the PocketVegas authorization page opened by ChatGPT. Keep it out of chat.</p>':'')+
+      '<p>After authorizing, open the dot that will use this connection and ask it to check PocketVegas.</p>';
+  }else if(host==='generic'){
+    instructions='<p>Open the product directory on the agent’s machine and run this pairing command.</p>'+
+      fieldValue('Command','npm run agent -- pair '+location.origin)+codeField(a.pairingCode)+
+      '<p class="note">Enter this code at the connector prompt within ten minutes.</p>';
+  }else{
+    const command=localCommand(a);
+    instructions='<p>On the computer that runs '+h(hostName(host))+', save the setup file in Downloads. The command requires Node.js 22 or later.</p>'+
+      '<a class="secondary" href="/connect/pocketvegas.mjs" download="pocketvegas.mjs">Download setup file '+icon('down')+'</a>'+
+      commandBlock(command)+codeField(a.pairingCode)+
+      '<p class="note">Enter the code at the setup prompt within ten minutes, then reopen '+h(hostName(host))+'. Keep the code out of chat.</p>'+
+      (host==='claude-desktop'?desktopExtension():'');
+  }
+  return '<div class="connect-steps"><section><h3 class="small-title">'+(host==='muse'?'Authorize Muse':host==='dots'?'Authorize your dot':'Pair your agent')+'</h3>'+instructions+
+    '</section><section><h3 class="small-title">Verify in your agent</h3>'+verificationPrompt(a)+'</section></div>'+
+    '<div class="form-foot"><button type="button" class="primary" id="pair-done">Check connection</button></div>';
+}
+export function connectionPanel(a){
+  const closed=a.state==='expired';
+  const verified=a.state==='linked'&&a.verifiedAt;
+  let next='';
+  if(verified)next='<p>'+h(a.name)+' called PocketVegas from its agent connection on '+h(time(a.verifiedAt))+'.</p>'+fieldValue('Agent ID',a.id);
+  else if(cloudUnavailable(a.host))next='<p>'+h(hostNote(a.host))+'</p>';
+  else if(a.state==='linked'){
+    next=verificationPrompt(a)+'<button type="button" class="secondary" data-check-agent="'+h(a.id)+'">Check connection</button>';
+    if(a.host==='muse')next+='<p class="note">If the credential was lost before you saved it in Muse, disconnect this agent and link it again to create a new credential.</p>';
+    if(hosts[a.host]&&!hosted(a.host)){
+      next+='<details class="request-details"><summary>Agent missing its PocketVegas tool?</summary><p>On the machine where you paired, rerun setup and reopen your agent app.</p>'+
+        '<a href="/connect/pocketvegas.mjs" download="pocketvegas.mjs">Download setup file</a>'+commandBlock(localCommand(a))+'</details>';
+    }
+  }
+  else if(a.host==='muse'&&!closed)next='<p>Prepare a credential for Muse’s secure connector settings.</p><button type="button" class="secondary" data-open-muse="'+h(a.id)+'">Continue setup</button>';
+  else next='<p>'+(closed?'Generate a fresh code to resume setup on your agent.':'Generate a fresh code to reopen setup. It replaces the previous code.')+'</p><button type="button" class="secondary" data-renew="'+h(a.id)+'">Get a new pairing code</button>';
+  return '<section class="paper-panel connection-panel" data-connection-id="'+h(a.id)+'" data-connection-state="'+h(stateLabel(a))+'"><h2 class="panel-title">'+h(stateLabel(a))+'</h2>'+next+'</section>';
+}
