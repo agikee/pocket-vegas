@@ -1,0 +1,50 @@
+// Start an isolated Codex profile and invoke its registered MCP tools through
+// the app-server protocol. This exercises the host without a model inference.
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { mkdir,writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { once } from 'node:events';
+import { createInterface } from 'node:readline';
+import { fileURLToPath } from 'node:url';
+
+const connector=fileURLToPath(new URL('../connector/cli.js',import.meta.url));
+
+export async function startHost(dir,file,{caFile}={}){
+ await mkdir(dir,{mode:0o700});
+ const config=['[mcp_servers.pocketvegas]','command = '+JSON.stringify(process.execPath),
+   'args = ['+JSON.stringify(connector)+', "mcp"]','[mcp_servers.pocketvegas.env]',
+   'PV_AGENT_FILE = '+JSON.stringify(file)];
+ if(caFile)config.push('NODE_EXTRA_CA_CERTS = '+JSON.stringify(caFile));
+ await writeFile(join(dir,'config.toml'),config.join('\n')+'\n',{mode:0o600});
+ const proc=spawn('codex',['app-server','--listen','stdio://'],{cwd:dir,
+   env:{PATH:process.env.PATH,HOME:dir,CODEX_HOME:dir,LANG:'C.UTF-8'},
+   stdio:['pipe','pipe','ignore']});
+ const ended=once(proc,'close').catch(()=>{});
+ const pending=new Map();let seq=0;
+ const failAll=()=>{for(const call of pending.values())call.no(Error('Codex host disconnected'));pending.clear();};
+ proc.on('error',failAll);proc.stdin.on('error',failAll);proc.on('close',failAll);
+ const close=async()=>{proc.stdin.end();proc.kill();await ended;};
+ createInterface({input:proc.stdout}).on('line',line=>{
+   let msg;try{msg=JSON.parse(line);}catch{return;}
+   const call=pending.get(msg.id);if(!call)return;
+   pending.delete(msg.id);
+   if(msg.error)call.no(Error('Codex protocol error '+msg.error.code));else call.ok(msg.result);
+ });
+ const rpc=(method,params)=>new Promise((resolve,reject)=>{
+   if(proc.exitCode!==null||proc.signalCode||proc.stdin.destroyed){reject(Error('Codex host stopped'));return;}
+   const id=++seq,timer=setTimeout(()=>{pending.delete(id);reject(Error('Codex timed out on '+method));},25000);
+   pending.set(id,{ok:value=>{clearTimeout(timer);resolve(value);},no:err=>{clearTimeout(timer);reject(err);}});
+   proc.stdin.write(JSON.stringify({id,method,params})+'\n');
+ });
+ try{
+   await rpc('initialize',{clientInfo:{name:'pocketvegas_qualification',version:'1.0.0'},capabilities:{experimentalApi:true}});
+   proc.stdin.write(JSON.stringify({method:'initialized',params:{}})+'\n');
+   const {thread}=await rpc('thread/start',{cwd:dir,ephemeral:true,sandbox:'read-only',approvalPolicy:'never'});
+   return {close,invoke:async(tool,args={})=>{
+     const r=await rpc('mcpServer/tool/call',{threadId:thread.id,server:'pocketvegas',tool,arguments:args});
+     assert.ok(!r.isError,'Codex MCP tool failed: '+tool);
+     return JSON.parse(r.content[0].text);
+   }};
+ }catch(error){await close();throw error;}
+}
