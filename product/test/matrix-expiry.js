@@ -28,6 +28,7 @@ try {
       await revoke(seat);
     }
   } finally {
-    await rm(root, { recursive: true, force: true });
+    // Codex may still be finishing a background plugin-cache rename on exit.
+    await rm(root, { recursive: true, force: true, maxRetries: 12, retryDelay: 150 });
   }
 }
