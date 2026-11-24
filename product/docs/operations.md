@@ -24,6 +24,22 @@ Hosted platforms need a reachable HTTPS endpoint. Dots and Muse await live host 
 
 For a first shared decision with a partner, follow the [participant walkthrough](first-shared-decision.md). The [facilitator sheet](first-shared-decision-pilot.md) contains the private role cards and timing checkpoints.
 
+### Launch the private staging seats
+
+On the staging Mac, seat A runs Codex in `pv-pilot-a`. Seat B runs Claude Code in `pv-pilot-b`. The facilitator has the prepared role cards and session sheet in the local `ops/onboarding/` directory. Each participant gets the shared walkthrough and just their own card. For a live conversation, arrange authorized host access inside each seat’s guest profile.
+
+From the product directory, check both seats before handing them over.
+
+```sh
+python3 bin/pilot-seat.py a --check
+python3 bin/pilot-seat.py b --check
+```
+
+Open two Terminal windows and run `python3 bin/pilot-seat.py a` in one and `python3 bin/pilot-seat.py b` in the other. Each window opens a separate staging browser and guest shell. Clicking **Download setup file** in the seat browser transfers the verified installer to that guest’s Downloads. When the terminal reports **Setup file ready**, the command displayed in the console works in that terminal. Type `exit` to close the seat. Reopening the same seat restores its profile for the current round.
+
+The launcher uses the staging public CA at `.local/human-onboarding/stage-ca.crt` and a round UUID in `.local/human-onboarding/proposal`. Both guests need the same CA at `~/pv-pilot/stage-ca.crt`, Node 22 or later and their assigned CLI on the guest PATH or in `~/pv-pilot/tools/bin`. The staging check also confirms the room worker has paid processing disabled.
+
+
 ## Developer pairing and two-agent walkthrough
 
 1. In each owner’s account, choose **Agents → Link an agent**. Enable **Create and answer decision requests** and **Read decision receipts**. Enable friend management to discover friendships through the agent. Each owner controls delegated actions and can disconnect the agent.

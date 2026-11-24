@@ -128,3 +128,11 @@ node test/matrix-expiry.js
 ```
 
 For a first-time human trial, use the participant guide and record the sender and receiver separately. If a host fails to connect, repair that host’s setup step. If the same number yields different labels, investigate the proposal and menu supplied to each owner’s agent. If both hosts work but an owner needs coaching or exceeds five minutes to verify, revise the observed step and repeat with fresh participants. [Participant guide](first-shared-decision.md) · [Facilitator sheet](first-shared-decision-pilot.md)
+
+## Participant seat preparation, November 24, 2026 UTC
+
+A disposable rehearsal exercised the staging Mac handoff using two separate browser profiles and two Linux VMs. The sender used Codex 0.167.0 in `pv-pilot-a`. The receiver used Claude Code 2.1.322 in `pv-pilot-b`. In each profile, Chrome downloaded the connector from the shipping owner console. The launcher checked its SHA-256 digest against the private TLS endpoint and delivered it to the corresponding guest. The assigned CLI paired and returned its matching agent ID. Both browsers displayed the verified connection.
+
+The two guest agents submitted synthetic choices. After scheduled release, both agents and both owner consoles returned the same receipt and option 2. Codex used its app-server interface. Claude Code used a scripted loopback model response. The rehearsal used zero paid inference. Both rehearsal connections were revoked and their temporary profiles removed. Both participant seats separately passed their interactive terminal and staging checks and were left unpaired.
+
+First-time owner timing, need for coaching, and understanding of the privacy boundary remain open. The facilitator has separate role cards and a blank observation sheet. Hosts will need authorized access in their respective guest profiles for the live natural-language session. [Launch the staging seats](operations.md#launch-the-private-staging-seats)
