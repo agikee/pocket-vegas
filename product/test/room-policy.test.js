@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import childProcess from 'node:child_process';
+import { EventEmitter } from 'node:events';
+import { syncBuiltinESMExports } from 'node:module';
 import test from 'node:test';
 import { enrolled } from './enrolled.js';
 import { client } from './harness.js';
@@ -13,6 +16,37 @@ test('only exact, versioned guest messages can advance a turn',()=>{
   }
   assert.equal(acceptsMessage(msg,'finished'),false);
   assert.ok(acceptsMessage({kind:'finished',policy:1,rss:12345},'finished'));
+});
+
+test('supervisor closes a malformed or out-of-order room before dispatch',async t=>{
+  const x=await enrolled(t,{intakeSeconds:3600,decisionSeconds:30,releaseSeconds:35});
+  const messages=[
+    {kind:'log',policy:1,rss:100},
+    {kind:'turn',policy:1,rss:100,index:0,input:[]},
+    {kind:'turn',policy:1,rss:100,index:1}
+  ];
+  for(const message of messages){
+    const {id}=await x.propose();
+    await x.approve(id);
+    const guest=new EventEmitter();
+    guest.exitCode=null;
+    guest.send=(_init,callback)=>{callback();queueMicrotask(()=>guest.emit('message',message));};
+    let killed=false;
+    guest.kill=()=>{killed=true;guest.emit('exit',null,'SIGKILL');};
+    const spawn=t.mock.method(childProcess,'fork',()=>{
+      queueMicrotask(()=>guest.emit('message',{kind:'ready',policy:1,rss:100}));
+      return guest;
+    });
+    syncBuiltinESMExports();
+    let dispatches=0,reason;
+    try{
+      await runNextRoom(x.pools.room,{provider:()=>{dispatches++;},onMetrics:m=>{reason=m.reason;}});
+    }finally{spawn.mock.restore();syncBuiltinESMExports();}
+    assert.equal(reason,'protocol');
+    assert.equal(dispatches,0);
+    assert.equal(killed,true);
+    assert.equal((await x.pools.room.query('SELECT active FROM pv.room_health()')).rows[0].active,0);
+  }
 });
 
 test('capability dies with its database session and cannot be used by another session',async t=>{
