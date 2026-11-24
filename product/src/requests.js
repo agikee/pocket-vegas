@@ -119,7 +119,7 @@ export async function requests(db,actor,method,path,b,timing=releaseTiming){
       CASE WHEN status='pending' AND expires_at<=clock_timestamp() THEN 'expired' ELSE status END AS status
       FROM pv.requests r JOIN pv.owners o ON o.id=CASE WHEN r.sender=$1 THEN r.recipient ELSE r.sender END
       WHERE $1 IN (r.sender,r.recipient) AND ($2::uuid IS NULL OR $2 IN(agent_a,agent_b) OR (status='pending' AND r.recipient=$1))
-      ORDER BY r.created_at DESC LIMIT 100`,[actor.owner,actor.agent?.id??null])).rows;
+      ORDER BY r.created_at DESC,r.id LIMIT 100`,[actor.owner,actor.agent?.id??null])).rows;
   }
   ensure(false,404,'not_found');
 }

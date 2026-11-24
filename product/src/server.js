@@ -20,6 +20,7 @@ async function asset(path,res) {
 }
 export function createApp({pool,origin,extra,timing}) {
   const site=new URL(origin);
+  let previousReadiness;
   ensure(site.origin===origin && (site.protocol==='https:' || site.protocol==='http:'&&['localhost','127.0.0.1','[::1]'].includes(site.hostname)),500,'invalid_public_origin');
   return createServer({requestTimeout:20000,headersTimeout:10000,maxHeaderSize:16384},async(req,res)=>{
     res.setHeader('Cache-Control','no-store');res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Referrer-Policy','no-referrer');
@@ -40,6 +41,11 @@ export function createApp({pool,origin,extra,timing}) {
       if(path==='/notice'&&method==='GET') result={data:notice};
       else if(path==='/health'&&method==='GET'){const health=await pool.query('SELECT pv.receipts_ready() AS ready');
         const ready=health.rows[0].ready;
+        if(ready!==previousReadiness){
+          if(!ready)console.warn('Receipt processing alert: decision worker heartbeat or due queue outside threshold');
+          else if(previousReadiness===false)console.info('Receipt processing recovered');
+          previousReadiness=ready;
+        }
         result={status:ready?200:503,data:{ready}};}
       else if(['/signup','/login'].includes(path)&&method==='POST') result=await entry(pool,path,b,req.socket.remoteAddress,origin);
       else result=await transaction(pool,async db=>{

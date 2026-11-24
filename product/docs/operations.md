@@ -51,3 +51,17 @@ sh bin/check-backup.sh
 ```
 
 The staging origin is `https://127.0.0.1:4443`. The API, supervisor and decision worker have distinct database logins. The backup check dumps the active pv schema and verifies restoration into a separate database. Provision runtime credentials separately. For a public deployment, configure its origin, TLS, operator access and backups for that environment.
+
+## Receipt readiness and recovery
+
+The decision worker updates its database heartbeat every three seconds. The HTTPS health probe returns 503 if the heartbeat reaches 15 seconds or the oldest outstanding decision is at least five seconds past its cutoff. Compose polls that endpoint every four seconds. The API logs transitions into and out of a degraded state. The diagnostic SQL below uses the decision login or an administrator inside the private deployment.
+
+```sql
+SELECT heartbeat_age_s, oldest_due_s FROM pv.decision_health();
+```
+
+Decision worker logs include the maximum receipt lateness sampled after batch commit in each active minute. Staging measures end-to-end visibility by polling the authorized HTTPS endpoint against each request's database release timestamp. Both measurements use aggregate timings.
+
+On the private staging VM, run `python3 test/stage-reliability.py` from the product directory to exercise 100 concurrent-workload requests, pause the decision worker across the release of three additional decisions, and run a restore drill. It requires a staging model worker configured without a key. Run during a window when the staging worker can be stopped. The script restarts it before checking recovery.
+
+Before applying a migration on staging, build the candidate image and run `sh bin/check-backup.sh`. The drill takes a consistent snapshot, restores it into a uniquely named temporary database, applies the candidate migrations there and starts a separate API listener with its normal database role. The drill retains the protected dump and removes its temporary database.

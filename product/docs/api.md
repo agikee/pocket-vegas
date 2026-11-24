@@ -43,3 +43,9 @@ Approval queues one room. The private input arrays are absent from owner and pee
 ```
 
 The additional outcomes are `no_agreement` and `unavailable`, both with a null option. MCP resource `pocketvegas://owner/decision-receipts` returns the same projection. The peer field is relative to the recipient. A host can translate the chosen number using its local proposal record.
+
+## Retries, load limits and incremental reads
+
+Each agent can have 128 outstanding decision submissions and 128 pending connector commands. At capacity, a new submission returns HTTP 429. Replaying an existing key still returns its original reference. For withdrawals recorded with migration 011 or later, repeating the same withdrawal with the same actor, credential and revision returns the original acknowledgement. Existing withdrawn rows without actor metadata keep the revision-conflict behavior.
+
+`POST /api/v1/decision-changes` accepts `{"requests":[],"receipts":[]}` to load the current authorized windows. Supply the ordered tags from the previous response to poll again. Each collection returns null when unchanged. A changed collection contains an order array and an array of changed entries with a tag and row. Nonnegative order values reference the previous list. A negative value references the changed entry at index `-value-1`. Applying the order replaces the window, including removals. The existing request and receipt list endpoints remain available. The server validates authorization and recomputes both projections on each poll. It stores no client cursor or conversation content.

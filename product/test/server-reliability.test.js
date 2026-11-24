@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
 import { enrolled } from './enrolled.js';
 
 test('health detects worker stalls and an overdue queue without exposing requests',async t=>{
@@ -28,8 +30,17 @@ test('authorized delta reads follow changes and withdrawals survive an interrupt
   assert.deepEqual((await changes(x.third,tags)).requests,{order:[],changed:[]});
   await x.approve(id);
   const route='/requests/'+id+'/approval', action={decision:'withdraw',revision:2};
-  // Discard the committed reply exactly as a client losing the acknowledgement would.
-  await x.agentA.api.call(route,'PUT',action);
+  // Forward the first withdrawal, then lose its committed acknowledgement on the wire.
+  const relay=createServer(async(req,res)=>{
+    const reply=await x.agentA.api.raw(route,'PUT',action);
+    if(reply.status!==200){res.writeHead(reply.status);res.end();return;}
+    req.socket.destroy();
+  });
+  relay.listen(0,'127.0.0.1');
+  await once(relay,'listening');
+  try{
+    await assert.rejects(fetch('http://127.0.0.1:'+relay.address().port,{method:'PUT'}),TypeError);
+  }finally{await new Promise(resolve=>relay.close(resolve));}
   assert.deepEqual(await x.agentA.api.call(route,'PUT',action),{withdrawn:true});
   assert.equal((await x.agentB.api.raw(route,'PUT',action)).status,409);
   const diff=await changes(x.a,tags);
@@ -47,4 +58,12 @@ test('parallel admissions enforce a per-agent limit and still allow replay and c
   assert.equal((await x.agentA.api.call('/requests','POST',saved.terms)).id,saved.id);
   await x.agentA.api.call('/requests/'+saved.id+'/approval','PUT',{revision:1,decision:'withdraw'});
   await x.propose();
+
+  const command={key:crypto.randomUUID(),agentId:x.agentA.id,intent:{op:'friends'}};
+  await x.a.call('/commands','POST',command);
+  for(let i=1;i<128;i++)await x.a.call('/commands','POST',{...command,key:crypto.randomUUID()});
+  assert.equal((await x.a.raw('/commands','POST',{...command,key:crypto.randomUUID()})).status,429);
+  assert.deepEqual(await x.a.call('/commands','POST',command),{id:command.key});
+  await x.agentA.api.call('/connector/inbox/'+command.key,'PUT',{outcome:'done'});
+  await x.a.call('/commands','POST',{...command,key:crypto.randomUUID()});
 });
