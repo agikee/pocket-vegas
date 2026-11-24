@@ -1,5 +1,6 @@
 import { hostedRoute,createHostedCredential } from './hosted.js';
 import { agentRoute } from './agent-routes.js';
+import { checkRoomRoute,conversationControl,hasRoomBearer,roomActor } from './conversations.js';
 import { decisionChanges } from './decision-changes.js';
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
@@ -37,8 +38,9 @@ export function createApp({pool,origin,extra,timing}) {
     try {
       ensure(req.headers.host===site.host,400,'invalid_host');
       const url=new URL(req.url,origin);
-      if(await hostedRoute(pool,req,res,url,origin,timing))return;
-      if(req.method==='GET' && !url.pathname.startsWith('/api/v1/')) return await asset(url.pathname,res);
+      const scoped=hasRoomBearer(req);
+      if(!scoped && await hostedRoute(pool,req,res,url,origin,timing))return;
+      if(!scoped && req.method==='GET' && !url.pathname.startsWith('/api/v1/')) return await asset(url.pathname,res);
       ensure(url.pathname.startsWith('/api/v1/'),404,'not_found');
       const path=url.pathname.slice(7), method=req.method;
       if(method!=='GET'){
@@ -48,7 +50,12 @@ export function createApp({pool,origin,extra,timing}) {
       }
       const b=method==='GET'?undefined:await readBody(req);
       let result;
-      if(path==='/notice'&&method==='GET') result={data:notice};
+      if(scoped)result=await transaction(pool,async db=>{
+        const who=await roomActor(db,req,method!=='GET');
+        checkRoomRoute(who,method,path,b);
+        return {data:await agentRoute(db,who,method,path,b,timing)};
+      });
+      else if(path==='/notice'&&method==='GET') result={data:notice};
       else if(path==='/health'&&method==='GET'){const health=await pool.query('SELECT pv.receipts_ready() AS ready');
         const ready=health.rows[0].ready;
         if(ready!==previousReadiness){
@@ -61,6 +68,7 @@ export function createApp({pool,origin,extra,timing}) {
       else result=await transaction(pool,async db=>{
         if(path==='/pair'&&method==='POST')return {data:await pair(db,b)};
         const who=await identify(db,req,origin,path==='/logout');
+        if(path.startsWith('/connector/conversations/'))return {data:await conversationControl(db,who,method,path,b,timing)};
         if(['/me','/me/handle','/me/incoming-agent','/consent','/logout'].includes(path))return account(db,who,path,method,b,origin);
         if(path==='/meetings'||path.startsWith('/meetings/'))return {data:await agentRoute(db,who,method,path,b,timing)};
         if(path.startsWith('/connector/deliveries')||/^\/agents\/[^/]+\/last-delivery$/.test(path))return {data:await agentDelivery(db,who,method,path,b)};

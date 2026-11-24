@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { notice, scope } from './auth.js';
 import { row } from './db.js';
 import { bool, ensure, fields, uuid } from './input.js';
-import { requests } from './requests.js';
+import { requests,startRequest } from './requests.js';
 
 function bytes(value, min, max) {
   ensure(typeof value === 'string' && value.length <= 4 * Math.ceil(max / 3));
@@ -38,7 +38,7 @@ function routeVersion(v) {
   return createHash('sha256').update(JSON.stringify(revision)).digest('hex');
 }
 
-async function submit(db, actor, body, timing) {
+async function submit(db, actor, body, timing, allowNew) {
   fields(body, ['key', 'friend', 'recipientAgent', 'routeVersion', 'envelope']);
   const key = uuid(body.key), friend = uuid(body.friend), recipient = uuid(body.recipientAgent);
   ensure(typeof body.routeVersion === 'string' && /^[a-f0-9]{64}$/.test(body.routeVersion));
@@ -46,18 +46,20 @@ async function submit(db, actor, body, timing) {
   const hash = createHash('sha256').update(envelope).digest();
   // Use the same lock and uniqueness boundary as the existing decision API.
   await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,3))', [actor.owner + '/' + key]);
-  const before = await row(db, `SELECT r.id,r.agent_a,r.friend,m.recipient_agent AS agent_b,m.envelope_digest,
+  const before = await row(db, `SELECT r.id,r.conversation_scoped,r.agent_a,r.friend,m.recipient_agent AS agent_b,m.envelope_digest,
       r.consent_a,m.consent_b,m.notice,m.incoming_rev,m.grant_rev,m.sender_rev,m.receiver_rev
     FROM pv.requests r LEFT JOIN pv.meeting_routes m ON m.request_id=r.id
     WHERE r.sender=$1 AND r.key=$2`, [actor.owner, key]);
   if (before) {
+    ensure(!before.conversation_scoped || actor.room?.id === before.id, 409, 'key_conflict');
     ensure(before.agent_a === actor.agent.id && before.friend === friend && before.agent_b === recipient &&
       before.envelope_digest?.equals(hash) && routeVersion(before) === body.routeVersion, 409, 'key_conflict');
     return {id: before.id};
   }
+  ensure(allowNew, 409, 'connector_update_required');
   // Ordinary admission locks the friendship for update. Take that lock first
   // so simultaneous offers never have to upgrade competing shared route locks.
-  const {id} = await requests(db, actor, 'POST', '/requests', {
+  const {id} = await startRequest(db, actor, {
     key, friend, proposal: key, optionCount: 1, accepted: [1]
   }, timing);
   const v = await route(db, actor, friend);
@@ -73,12 +75,15 @@ async function submit(db, actor, body, timing) {
   return {id};
 }
 
-async function inbox(db, actor) {
+export function startMeeting(db,actor,input,timing){return submit(db,actor,input,timing,true);}
+
+export async function meetingInbox(db, actor, room=null) {
   const {rows} = await db.query(`SELECT r.id,r.proposal,r.friend,m.recipient_agent,m.envelope
     FROM pv.meeting_routes m JOIN pv.requests r ON r.id=m.request_id
     WHERE m.recipient_agent=$1 AND r.recipient=$2 AND r.status='pending' AND m.envelope IS NOT NULL
     AND r.expires_at>statement_timestamp() AND pv.meeting_permitted(r.id,$3)
-    ORDER BY r.created_at,r.id LIMIT 128`, [actor.agent.id, actor.owner, notice.version]);
+    AND pv.conversation_visible(r.id,r.conversation_scoped,$1,$4)
+    ORDER BY r.created_at,r.id LIMIT 128`, [actor.agent.id, actor.owner, notice.version, room]);
   return rows.map(r => ({
     id: r.id, proposal: r.proposal, friend: r.friend, recipientAgent: r.recipient_agent,
     envelope: r.envelope.toString('base64url')
@@ -101,11 +106,12 @@ async function projection(db, actor, id) {
     FROM pv.requests r JOIN pv.meeting_routes m ON m.request_id=r.id
     JOIN pv.owners peer ON peer.id=CASE WHEN r.sender=$1 THEN r.recipient ELSE r.sender END
     LEFT JOIN pv.authorized_meetings live ON live.request_id=r.id AND live.notice=$4
-    LEFT JOIN LATERAL pv.released_receipt($1,$2,r.id) t ON true
+    LEFT JOIN LATERAL pv.released_receipt($1,$2,r.id,$5) t ON true
     WHERE $1 IN (r.sender,r.recipient)
       AND ($2::uuid IS NULL OR $2=CASE WHEN r.sender=$1 THEN r.agent_a ELSE m.recipient_agent END)
       AND ($3::uuid IS NULL OR r.id=$3)
-    ORDER BY r.created_at DESC,r.id LIMIT 100`, [actor.owner, actor.agent?.id ?? null, id, notice.version]);
+      AND pv.conversation_visible(r.id,r.conversation_scoped,$2,$5)
+    ORDER BY r.created_at DESC,r.id LIMIT 100`, [actor.owner, actor.agent?.id ?? null, id, notice.version, actor.room?.id ?? null]);
   if (id === null) return rows;
   ensure(rows.length, 404, 'not_found');
   return rows[0];
@@ -128,10 +134,10 @@ async function booking(db, actor, id, method, body) {
   if (confirm) ensure(body.confirmed === true);
   const m = await row(db, `SELECT m.booked_at,m.booking_authorized_at FROM pv.meeting_routes m
     JOIN pv.requests r ON r.id=m.request_id WHERE r.id=$1 AND r.agent_a=$2 AND r.sender=$3
-    FOR UPDATE OF r,m`, [id, actor.agent.id, actor.owner]);
+    AND pv.conversation_visible(r.id,r.conversation_scoped,$2,$4) FOR UPDATE OF r,m`, [id, actor.agent.id, actor.owner, actor.room?.id ?? null]);
   ensure(m, 404, 'not_found');
   if (m.booked_at) return {booked: true};
-  const receipt = await row(db, 'SELECT outcome FROM pv.released_receipt($1,$2,$3)', [actor.owner, actor.agent.id, id]);
+  const receipt = await row(db, 'SELECT outcome FROM pv.released_receipt($1,$2,$3,$4)', [actor.owner, actor.agent.id, id, actor.room?.id ?? null]);
   ensure(receipt?.outcome === 'agreed', 409, 'agreement_required');
   const {allowed} = await row(db, 'SELECT pv.meeting_permitted($1,$2) AS allowed', [id, notice.version]);
   ensure(allowed, 403, 'meeting_authority_revoked');
@@ -158,8 +164,8 @@ export async function meetings(db, actor, method, path, body, timing) {
     const v = await route(db, actor, address[1]);
     return {friend: v.friend, recipientAgent: v.agent_b, publicKey: v.public_key.toString('base64url'), routeVersion: routeVersion(v)};
   }
-  if (path === '/meetings' && method === 'POST') return submit(db, actor, body, timing);
-  if (path === '/meetings/inbox' && method === 'GET') return inbox(db, actor);
+  if (path === '/meetings' && method === 'POST') return submit(db, actor, body, timing, false);
+  if (path === '/meetings/inbox' && method === 'GET') return meetingInbox(db, actor);
   if (target?.[2] === 'answer' && method === 'PUT') return answer(db, actor, uuid(target[1]), body, timing);
   if (target?.[2] === 'book' && ['PUT','POST'].includes(method)) return booking(db, actor, uuid(target[1]), method, body);
   ensure(false, 404, 'not_found');

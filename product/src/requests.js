@@ -36,7 +36,7 @@ async function admit(db, agent) {
     LIMIT 1 OFFSET 127`,[agent]);
   ensure(!rows.length,429,'outstanding_request_limit');
 }
-async function create(db,actor,b,timing){
+async function create(db,actor,b,timing,allowNew){
   ensure(actor.agent,403,'agent_required');
   fields(b,['key','friend','proposal','optionCount','accepted']);
   const key=uuid(b.key),friend=uuid(b.friend),proposal=uuid(b.proposal),count=b.optionCount;
@@ -45,9 +45,11 @@ async function create(db,actor,b,timing){
   await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,3))',[actor.owner+'/'+key]);
   const existing=await row(db,'SELECT * FROM pv.requests WHERE sender=$1 AND key=$2 FOR SHARE',[actor.owner,key]);
   if(existing){
+    ensure(!existing.conversation_scoped || actor.room?.id===existing.id,409,'key_conflict');
     ensure(existing.agent_a===actor.agent.id&&existing.friend===friend&&existing.proposal===proposal&&existing.option_count===count,409,'key_conflict');
     await checkReplay(db,existing.id,actor.agent.id,accepted);return {id:existing.id};
   }
+  ensure(allowNew,409,'connector_update_required');
   const f=await relationship(db,actor.owner,friend,true);ensure(f.state==='accepted',403,'invitation_disabled');
   await invitation(db,f.id,f.peer_id);
   const sender=await seat(db,actor.owner,actor.agent.id);
@@ -58,6 +60,9 @@ async function create(db,actor,b,timing){
   await db.query('INSERT INTO pv.answers(request_id,agent_id,options) VALUES($1,$2,$3)',[request.id,actor.agent.id,accepted]);
   return request;
 }
+// New requests are provisional until the scoped dispatcher stores the sender
+// seat in this transaction. Public POST /requests only recovers an existing ID.
+export function startRequest(db,actor,b,timing=releaseTiming){return create(db,actor,b,timing,true);}
 async function approve(db,actor,id,b,timing){
   const decision=choice(b?.decision,['approve','decline','withdraw']);
   fields(b,decision==='approve'?['decision','revision','accepted']:['decision','revision']);
@@ -65,6 +70,7 @@ async function approve(db,actor,id,b,timing){
   const r=await row(db,`SELECT *,expires_at>clock_timestamp() AS open,coalesce(cutoff>clock_timestamp(),true) AS reversible
     FROM pv.requests WHERE id=$1 AND $2 IN(sender,recipient) FOR UPDATE`,[uuid(id),actor.owner]);
   ensure(r,404,'not_found');
+  if(actor.agent)ensure(!r.conversation_scoped || actor.room?.id===r.id,404,'not_found');
   if(r.agent_b && actor.agent && actor.owner===r.recipient){
     const guard=await row(db,`SELECT recipient_agent,CASE WHEN $3 THEN pv.meeting_permitted(request_id,$2) END AS allowed
       FROM pv.meeting_routes WHERE request_id=$1`,[r.id,notice.version,decision==='approve']);
@@ -109,16 +115,18 @@ async function approve(db,actor,id,b,timing){
 }
 export async function requests(db,actor,method,path,b,timing=releaseTiming){
   if(path==='/receipts'&&method==='GET'){
-    scope(actor,'receipts');return (await db.query('SELECT * FROM pv.released_receipts($1,$2)',[actor.owner,actor.agent?.id??null])).rows;
+    scope(actor,'receipts');
+    if(actor.room)return (await db.query('SELECT * FROM pv.released_receipt($1,$2,$3,$3)',[actor.owner,actor.agent.id,actor.room.id])).rows;
+    return (await db.query('SELECT * FROM pv.released_receipts($1,$2)',[actor.owner,actor.agent?.id??null])).rows;
   }
   const receipt=/^\/receipts\/([^/]+)$/.exec(path);
   if(receipt&&method==='GET'){
     scope(actor,'receipts');
-    const value=await row(db,'SELECT * FROM pv.released_receipt($1,$2,$3)',[actor.owner,actor.agent?.id??null,uuid(receipt[1])]);
+    const value=await row(db,'SELECT * FROM pv.released_receipt($1,$2,$3,$4)',[actor.owner,actor.agent?.id??null,uuid(receipt[1]),actor.room?.id??null]);
     ensure(value,404,'not_found');return value;
   }
   scope(actor,'requests');
-  if(path==='/requests'&&method==='POST')return create(db,actor,b,timing);
+  if(path==='/requests'&&method==='POST')return create(db,actor,b,timing,false);
   const action=/^\/requests\/([^/]+)\/approval$/.exec(path);
   if(action&&method==='PUT')return approve(db,actor,action[1],b,timing);
   if(path==='/requests'&&method==='GET'){
@@ -127,7 +135,8 @@ export async function requests(db,actor,method,path,b,timing=releaseTiming){
       CASE WHEN status='pending' AND expires_at<=clock_timestamp() THEN 'expired' ELSE status END AS status
       FROM pv.requests r JOIN pv.owners o ON o.id=CASE WHEN r.sender=$1 THEN r.recipient ELSE r.sender END
       WHERE $1 IN (r.sender,r.recipient) AND ($2::uuid IS NULL OR $2 IN(agent_a,agent_b) OR (status='pending' AND r.agent_b IS NULL AND r.recipient=$1))
-      ORDER BY r.created_at DESC,r.id LIMIT 100`,[actor.owner,actor.agent?.id??null])).rows;
+      AND pv.conversation_visible(r.id,r.conversation_scoped,$2,$3)
+      ORDER BY r.created_at DESC,r.id LIMIT 100`,[actor.owner,actor.agent?.id??null,actor.room?.id??null])).rows;
   }
   ensure(false,404,'not_found');
 }

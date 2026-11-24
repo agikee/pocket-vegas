@@ -2,6 +2,19 @@ import assert from 'node:assert/strict';
 import { isDeepStrictEqual } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { cluster,service,client } from './harness.js';
+import {row,transaction} from '../src/db.js';
+import {startRequest} from '../src/requests.js';
+import {startMeeting} from '../src/meetings.js';
+
+// Simulate a request already admitted before the scoped-credential upgrade.
+// The normal HTTP service has no test mode or endpoint for making these rows.
+export function seedLegacy(pool,agentId,kind,input,timing){
+  return transaction(pool,async db=>{
+    const agent=await row(db,'SELECT * FROM pv.agents WHERE id=$1',[agentId]);
+    const admit=kind==='meeting'?startMeeting:startRequest;
+    return admit(db,{agent,owner:agent.owner_id},input,timing);
+  });
+}
 
 export async function enrolled(t,timing={intakeSeconds:3600,decisionSeconds:4,releaseSeconds:4.4}){
   const db=await cluster(t);
@@ -20,7 +33,10 @@ export async function enrolled(t,timing={intakeSeconds:3600,decisionSeconds:4,re
   const acl='/friends/'+f.id+'/access';
   await b.call(acl,'PUT',{...(await b.call(acl)).outgoing,invite:true});
   const proposal={friend:f.id,proposal:randomUUID(),optionCount:3,accepted:[2,3]};
-  const propose=async(changes={})=>{const terms={key:randomUUID(),...proposal,...changes};const result=await agentA.api.call('/requests','POST',terms);return {id:result.id,terms};};
+  const propose=async(changes={})=>{
+    const terms={key:randomUUID(),...proposal,...changes};
+    const result=await seedLegacy(pools.api,agentA.id,'request',terms,timing);return {id:result.id,terms};
+  };
   const approve=(id,accepted=[1,2])=>agentB.api.call('/requests/'+id+'/approval','PUT',{revision:1,accepted,decision:'approve'});
   return {db,api,timing,pools,marker,a,b,third,agentA,agentB,f,acl,ownerA,ownerB,propose,approve,proposal};
 

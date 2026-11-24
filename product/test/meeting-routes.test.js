@@ -4,7 +4,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 import { runNextRoom } from '../src/room/supervisor.js';
 import { decide } from '../src/worker.js';
-import { enrolled } from './enrolled.js';
+import { enrolled,seedLegacy } from './enrolled.js';
 import { client } from './harness.js';
 
 const timing = {intakeSeconds: 300, decisionSeconds: 0.35, releaseSeconds: 0.7};
@@ -21,7 +21,7 @@ async function setup(t, limits=timing) {
   assert.deepEqual(route, {friend: x.f.id, recipientAgent: x.agentB.id, publicKey: secret,routeVersion:route.routeVersion});
   const offer = () => ({key: randomUUID(), friend: x.f.id, recipientAgent: route.recipientAgent,
     routeVersion: route.routeVersion,envelope: randomBytes(188).toString('base64url')});
-  const send = async (body=offer()) => (await sender.call('/meetings', 'POST', body)).id;
+  const send = async (body=offer()) => (await seedLegacy(x.pools.api,x.agentA.id,'meeting',body,limits)).id;
   const answer = (id,available) => receiver.call('/meetings/' + id + '/answer', 'PUT', {available});
   const book = id => '/meetings/' + id + '/book';
   const status = async (c,id) => (await c.call('/meetings/' + id)).status;
@@ -40,7 +40,7 @@ test('sealed offer is pinned through offline recovery, timed decision and one st
   assert.equal((await sender.raw('/meetings','POST',{...offer,envelope:x.offer().envelope})).status,409);
   assert.equal((await sender.raw('/meetings','POST',{...offer,start:'private'})).status,400);
   assert.equal((await sender.raw('/meetings','POST',{...offer,envelope:randomBytes(513).toString('base64url')})).status,400);
-  assert.equal((await sender.raw('/meetings','POST',{...offer,key:randomUUID(),recipientAgent:x.agentA.id})).status,409);
+  await assert.rejects(x.send({...offer,key:randomUUID(),recipientAgent:x.agentA.id}),/meeting_route_changed/);
   const meeting = '/meetings/' + id;
   assert.deepEqual(await sender.call(meeting), {id,friend:x.ownerB.name,friendId:x.f.id,direction:'sent',status:'pending'});
   assert.equal((await x.third.raw(meeting)).status,404);
@@ -120,7 +120,7 @@ test('concurrent admissions and room turns retain independent, revocable meeting
   assert.equal((await receiver.raw('/meetings/'+third+'/answer','PUT',{available:true})).status,403);
   const refreshed=await sender.call('/meetings/route/'+x.f.id);
   assert.notEqual(refreshed.routeVersion,x.offer().routeVersion);
-  assert.equal((await sender.raw('/meetings','POST',x.offer())).status,409);
+  await assert.rejects(x.send(x.offer()),/meeting_route_changed/);
   const fourth=await x.send({...x.offer(),routeVersion:refreshed.routeVersion});
   const agent = (await x.a.call('/agents')).find(v=>v.id===x.agentA.id);
   const editSender = (revision,scopes) => x.a.call('/agents/'+agent.id,'PUT',{revision,name:agent.name,scopes});
@@ -180,7 +180,7 @@ test('only the receiving friend can authorize a direction and a restored grant c
   assert.equal(await x.status(sender,id),'unavailable');
   assert.deepEqual(await receiver.call('/meetings/inbox'),[]);
   assert.equal(await x.send(offer),id,'Replay of an admitted request recovers only its original reference');
-  assert.equal((await sender.raw('/meetings','POST',{...offer,key:randomUUID()})).status,409);
+  await assert.rejects(x.send({...offer,key:randomUUID()}),/meeting_route_changed/);
   await x.pools.decision.query('SELECT pv.reap()');
   const {rows:[retained]}=await x.pools.admin.query(`SELECT
     m.envelope IS NOT NULL AS envelope, EXISTS(SELECT 1 FROM pv.answers a WHERE a.request_id=m.request_id) AS answer

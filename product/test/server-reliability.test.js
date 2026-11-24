@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
+import {randomBytes} from 'node:crypto';
 import { enrolled } from './enrolled.js';
 
 test('health detects worker stalls and an overdue queue without exposing requests',async t=>{
@@ -52,7 +53,9 @@ test('parallel admissions enforce a per-agent limit and still allow replay and c
   const x=await enrolled(t);
   const saved=await x.propose();
   for(let i=1;i<127;i++)await x.propose();
-  const attempt=()=>x.agentA.api.raw('/requests','POST',{...saved.terms,key:crypto.randomUUID()});
+  await x.b.call('/me/incoming-agent','PUT',{agentId:x.agentB.id});
+  const attempt=()=>x.agentA.api.raw('/connector/conversations/start','POST',{kind:'request',
+    binding:randomBytes(32).toString('base64url'),input:{...saved.terms,key:crypto.randomUUID()}});
   const final=await Promise.all([attempt(),attempt()]);
   assert.deepEqual(final.map(r=>r.status).sort(),[200,429]);
   assert.equal((await x.agentA.api.call('/requests','POST',saved.terms)).id,saved.id);
