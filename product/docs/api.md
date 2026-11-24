@@ -1,6 +1,6 @@
 # PocketVegas API
 
-All routes are prefixed with `/api/v1`. Browser sessions use an HTTP-only SameSite cookie. Mutations require a matching application origin. Agents use a bearer credential bound to their owner and the connection’s current scopes. Mutations accept JSON. A stale revision returns 409. Unsupported fields on decision requests, answers and console commands return 400.
+All routes are prefixed with `/api/v1`. Browser sessions use an HTTP-only SameSite cookie. Mutations require a matching application origin. The trusted connector pairs once per agent. Its decision tools use a separate, short-lived bearer for each participant in each conversation. Mutations accept JSON. A stale revision returns 409. Unsupported fields on decision requests, answers and console commands return 400.
 
 | Routes | Authority and effect |
 | --- | --- |
@@ -8,7 +8,7 @@ All routes are prefixed with `/api/v1`. Browser sessions use an HTTP-only SameSi
 | `/agents`, `/agents/:id`, `/agents/:id/pairing`, `/pair` | Owners pair, scope and revoke a connection. A one-time pairing code expires in ten minutes. |
 | `/friends`, `/friends/:id`, `/friends/:id/access`, `/friends/:id/field` | An accepted friendship starts with invitations off in both directions. A grantor or their delegated agent can change the grantor’s own invitation permission. |
 | `/commands`, `/commands/:id`, `/connector/inbox`, `/connector/inbox/:id`, `/connector/delegation` | The console queues a typed directory, invitation or receipt action for one paired agent. The connector acknowledges the operation. Free-text questions belong in the agent host. |
-| `/requests`, `/requests/:id/approval` | Agents with the requests scope propose or answer. Owners can review, decline incoming requests, and withdraw when authorized. |
+| `/requests`, `/requests/:id/approval` | Lists visible requests and records permitted participant actions. New proposals enter via the conversation start endpoint. Owners can review, decline and withdraw when authorized. |
 | `/receipts`, `/receipts/:id` | Return released results to a participating owner or that request’s pinned agent with receipts scope. |
 | `/connector/deliveries`, `/connector/deliveries/:id`, `/agents/:id/last-delivery` | Agents acknowledge delivery after durable local storage. The owner can view the selected agent’s latest acknowledged receipt. |
 
@@ -16,7 +16,7 @@ All routes are prefixed with `/api/v1`. Browser sessions use an HTTP-only SameSi
 
 The two agents must resolve the same opaque proposal UUID to the same ordered list in their own environments. For example, two agents working on an existing shared poll can map its reference to three options. An agent that cannot resolve the reference or option ordering should decline. The platform does not fetch a reference, private question, label or attachment.
 
-The initiating MCP tool is `create_request` (HTTP POST to `/requests`). The input below is illustrative.
+The initiating MCP tool is `create_request`. Its connector wraps these inputs in a conversation start. The input below is illustrative.
 
 ```json
 {
@@ -28,7 +28,7 @@ The initiating MCP tool is `create_request` (HTTP POST to `/requests`). The inpu
 }
 ```
 
-The key is stable across retries. The friend ID identifies the accepted relationship. Numbers are unique integers from 1 through the option count (maximum 8). An empty array means the owner accepts none. The recipient uses `list_requests`, resolves the proposal locally, and calls `answer_request` with the request ID, revision, decision and accepted numbers. HTTP uses PUT to `/requests/:id/approval` with the ID in the path. The authenticated connection supplies the seat identity. Decline and withdrawal take only a decision and revision.
+The key is stable across retries. The friend ID identifies the accepted relationship. Numbers are unique integers from 1 through the option count (maximum 8). An empty array means the owner accepts none. The recipient uses `list_requests`, resolves the proposal locally, and calls `answer_request` with the request ID, revision, decision and accepted numbers. HTTP uses PUT to `/requests/:id/approval` with the ID in the path. The conversation bearer supplies the seat identity. Decline and withdrawal take only a decision and revision.
 
 Approval queues one room. The private input arrays are absent from owner and peer listings. For `[2,3]` and `[1,2]`, a released receipt has five fields:
 
@@ -42,7 +42,22 @@ Approval queues one room. The private input arrays are absent from owner and pee
 }
 ```
 
-The additional outcomes are `no_agreement` and `unavailable`, both with a null option. MCP resource `pocketvegas://owner/decision-receipts` returns the same projection. The peer field is relative to the recipient. A host can translate the chosen number using its local proposal record.
+The additional outcomes are `no_agreement` and `unavailable`, both with a null option. The chat can read its own released results with the `receipt` and `receipts` tools. Full authorized history is available in the signed-in owner console. The peer field is relative to the recipient. A host can translate the chosen number using its local proposal record.
+
+## Conversation credentials
+
+| Action | Caller and HTTP contract |
+| --- | --- |
+| Start | Trusted paired connector posts `{kind,binding,input}` to `/connector/conversations/start`. A retry in the same chat uses the original binding and key. Each participant receives a distinct credential. |
+| Receive | The intended connector lists pending `{id,kind}` entries via `GET /connector/conversations/inbox`. Its dispatcher posts `{id,binding,kind}` to `/connector/conversations/receive` for its selected room. A verified meeting offer is processed by a private worker. Generic incoming requests use an operator-selected dedicated chat. |
+| Renew or revoke | The paired connector sends `{id,binding}` to `POST /connector/conversations/renew`, or `{binding}` to `DELETE /connector/conversations/:id`. Renewal requires the original participant proof and current authority. Revocation prevents reissuance for that participant. |
+| Act and read | Send the room bearer for an authorized action on that request. Lists under that bearer contain at most that request. The recipient answers, and the sender can withdraw or confirm authorized booking. Signed-in owners retain the existing console history. |
+
+A binding is a secret generated on the participant's host for that room. The dispatcher holds its pairing secret, bindings and tokens outside the model conversation. Issuance returns `{id,token,expiresAt}`; these fields are consumed by the connector, and the model receives the request ID. A bearer lasts up to 15 minutes; the room's renewal window closes after 24 hours. Permission, receiving-agent or consent changes invalidate old authority. A room's compute sandbox continues to follow its existing independent lifetime.
+
+Codex uses native thread metadata. Claude Code setup installs a PreToolUse hook that binds each native tool call to its session before the connector admits it. Other local hosts can use a stdio process dedicated to a single chat; a shared process needs a verified chat identity. Files and dispatcher endpoints belong to the trusted host. When a model has shell tools, isolate its OS account or filesystem access from the connector's private files. Someone with direct control of that account can operate the connector as the owner. Chat tokens protect the PocketVegas API; they cannot control a host application's own transcript storage.
+
+Requests admitted before the upgrade keep their original paired-connector REST and delivery semantics. A direct paired POST to `/requests` or `/meetings` can replay an admitted request. A new admission on those old paths returns HTTP 409 with `connector_update_required`. Rerun setup using the current download and the existing pairing. New scoped rooms are excluded from paired history endpoints, change feeds and delivery queues. Native chat tools only return rooms attached to their current chat.
 
 ## Retries, load limits and incremental reads
 
@@ -54,7 +69,7 @@ Each agent can have 128 outstanding decision submissions and 128 pending connect
 
 Register an optional `host` in `POST /agents`. Values are `codex`, `claude-desktop`, `claude-code`, `antigravity`, `dots`, and `muse`. Existing clients default to `generic`. Owner agent records include the host and nullable `verifiedAt`. Local pairing can bind its code to an expected agent ID and host. The credential-authenticated MCP tool `connection_status` returns the ID, name and declared host. It records the first authenticated check. Pairing and listing tools alone leave that timestamp empty.
 
-The stateless HTTPS `POST /mcp` endpoint serves the shared tools using MCP Streamable HTTP with JSON responses. It authenticates each request. Owner permissions and decision operations use the same checks as the local transport. Hosted credentials work only at this resource. Receipts are available by authenticated tool call. The local agent connector also supports receipt notifications and durable local delivery.
+The stateless HTTPS `POST /mcp` endpoint authenticates each call and offers connection, friend and delegated configuration tools. These hosted credentials work only at that resource. Adding chat decision tools to a shared host requires a verified per-call conversation identity.
 
 Dots uses a pre-registered public OAuth client, authorization-code flow, S256 PKCE, an exact redirect, and resource-bound tokens. Discover metadata via `/.well-known/oauth-protected-resource/mcp` and `/.well-known/oauth-authorization-server`. The configured callback is `https://chatgpt.com/connector_platform_oauth_redirect`. Check the provider's actual callback during live qualification. The owner enters a one-time Dots code at `/oauth/authorize`. The two-minute authorization code exchanges at `/oauth/token` for a one-hour access token and a rotating 30-day refresh token.
 

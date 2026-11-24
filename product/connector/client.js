@@ -25,7 +25,9 @@ export async function linkDevice(origin,code,file,expected={}) {
 export async function agentApi(file) {
   const {stat}=await import('node:fs/promises');
   if((await stat(file)).mode&0o077)throw new Error('Agent credential file must be private (chmod 600)');
-  const {origin,token}=JSON.parse(await readFile(file,'utf8'));return apiClient(origin,token);
+  const {origin,token,agentId}=JSON.parse(await readFile(file,'utf8'));
+  const api=apiClient(origin,token);
+  return Object.defineProperty(api,'pairedAudience',{value:Object.freeze({origin,agentId})});
 }
 export async function poll(api) {
   const jobs=await api('/connector/inbox');

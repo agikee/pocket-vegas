@@ -7,7 +7,7 @@ import { once } from 'node:events';
 import assert from 'node:assert/strict';
 
 const exec=promisify(execFile);
-export async function claudeTool(profile,env,name,tool,args={},expectedError=false,utterance){
+export async function claudeTool(profile,env,name,tool,args={},expectedError=false,utterance,sessionId){
   let result,dispatched=false,requestError;
   const qualified='mcp__'+name+'__'+tool;
   const server=createServer(async(req,res)=>{
@@ -45,7 +45,7 @@ export async function claudeTool(profile,env,name,tool,args={},expectedError=fal
   });
   server.listen(0,'127.0.0.1');await once(server,'listening');
   try{
-    await exec('claude',['-p',utterance?.text??'Use the PocketVegas '+tool+' tool once.','--model','sonnet','--output-format','json','--no-session-persistence','--tools','','--allowedTools',qualified],
+    await exec('claude',['-p',utterance?.text??'Use the PocketVegas '+tool+' tool once.','--model','sonnet','--output-format','json','--no-session-persistence',...(sessionId?['--session-id',sessionId]:[]),'--tools','','--allowedTools',qualified],
       {cwd:profile,env:{...env,ANTHROPIC_BASE_URL:'http://127.0.0.1:'+server.address().port,ANTHROPIC_API_KEY:'private-loopback-fixture',
         CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:'1',DISABLE_TELEMETRY:'1',ENABLE_TOOL_SEARCH:'false'},timeout:35000,maxBuffer:1024*1024});
     if(requestError)throw requestError;
@@ -55,6 +55,6 @@ export async function claudeTool(profile,env,name,tool,args={},expectedError=fal
       assert.equal(result.error,expectedError===true?'unauthenticated':expectedError);
       return;
     }
-    assert.equal(result?.error,undefined,'Claude MCP tool failed: '+tool);return result;
+    assert.equal(result?.error,undefined,'Claude MCP tool failed: '+tool+' ('+result?.error+')');return result;
   }finally{server.closeAllConnections();await new Promise(r=>server.close(r));}
 }

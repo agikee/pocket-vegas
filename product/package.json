@@ -19,6 +19,7 @@
     "status": "python3 bin/local.py status",
     "bench": "node test/benchmark.js",
     "verify:openai": "node --env-file-if-exists=.env test/live-openai.js",
+    "verify:chat-isolation": "node bin/build-connector.js && node --test test/conversation-hosts.js",
     "verify:codex": "node test/codex-host.js",
     "verify:two-host": "node test/two-host-pilot.js",
     "verify:setup": "python3 test/clean-start.py",

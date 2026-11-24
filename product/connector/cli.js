@@ -22,10 +22,21 @@ try {
   if(cmd==='setup'){
     const {setup}=await import('./setup.js');
     await setup(args[0],args[1],args[2],fileURLToPath(import.meta.url),readCode);
+  }else if(cmd==='claude-pretool'){
+    if(args.length!==1)throw Error('Missing connection file');
+    const chunks=[];
+    let size=0;
+    for await(const chunk of process.stdin){
+      size+=chunk.length;
+      if(size>1024*1024)throw Error('Invalid host attestation');
+      chunks.push(chunk);
+    }
+    const {attestClaudeCall}=await import('./chat-identity.js');
+    await attestClaudeCall(resolve(args[0]),JSON.parse(Buffer.concat(chunks)));
   }else if(cmd==='pair'){
     console.log('Linked '+(await linkDevice(args[0],await readCode(),file)).name);
   }else{
-    if(['host-mcp','meetings-configure','meetings-listen','meetings-chat','meetings-status'].includes(cmd)){
+    if(['host-mcp','chat-mcp','meetings-configure','meetings-listen','meetings-chat','meetings-status'].includes(cmd)){
       if(!args[0])throw Error('Provide the path to this connection’s agent.json');
       file=resolve(args[0]);
     }
@@ -77,9 +88,14 @@ try {
         let directory;
         try{directory=await api('/friends');}catch(e){if(e.status!==403)throw e;const {target}=await api('/connector/delegation');directory=target?[target]:[];}
         intent=interpret(args.join(' '),directory);}
+      if(intent.op==='receipt')throw Error('chat_binding_required');
       const result=await perform(api,intent,randomUUID());console.log(JSON.stringify(result,null,2));
-    }else if(['mcp','host-mcp','desktop-extension'].includes(cmd)){
-      const {serve}=await import('./mcp.js');await serve(api,file);
+    }else if(['mcp','host-mcp','desktop-extension','chat-mcp'].includes(cmd)){
+      const dedicated=cmd==='chat-mcp';
+      if(dedicated && !(args.length===1 || args.length===3 && args[1]==='--receive' && /^[\da-f]{8}(-[\da-f]{4}){3}-[\da-f]{12}$/i.test(args[2])))
+        throw Error('Use chat-mcp FILE [--receive REQUEST_ID]');
+      const {serve}=await import('./mcp.js');
+      await serve(api,file,{dedicated,receiveId:dedicated?args[2]:undefined});
     }else throw new Error('Use pair ORIGIN, serve, mcp, or chat MESSAGE');
   }
 }catch(error){console.error(error.message);process.exitCode=1;}

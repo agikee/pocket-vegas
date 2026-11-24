@@ -25,6 +25,12 @@ test('remote credentials are owner-, agent-, resource- and transport-scoped',asy
   const status=await (await call(credential.token)).json();
   assert.equal(JSON.parse(status.result.content[0].text).id,muse.id);
   assert.ok(await verified(muse.id));
+  const tools=await fetch(resource,{method:'POST',headers:{Authorization:'Bearer '+credential.token,'Content-Type':'application/json',Accept:'application/json, text/event-stream'},
+    body:JSON.stringify({jsonrpc:'2.0',id:2,method:'tools/list',params:{}})});
+  const advertised=(await tools.json()).result.tools.map(t=>t.name);
+  for(const hidden of ['receipt','receipts','list_requests','answer_request','create_request','meeting_status','schedule_meeting'])
+    assert.ok(!advertised.includes(hidden),hidden);
+
   assert.equal((await (await call(credential.token,'friends')).json()).result.isError,true);
   assert.equal((await fetch(origin+'/api/v1/receipts',{headers:{Authorization:'Bearer '+credential.token}})).status,401);
   await x.a.call('/agents/'+muse.id,'DELETE',{revision:credential.agent.revision});assert.equal((await call(credential.token)).status,401);

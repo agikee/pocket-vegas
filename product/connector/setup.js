@@ -3,6 +3,7 @@ import { dirname,join } from 'node:path';
 import { mkdir,open,readFile,rename,rm,writeFile } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import {conversationTools} from './chat-identity.js';
 import { linkDevice,apiClient } from './client.js';
 
 const exec=promisify(execFile);
@@ -21,18 +22,36 @@ async function save(path,data){
   try{await writeFile(tmp,data,{mode:0o600,flag:'wx'});await rename(tmp,path);}
   finally{await rm(tmp,{force:true});}
 }
-async function registerConfig(path,name,entry){
+async function editConfig(path,update){
   await mkdir(dirname(path),{recursive:true,mode:0o700});
   const lock=await open(path+'.pocketvegas-lock','wx',0o600);
   try{
     const before=await readExisting(path),config=JSON.parse(before??'{}');
+    update(config);
+    if(await readExisting(path)!==before)throw Error('Host settings changed during setup. Retry the command.');
+    await save(path,JSON.stringify(config,null,2)+'\n');
+  }finally{await lock.close();await rm(path+'.pocketvegas-lock');}
+}
+async function registerConfig(path,name,entry){
+  await editConfig(path,config=>{
     config.mcpServers??={};
     if(config.mcpServers[name]&&JSON.stringify(config.mcpServers[name])!==JSON.stringify(entry))
       throw Error('An existing server uses this connection name. Review it before retrying.');
     config.mcpServers[name]=entry;
-    if(await readExisting(path)!==before)throw Error('Host settings changed during setup. Retry the command.');
-    await save(path,JSON.stringify(config,null,2)+'\n');
-  }finally{await lock.close();await rm(path+'.pocketvegas-lock');}
+  });
+}
+async function registerClaudeBinding(name,program,file){
+  const path=join(process.env.CLAUDE_CONFIG_DIR||join(homedir(),'.claude'),'settings.json');
+  const quote=s=>"'"+s.replaceAll("'","'\"'\"'")+"'";
+  const command=[process.execPath,program,'claude-pretool',file].map(quote).join(' ');
+  const matcher='^mcp__'+name+'__('+conversationTools.join('|')+')$';
+  await editConfig(path,settings=>{
+    settings.hooks??={};
+    const hooks=(settings.hooks.PreToolUse??=[]);
+    if(!hooks.some(group=>group.matcher===matcher&&group.hooks?.some(h=>h.type==='command'&&h.command===command))){
+      hooks.push({matcher,hooks:[{type:'command',command}]});
+    }
+  });
 }
 async function register(host,id,{file,program}){
   const name='pocketvegas-'+id.slice(0,12);
@@ -53,6 +72,7 @@ async function register(host,id,{file,program}){
     return;
   }
   if(host==='claude-code'){
+    await registerClaudeBinding(name,program,file);
     // The CLI rejects a second add; a retry can keep the identical registration.
     let current;
     try{current=(await exec('claude',['mcp','get',name])).stdout;}catch{}
