@@ -7,7 +7,7 @@ import { once } from 'node:events';
 import assert from 'node:assert/strict';
 
 const exec=promisify(execFile);
-export async function claudeTool(profile,env,name,tool,args={},revoked=false){
+export async function claudeTool(profile,env,name,tool,args={},expectedError=false){
   let result,dispatched=false,requestError;
   const qualified='mcp__'+name+'__'+tool;
   const server=createServer(async(req,res)=>{
@@ -42,6 +42,10 @@ export async function claudeTool(profile,env,name,tool,args={},revoked=false){
     if(requestError)throw requestError;
     assert.ok(dispatched,'Claude offered its registered PocketVegas tool');
     assert.notEqual(result,undefined,'Claude returned the MCP tool result to the scripted model');
-    if(revoked)assert.match(result.error,/unauthenticated/);return result;
+    if(expectedError){
+      assert.equal(result.error,expectedError===true?'unauthenticated':expectedError);
+      return;
+    }
+    assert.equal(result?.error,undefined,'Claude MCP tool failed: '+tool);return result;
   }finally{server.closeAllConnections();await new Promise(r=>server.close(r));}
 }

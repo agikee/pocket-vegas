@@ -41,9 +41,9 @@ export async function startHost(dir,file,{caFile,registeredServer}={}){
    await rpc('initialize',{clientInfo:{name:'pocketvegas_qualification',version:'1.0.0'},capabilities:{experimentalApi:true}});
    proc.stdin.write(JSON.stringify({method:'initialized',params:{}})+'\n');
    const {thread}=await rpc('thread/start',{cwd:dir,ephemeral:true,sandbox:'read-only',approvalPolicy:'never'});
-   return {close,invoke:async(tool,args={},revoked=false)=>{
-     const r=await rpc('mcpServer/tool/call',{threadId:thread.id,server:registeredServer||'pocketvegas',tool,arguments:args});
-     if(revoked){assert.ok(r.isError);assert.match(r.content[0].text,/unauthenticated/);return;}
+   return {close,invoke:async(tool,args={},expectedError=false,server=registeredServer||'pocketvegas')=>{
+     const r=await rpc('mcpServer/tool/call',{threadId:thread.id,server,tool,arguments:args});
+     if(expectedError){assert.ok(r.isError);assert.equal(r.content[0].text,expectedError===true?'unauthenticated':expectedError);return;}
      assert.ok(!r.isError,'Codex MCP tool failed: '+tool);
      return JSON.parse(r.content[0].text);
    }};
