@@ -5,7 +5,7 @@ import { mkdir,writeFile } from 'node:fs/promises';
 const output=new URL('../.local/connect/',import.meta.url);
 await mkdir(output,{recursive:true});
 const result=await build({entryPoints:['connector/cli.js'],bundle:true,platform:'node',format:'esm',
-  target:'node22',write:false,banner:{js:"import { createRequire } from 'node:module'; const require=createRequire(import.meta.url);"}});
+  target:'node22',tsconfigRaw:{},write:false,banner:{js:"import { createRequire } from 'node:module'; const require=createRequire(import.meta.url);"}});
 const script=result.outputFiles[0].contents;
 await writeFile(new URL('pocketvegas.mjs',output),script);
 const manifest={manifest_version:'0.3',name:'pocketvegas',display_name:'PocketVegas',version:'0.1.0',

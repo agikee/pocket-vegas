@@ -25,18 +25,43 @@ try {
   }else if(cmd==='pair'){
     console.log('Linked '+(await linkDevice(args[0],await readCode(),file)).name);
   }else{
-    if(cmd==='host-mcp')file=resolve(args[0]);
+    if(['host-mcp','meetings-configure','meetings-listen','meetings-chat','meetings-status'].includes(cmd)){
+      if(!args[0])throw Error('Provide the path to this connection’s agent.json');
+      file=resolve(args[0]);
+    }
     if(cmd==='desktop-extension'){
       const {ensureDevice}=await import('./setup.js');
       file=(await ensureDevice('claude-desktop',process.env.PV_ORIGIN,process.env.PV_AGENT_ID,()=>process.env.PV_PAIRING_CODE)).file;
       delete process.env.PV_PAIRING_CODE;
     }
     const api=await agentApi(file);
-    if(cmd==='serve'){
+    if(cmd?.startsWith('meetings-') || (cmd==='chat' && /^schedule\s+(?:a\s+)?meeting\b/i.test(args.join(' ').trim()))){
+      const {meetingHost,parseMeetingSentence}=await import('./meetings.js');
+      const meetings=meetingHost(api,file);
+      if(cmd==='meetings-configure'){
+        if(!args[1])throw Error('Provide your private owner-host settings file.');
+        console.log(JSON.stringify(await meetings.configure(resolve(args[1]))));
+      }else if(cmd==='meetings-chat'||cmd==='chat'){
+        const message=cmd==='chat'?args:args.slice(1);
+        console.log(JSON.stringify(await meetings.schedule(parseMeetingSentence(message.join(' ')))));
+      }else if(cmd==='meetings-status'){
+        console.log(JSON.stringify(await meetings.status({person:args.slice(1).join(' ')||undefined})));
+      }else if(cmd==='meetings-listen'){
+        let wait=1000;
+        for(;;){
+          try{await meetings.tick();wait=1000;}
+          catch(error){if(error.status===401)throw error;wait=Math.min(wait*2,30000);}
+          await delay(wait);
+        }
+      }else throw Error('Unknown meeting command');
+    }else if(cmd==='serve'){
+      const {meetingHost}=await import('./meetings.js');
+      const meetings=meetingHost(api,file);
       const receive=await receiptSink(file);
       let waitMs=500;
       for(;;){
         try{
+          await meetings.tick();
           const commands=await poll(api);
           const receipts=await deliver(api,receive);
           waitMs=commands+receipts>0?500:Math.min(5000,waitMs*1.5);
