@@ -15,4 +15,4 @@ const manifest={manifest_version:'0.3',name:'pocketvegas',display_name:'PocketVe
   user_config:{origin:{type:'string',title:'PocketVegas service URL',description:'Use the origin shown in your console.',required:true},
     agent_id:{type:'string',title:'Agent ID',description:'Copy the agent ID from your setup screen.',required:true},
     pairing_code:{type:'string',title:'One-time pairing code',description:'Enter in this secure field.',sensitive:true,required:true}}};
-await writeFile(new URL('pocketvegas.mcpb',output),zipSync({'manifest.json':strToU8(JSON.stringify(manifest)),'pocketvegas.mjs':script}));
+await writeFile(new URL('pocketvegas.mcpb',output),zipSync({'manifest.json':strToU8(JSON.stringify(manifest)),'pocketvegas.mjs':script},{mtime:new Date(2000,0,1)}));

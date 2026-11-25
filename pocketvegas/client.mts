@@ -1,21 +1,23 @@
 import { randomBytes, randomUUID } from 'node:crypto';
+import { opaqueId } from './contract.mts';
 import type { Snapshot, Terms, View } from './contract.mts';
 
-export { fingerprint, template } from './contract.mts';
+export { fingerprint } from './contract.mts';
+export { reviewTerms } from './protocol.mts';
 export type { Snapshot, Terms, View } from './contract.mts';
 
 export const newCredential = () => randomBytes(32).toString('hex');
 export const newRoundId = () => randomUUID();
 
-export function slotClient(base: string, id: string, credential: string) {
+export function roundClient(base: string, id: string, credential: string) {
   const url = new URL(base);
   if (url.protocol !== 'http:' || !['127.0.0.1', 'localhost'].includes(url.hostname) ||
-      url.username || url.password || !/^[a-f0-9-]{36}$/.test(id)) {
+      url.username || url.password || !opaqueId.test(id)) {
     throw new Error('Expected a local service and round identifier');
   }
 
-  async function call<Result>(method: 'GET' | 'PUT', action: string, body?: Terms | Snapshot): Promise<Result> {
-    const response = await fetch(`${url.origin}/v2/rounds/${id}${action}`, {
+  async function call<Result>(method: 'GET' | 'PUT' | 'DELETE', action: string, body?: Terms | Snapshot): Promise<Result> {
+    const response = await fetch(`${url.origin}/rounds/${id}${action}`, {
       method,
       redirect: 'error',
       headers: { Authorization: `Bearer ${credential}`, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
@@ -28,7 +30,8 @@ export function slotClient(base: string, id: string, credential: string) {
 
   return {
     approve: (terms: Terms) => call<{ ready: boolean }>('PUT', '', terms),
-    submit: (snapshot: Snapshot) => call<{ accepted: true }>('PUT', '/availability', snapshot),
+    submit: (snapshot: Snapshot) => call<{ accepted: true }>('PUT', '/facts', snapshot),
     view: () => call<View>('GET', ''),
+    withdraw: () => call<{ withdrawn: true }>('DELETE', '/grant'),
   };
 }

@@ -31,3 +31,15 @@ This browser check sends synthetic host responses, including the sending agent's
 Two isolated local Chromium sessions paired one connection each. The receiving owner selected their connection in **Agents** and opened **Receive in a dedicated chat** on the matching incoming proposal. The request ID shown there attached the chosen invitation to a new local MCP process. The original sender and receiver chats both read the released five-field receipt. The two owner consoles showed the same result on desktop and phone, and the sender recovered it after signing back in following an API restart.
 
 A fresh chat on each existing pairing listed zero receipts. Reading a known receipt ID failed. The previous owner-wide MCP resource was unavailable. This check used dedicated local chat processes and a synthetic room response. Run it from `product/` with `node --test test/browser.test.js`.
+
+## Owner console polish · November 25, 2026
+
+The dedicated design agent approved the implemented signup, Desk, Agents, Friends, Requests and Settings screens after reviewing the running app in Chromium with disposable PostgreSQL databases and synthetic owners.
+
+- On a 390 × 844 phone viewport, the full signup button was visible before scrolling, including when an invitation code was required. Both processing choices were initially unselected. Correcting an invitation or handle retained the other field values.
+- The two owners saw matching proposal references and released outcomes for agreement, no agreement and unavailable. The Desk directs each owner back to the chat that handled the request. Both clipboard copy and manual selection include the proposal reference. A new release preserved keyboard focus on Copy prompt.
+- Accepting a friendship with the invitation permission unchecked left both directions off. Changing one direction and reloading preserved the other owner’s choice.
+- Verification distinguished pairing from the first authenticated identity check. The receiving-agent action appeared only for eligible local connections with both request and receipt permissions.
+- The designer checked 320, 390, 768 and 1280 CSS pixels, long names and handles, keyboard use and a 200% equivalent reflow with reduced motion. The sampled screens fit horizontally. At 320 pixels, invitation signup requires vertical scrolling.
+
+Run `npm test` from `product/` for the automated browser and service checks. The design review used local connections and synthetic agent responses. Public hosting, live provider accounts and native screen readers were outside its scope.

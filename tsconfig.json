@@ -9,5 +9,5 @@
     "noEmit": true,
     "types": ["node"]
   },
-  "include": ["pocketvegas/**/*.mts"]
+  "include": ["pocketvegas/**/*.mts", "deploy/smoke-room/*.mts", "deploy/friends/*.mts"]
 }

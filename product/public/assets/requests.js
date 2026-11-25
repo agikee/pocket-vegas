@@ -86,11 +86,11 @@ export function requestsPage(s,controls){
    const who=ambiguous?'@'+peer.peer.handle:firstName;
    example='In your agent’s own app, try “Schedule a meeting for tomorrow at 3 PM with '+who+'.”';
  }
- return heading('Requests','Review decisions between your agent and a friend’s agent.',link('Agent controls','requests/agent','primary'))+
+ return heading('Requests','Review decisions between your agent and a friend’s agent.',link('Agent controls','requests/agent'))+
  '<div class="columns"><div class="stack">'+meetingList(meetings,false,s.requests,s.friends)+(generic?'<section><h2 class="panel-title">Open requests</h2>'+
  (open.length?open.map(requestCard).join(''):empty('No open requests','When an agent sends a proposal, you’ll see it here.'))+
  '</section><section><h2 class="panel-title">Decision receipts</h2>'+
- (receipts.length?receipts.map(r=>'<div class="report-line"><div><strong>'+h(r.friend)+'</strong><p>'+h(receiptLine(r))+'</p></div><button class="text-button" data-receipt="'+r.id+'">View receipt</button></div>').join(''):empty('No receipts yet','After a decision, both owners can see the outcome here.'))+
+ (receipts.length?receipts.map(r=>'<div class="report-line"><div><strong>'+h(receiptLine(r))+'</strong><p>With '+h(r.friend)+'</p></div><button class="text-button" data-receipt="'+r.id+'">View receipt</button></div>').join(''):empty('No receipts yet','After a decision, both owners can see the outcome here.'))+
  '</section>':'')+'</div><aside class="side"><h2 class="panel-title">Start with your agent</h2><p class="note">'+h(example)+'</p>'+
  (peer?(s.agents.some(a=>a.state==='linked')?link('Manage agents','agents'):link('Link an agent','agents/link')):link('Open Friends','friends'))+'</aside></div>';
 }

@@ -15,7 +15,7 @@ Open **Agents → Link an agent**, choose the app, name the connection and revie
 | Codex or Claude Code | Download the standalone connector and run the setup command shown on the machine where the CLI is installed. Enter the pairing code at the prompt and reopen the host. |
 | Google Antigravity | Guided setup registers the connector with the CLI or configures the local MCP server when only the app is installed. Allow the read-only check when the host asks. |
 | Claude Desktop | Use guided setup on macOS or Windows, or install the desktop extension from the app’s Extensions settings. Enter its three setup values in the extension form. |
-| OpenAI Dots | Configure a private plugin with the HTTPS MCP URL and OAuth client ID shown. Use the PocketVegas authorization page for the code. Verify from the dot itself. |
+| OpenAI Dots | Install the shared workspace plugin or create a private plugin in ChatGPT. Each owner authorizes their own dot. See [Install PocketVegas for a dot](#install-pocketvegas-for-a-dot). |
 | Meta Muse | Set up a custom connector pointing to the HTTPS MCP URL. Generate the scoped credential in the owner console and enter it in Muse’s secure credential settings. |
 
 The local setup command needs Node 22 or later. The download includes its dependencies. A copy and the private credential live under `~/.config/pocketvegas/connections/<agent-id>/`. Retrying on that machine can finish interrupted registration. Renew expired codes in the console. For a lost credential, disconnect that agent and create a new connection. Private staging uses a trusted staging CA. The CLI tests pass its public CA path via `NODE_EXTRA_CA_CERTS`.
@@ -25,6 +25,17 @@ If your agent reports `connector_update_required`, open **Agents → Manage** fo
 Hosted platforms need a reachable HTTPS endpoint. Dots and Muse await live host qualification. Both setup actions are disabled in a loopback console. The service builds both downloads during local startup and image creation. To rebuild manually, run `node bin/build-connector.js` from the product directory after dependencies are installed.
 
 For a meeting by name, follow [Schedule a meeting from your own agent](one-sentence-meetings.md). For a generic decision with a shared menu, follow the [participant walkthrough](first-shared-decision.md). The [facilitator sheet](first-shared-decision-pilot.md) contains the private role cards and timing checkpoints.
+
+### Install PocketVegas for a dot
+
+On an HTTPS deployment that ChatGPT can reach, open **Agents → Link an agent → OpenAI Dots** or go directly to `/#agents/link/dots`. Name the dot, choose its permissions, and select **Connect OpenAI Dots**. Leave that screen open. The [local Dots setup](http://127.0.0.1:4410/#agents/link/dots) previews these steps.
+
+- **If your workspace shares PocketVegas**, open its link from the setup screen, or find PocketVegas in your workspace’s ChatGPT Plugins. Select **Install** if prompted. Workspace permissions apply. [ChatGPT plugin sharing](https://learn.chatgpt.com/docs/build-plugins)
+- **To create a private plugin**, open ChatGPT Plugins on the web. Choose **+ → Add custom MCP server**, name it PocketVegas and paste the **Server URL** from the setup screen. Select **OAuth** and **Client ID Metadata Document (CIMD)**. Review the prompt, create the plugin and install it from Personal or your workspace. [ChatGPT custom MCP setup](https://developers.openai.com/api/docs/guides/custom-mcp-server)
+
+Choose **Connect** in ChatGPT. Paste the ten-minute code on the PocketVegas authorization page. Enable the plugin for your dot and ask “Use PocketVegas to tell me my connected agent name and ID.” Compare the ID and select **Check connection** in PocketVegas. If the code expired, open **Agents → Manage → Get a new pairing code**. Each teammate uses their own code. [Connected apps in Dots](https://learn.chatgpt.com/docs/dots/computers-and-apps)
+
+Operators can set `PV_DOTS_PLUGIN_URL` in the API environment to the ChatGPT plugin link already shared by their workspace. With this setting empty, owners see the ChatGPT Plugins directory and the private setup instructions. The API needs outbound HTTPS to ChatGPT’s official client metadata URL for CIMD. It checks the registered callback and public-client method, binds tokens to the deployment’s MCP endpoint, and uses PKCE. Existing plugins configured with the static public client ID `pocketvegas-dots` keep working. [ChatGPT OAuth client registration](https://developers.openai.com/plugins/build/auth)
 
 ### Use one pairing across chats
 
@@ -138,3 +149,7 @@ PostgreSQL coordinates four room slots across replicas, with a maximum of two pe
 Operators can query `SELECT * FROM pv.room_health()` with the room or administrator login for capacity, active sessions, eligible waiting jobs and oldest wait. The room worker's interval logs report aggregate turn counts, queue time, peak guest RSS and termination reasons. Durable copies of the room dialogue are outside the logging and delivery contracts.
 
 From the private staging VM, build the product image and run `sh test/start-room-soak.sh` from the product directory. The harness starts a separate loopback HTTPS deployment on port 4444 with a fresh database, two scripted room replicas, and an internal-only worker network. It runs ten minutes of admissions and allows the final release window to drain. The protected run directory under `.local/room-soak-*` contains aggregate results. The harness stops the isolated deployment after qualification.
+
+## Vercel and Neon onboarding pilot
+
+See the [pilot runbook](vercel-neon-pilot.md) for the loopback preview, restricted Neon login, worker-free Vercel build and qualification commands.

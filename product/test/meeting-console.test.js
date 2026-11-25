@@ -32,7 +32,10 @@ test('owners claim handles, find each other, route and follow one meeting throug
     p.on('pageerror',e=>errors.push(e.message));
     await p.goto(api.origin);
     await p.getByLabel('Your name',{exact:true}).fill(name);
-    await p.getByLabel('PocketVegas handle').fill(handle);
+    if(handle){
+      await p.getByText('Choose my own handle (optional)',{exact:true}).click();
+      await p.getByLabel('PocketVegas handle').fill(handle);
+    }
     await p.getByLabel('Email',{exact:true}).fill(randomUUID()+'@example.invalid');
     await p.getByLabel('Password',{exact:true}).fill(randomUUID());
     await p.getByLabel('Allow OpenAI processing',{exact:true}).check();

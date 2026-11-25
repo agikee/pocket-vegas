@@ -1,10 +1,11 @@
+import { checkPilotRoute, checkPilotBody, prunePilotLogins } from './onboarding.js';
 import { hostedRoute,createHostedCredential } from './hosted.js';
+import { dotsClientRegistry,sharedPluginLink } from './dots.js';
 import { agentRoute } from './agent-routes.js';
 import { checkRoomRoute,conversationControl,hasRoomBearer,roomActor } from './conversations.js';
 import { decisionChanges } from './decision-changes.js';
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
-import { fileURLToPath } from 'node:url';
 import { resolve, extname } from 'node:path';
 import { database,productRoot,transaction,verifyRole } from './db.js';
 import { entry,identify,account,notice } from './auth.js';
@@ -28,34 +29,44 @@ async function asset(path,res) {
   try {bytes=await readFile(resolve(productRoot,'public',file));} catch {throw new Problem(404,'not_found');}
   res.writeHead(200,{'Content-Type':types[extname(file)]});res.end(bytes);
 }
-export function createApp({pool,origin,extra,timing}) {
+export function createHandler({pool,origin,extra,timing,dotsPluginUrl,fetchDotsMetadata,mode='full',invite,clientAddress=req=>req.socket.remoteAddress}) {
+  ensure(['full','onboarding'].includes(mode),500,'invalid_mode');
+  const pilot=mode==='onboarding';
   const site=new URL(origin);
+  const pluginLink=sharedPluginLink(dotsPluginUrl);
+  const validateClient=dotsClientRegistry(fetchDotsMetadata);
+  function withSetup(agent){
+    return agent.host==='dots'&&pluginLink?{...agent,pluginUrl:pluginLink}:agent;
+  }
   let previousReadiness;
   ensure(site.origin===origin && (site.protocol==='https:' || site.protocol==='http:'&&['localhost','127.0.0.1','[::1]'].includes(site.hostname)),500,'invalid_public_origin');
-  return createServer({requestTimeout:20000,headersTimeout:10000,maxHeaderSize:16384},async(req,res)=>{
+  return async(req,res)=>{
     res.setHeader('Cache-Control','no-store');res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Referrer-Policy','no-referrer');
     res.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'");
     try {
       ensure(req.headers.host===site.host,400,'invalid_host');
       const url=new URL(req.url,origin);
       const scoped=hasRoomBearer(req);
-      if(!scoped && await hostedRoute(pool,req,res,url,origin,timing))return;
+      if(!scoped && await hostedRoute(pool,req,res,url,origin,timing,validateClient))return;
       if(!scoped && req.method==='GET' && !url.pathname.startsWith('/api/v1/')) return await asset(url.pathname,res);
       ensure(url.pathname.startsWith('/api/v1/'),404,'not_found');
       const path=url.pathname.slice(7), method=req.method;
+      if(pilot)checkPilotRoute(path,scoped);
       if(method!=='GET'){
         ensure(['POST','PUT','DELETE'].includes(method),405,'method');
         const browser=req.headers.origin;
         if(browser!==undefined || (!req.headers.authorization && path!=='/pair')) ensure(browser===origin,403,'origin_required');
       }
-      const b=method==='GET'?undefined:await readBody(req);
+      const body=method==='GET'?undefined:await readBody(req);
+      const b=pilot?checkPilotBody(path,method,body,invite):body;
       let result;
       if(scoped)result=await transaction(pool,async db=>{
         const who=await roomActor(db,req,method!=='GET');
         checkRoomRoute(who,method,path,b);
         return {data:await agentRoute(db,who,method,path,b,timing)};
       });
-      else if(path==='/notice'&&method==='GET') result={data:notice};
+      else if(path==='/notice'&&method==='GET') result={data:pilot?{...notice,mode}:notice};
+      else if(pilot && path==='/health' && method==='GET')result={data:{mode,ready:true,check:'http'}};
       else if(path==='/health'&&method==='GET'){const health=await pool.query('SELECT pv.receipts_ready() AS ready');
         const ready=health.rows[0].ready;
         if(ready!==previousReadiness){
@@ -64,7 +75,11 @@ export function createApp({pool,origin,extra,timing}) {
           previousReadiness=ready;
         }
         result={status:ready?200:503,data:{ready}};}
-      else if(['/signup','/login'].includes(path)&&method==='POST') result=await entry(pool,path,b,req.socket.remoteAddress,origin);
+      else if(['/signup','/login'].includes(path)&&method==='POST') {
+        if(pilot)await prunePilotLogins(pool);
+        result=await entry(pool,path,b,clientAddress(req),origin);
+      }
+      else if(pilot && path!=='/pair' && !req.headers.authorization && !req.headers.cookie)throw new Problem(401,'unauthenticated');
       else result=await transaction(pool,async db=>{
         if(path==='/pair'&&method==='POST')return {data:await pair(db,b)};
         const who=await identify(db,req,origin,path==='/logout');
@@ -77,9 +92,12 @@ export function createApp({pool,origin,extra,timing}) {
         const hosted=/^\/agents\/([^/]+)\/hosted$/.exec(path);
         if(hosted&&method==='POST')return {data:await createHostedCredential(db,who,hosted[1],b,origin)};
         const renewal=/^\/agents\/([^/]+)\/pairing$/.exec(path);
-        if(renewal&&method==='POST')return {data:await renewPairing(db,who,renewal[1],b)};
+        if(renewal&&method==='POST')return {data:withSetup(await renewPairing(db,who,renewal[1],b))};
         const a=/^\/agents(?:\/([^/]+))?$/.exec(path);
-        if(a)return {data:await agents(db,who,method,a[1],b)};
+        if(a){
+          const data=await agents(db,who,method,a[1],b);
+          return {data:method==='POST'?withSetup(data):data};
+        }
         if(path.startsWith('/commands')||path.startsWith('/connector/inbox'))return {data:await commands(db,who,method,path,b)};
         if(path==='/decision-changes'&&method==='POST')return {data:await decisionChanges(db,who,b)};
         if(extra)return {data:await extra(db,who,method,path,b,url)};
@@ -92,12 +110,15 @@ export function createApp({pool,origin,extra,timing}) {
       if(error.status===429)res.setHeader('Retry-After','1');
       req.resume();res.writeHead(known?error.status:503,{'Content-Type':'application/json'});res.end(JSON.stringify({error:known?error.message:'temporarily_unavailable'}));
     }
-  });
+  };
 }
-if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){
+export function createApp(options){
+  return createServer({requestTimeout:20000,headersTimeout:10000,maxHeaderSize:16384},createHandler(options));
+}
+if(import.meta.main){
   const pool=database();await verifyRole(pool,'api');
   const port=Number(process.env.PV_PORT||4410);const origin=process.env.PV_ORIGIN||'http://127.0.0.1:'+port;
-  const app=createApp({pool,origin});app.listen(port,process.env.PV_BIND||'127.0.0.1',()=>console.log('PocketVegas console '+origin));
+  const app=createApp({pool,origin,dotsPluginUrl:process.env.PV_DOTS_PLUGIN_URL,mode:process.env.PV_MODE,invite:process.env.PV_ONBOARDING_INVITE});app.listen(port,process.env.PV_BIND||'127.0.0.1',()=>console.log('PocketVegas console '+origin));
   const stop=()=>{app.close(()=>void pool.end());};
   process.once('SIGINT',stop);process.once('SIGTERM',stop);
 }

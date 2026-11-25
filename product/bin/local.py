@@ -61,7 +61,7 @@ with (state/'services.lock').open('a') as lock:
     for role,args in commands.items():
         if matches(active.get(role),role):continue
         settings={'PV_STATE_DIR','PV_DB_PORT','PV_'+role.upper()+'_DATABASE_URL'}
-        if role=='api':settings.update(['PV_BIND','PV_ORIGIN','PV_PORT'])
+        if role=='api':settings.update(['PV_BIND','PV_ORIGIN','PV_PORT','PV_DOTS_PLUGIN_URL'])
         else:settings.add('PV_WORKER_CONCURRENCY')
         if role=='room':settings.add('PV_OPENAI_API_KEY')
         child_env={k:v for k,v in env.items() if not k.startswith('PV_') or k in settings}

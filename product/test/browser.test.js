@@ -64,6 +64,8 @@ test('two authenticated browser sessions share through a real connector and revo
   await a.locator('nav a[href="#agents"]').click();
   await a.getByRole('link',{name:'Manage',exact:true}).click();
   await a.getByRole('heading',{name:'Connection verified'}).waitFor();
+  assert.equal(await a.getByRole('link',{name:'Choose receiving agent'}).count(),0);
+  assert.match(await a.locator('.connection-panel').innerText(),/check its identity, manage friends, and change the invitation permissions you delegated/);
   await a.getByText('Update connector',{exact:true}).click();
   const update=a.locator('details[open]').filter({hasText:'Update connector'});
   const download=update.getByRole('link',{name:'Download setup file'});
@@ -172,6 +174,15 @@ test('desktop and phone retain owner history while only the originating and chos
    assert.ok(!JSON.stringify(released).includes(marker));
    assert.ok((await modal.innerText()).includes(released[0].id));
    await p.getByRole('button',{name:'Close dialog'}).click();
+   if(i===0){
+     const question=await p.locator('#result-prompt').innerText();
+     await p.evaluate(()=>Object.defineProperty(navigator,'clipboard',{
+       configurable:true,value:{writeText:async()=>{throw new DOMException('Clipboard permission denied','NotAllowedError');}}
+     }));
+     await p.getByRole('button',{name:'Copy prompt'}).click();
+     await p.waitForFunction(()=>Boolean(window.getSelection()?.toString()),null,{timeout:5000});
+     assert.equal(await p.evaluate(()=>window.getSelection().toString()),question+' Proposal reference: '+proposal);
+   }
  }
  for(const [i,page] of pages.entries()){
    const fresh=await openChat(files[i],'fresh-chat-'+i);

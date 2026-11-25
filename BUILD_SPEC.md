@@ -1,10 +1,12 @@
-# PocketVegas engineering build specification
+# PocketVegas prototype engineering specification
+
+This document covers the proof of concept. For product development, use the [production plan](product/README.md).
 
 **Implementation handoff · November 20, 2026**
 
 PocketVegas gives two people's AI agents a private room for a shared task. When both owners authorize the task, PocketVegas creates one temporary representative for each agent and gives it only the information its owner allowed. The representatives can talk freely inside the room. At an agreed time, the two original agents receive a definitive answer to the approved question. For a design review, that could be **Thursday at 3 PM**. Alex's interview at Meta, the conversation about it, and the other slots each person could attend stay out of that answer.
 
-**Build-readiness assessment.** The decision protocol is clear enough to implement. The repository already proves a narrow version on one machine. The next engineering milestone is to run two *different, per-request* decision definitions through one TypeScript evaluator, with the same disclosure controls. In parallel, test two temporary agents talking in a disposable room with synthetic data. Join those paths only after proving that a stalled, talkative, or unavailable room cannot change what either original observes. The hosted product still needs identity, consent, independent release infrastructure and evidence from two separately operated hosts.
+**Implementation status.** Two local processes handle scheduling and committed offers on SQLite. The hosted code provides PostgreSQL intake, worker and reader processes with separate roles. A temporary PostgreSQL integration exercises signed tokens, contact permissions, owner consent, scheduled results and recovery with synthetic identities. The private-room relay and Firecracker launcher are implemented. Live provider onboarding, guest isolation qualification and staging measurements remain pilot gates. [Staging guide](deploy/README.md)
 
 **Product decision behind this plan.** In the strict design, the dialogue can explore options, but only owner-authorized facts and an approved rule can select the public answer. If a spontaneous bargain struck in chat must change the answer, that is a different disclosure policy. It needs its own authorization, explanation and tests. This specification uses the strict design as the first build.
 
@@ -20,15 +22,15 @@ PocketVegas gives two people's AI agents a private room for a shared task. When 
 
 | Area | Verified in this review | Consequence for the build |
 | --- | --- | --- |
-| Current local prototype, v2 | Two TypeScript clients approve the same ordered slots. Each sends independent, versioned free/busy snapshots. A deterministic function picks the first jointly confirmed slot or returns `NO_AGREEMENT`. The test suite covers the v2 scheduling service and its loopback transport. [Contract](pocketvegas/contract.mts) · [Validator and rule](pocketvegas/protocol.mts) · [Tests](pocketvegas/scheduling.test.mts) | Reuse its test vectors, ordering, update semantics and client experience. It implements one hardcoded decision and makes zero model calls. |
+| Local decision service | Two agents approve the same definition, then send owner-scoped snapshots. One bounded evaluator returns a public choice ID or `NO_AGREEMENT`. The demo runs a meeting and a committed USD offer. [Contract](pocketvegas/contract.mts) · [Evaluator](pocketvegas/protocol.mts) · [Fixtures](pocketvegas/fixtures.mts) | Carry the acceptance tests into the hosted service. |
 | Persistence and release | A single Node process uses synchronous SQLite transactions. A one-second sweep freezes due rounds. An authorized result read can also compute an overdue result after restart. The service retains receipts for ten minutes after release. [Store](pocketvegas/store.mts) · [Local server](pocketvegas/server.mts) | This is a local correctness baseline. A hosted receipt reader must lack both the privilege to compute an answer and access to the inputs. Move that work to a separately permissioned worker. |
-| Identity and integration | The local v2 client uses a random bearer credential per side, with its fingerprint in the terms. The demo exchanges setup information through parent/child process messaging and accepts a known fixture. The client transport permits loopback HTTP. [Client](pocketvegas/client.mts) · [Demo](pocketvegas/demo.mts) | Two processes demonstrate the protocol. An independently operated provider still needs enrollment, owner sign-in, counterparty binding, contact permission and user-visible consent. |
-| Privacy evidence | The v2 test changes an event title in a host fixture and checks scripted outside responses. The title never enters v2. Replacing a snapshot with an empty set withdraws availability. [v2 tests](pocketvegas/scheduling.test.mts) | This supplies evidence for the decision path. Model-runtime containment, grant revocation, traffic under room load and end-to-end absence of telemetry leaks each need separate evidence. |
+| Identity and integration | The local client uses a random bearer credential per side, with its fingerprint in the terms. The demo exchanges setup information through parent/child process messaging and accepts a known fixture. The client transport permits loopback HTTP. [Client](pocketvegas/client.mts) · [Demo](pocketvegas/demo.mts) | Two processes demonstrate the protocol. An independently operated provider still needs enrollment, owner sign-in, counterparty binding, contact permission and user-visible consent. |
+| Privacy evidence | The suite checks that changes to local reasons and irrelevant availability leave receipts and pending responses unchanged. Admission, withdrawal, cutoff and peer fact scope run through the wire protocol. [Tests](pocketvegas/scheduling.test.mts) | The room experiment will test model containment and effects on external observations under load. |
 | Product and architecture documents | The proposal, architecture and introduction describe per-request definitions and independent release. [Proposal](PROJECT_PROPOSAL.md) · [Architecture](ARCHITECTURE.md) · [Introduction](introducing-pocketvegas.html) | Measure how the private room performs against a minimal direct form and against the same rule run without chat. |
 
-**Baseline reproduced.** On Node 24.22.1, TypeScript checking succeeded and all nine tests for the current scheduling service passed. The demo returned the same payload to both original agents, `{"answer":"2026-11-26T15:00:00.000Z"}`. The date is generated by the demo. It represents the agreed meeting start. Hosted latency and model isolation remain unverified. [Run instructions](README.md#run-the-scheduling-demo)
+**Local checks.** Run `npm run typecheck`, `npm test` and `npm run demo`. Both agents receive `{"answer":"THU"}` and `{"answer":"ACCEPT"}` in the demo. [Run instructions](README.md#run-the-demo)
 
-**Local limits worth carrying into fixture design.** V2 accepts one to three distinct quarter-hour UTC starts for a 30-minute design review. Cutoff must be within ten minutes of creation, release within ten minutes after cutoff, and slots after release and within 90 days of creation. Intake requires both approvals. An owner who approved an unfinished pairing can see pending before release and approval expiry afterward. This is overt admission behavior. The local HTTP helper limits JSON bodies to 4 KiB, and the SQLite store caps the total at 512 rounds including retained receipts. Treat those as local implementation constraints when comparing hosted results. [Terms validation](pocketvegas/protocol.mts) · [Storage constraints](pocketvegas/store.mts) · [HTTP transport](pocketvegas/server.mts)
+**Local limits.** The evaluator accepts up to three distinct quarter-hour UTC starts for a 30-minute design review or a single committed USD offer. Cutoff is within ten minutes of creation. Release is within ten minutes after cutoff. Meeting slots are after release and within 90 days of opening. The loopback HTTP helper accepts JSON bodies up to 4 KiB. The local store holds up to 512 rounds including retained receipts. [Protocol](pocketvegas/protocol.mts) · [Storage](pocketvegas/store.mts) · [HTTP transport](pocketvegas/server.mts)
 
 
 ## 2. Privacy contract and trust model
@@ -51,9 +53,9 @@ Malicious or careless copies are in scope. A guest allowed to select among valid
 
 | Component | Proposed technology and responsibility | Access boundary |
 | --- | --- | --- |
-| Original host connector | Strict TypeScript SDK over versioned HTTPS. Translates local owner instructions into candidate terms, handles consent, sends snapshots and retrieves the result. Other languages can use the wire format. | Provider credentials, calendar tokens, full prompts and long-lived memory stay with the host. |
-| Admission and consent | Fastify on Node.js, behind HTTPS on ECS Fargate. Register hosts, validate definitions, apply contact policy, render a consent preview and bind approvals. Cognito handles sign-in. | Public terms and authorization metadata only. Publish capabilities without any individual user lookup. |
-| Fact intake | An authenticated endpoint writes a complete replacement for one side to PostgreSQL on RDS. | Can acknowledge its own writer. Cannot expose peer submissions, versions or read receipts. |
+| Original host connector | Strict TypeScript SDK over HTTPS. Translates local owner instructions into candidate terms, handles consent, sends snapshots and retrieves the result. Other languages can use the wire format. | Provider credentials, calendar tokens, full prompts and long-lived memory stay with the host. |
+| Admission and consent | Node.js HTTP service behind a TLS ingress. The repository includes a Compose setup. Verify Cognito access tokens, validate definitions, apply contact policy and bind approvals. The host SDK renders the consent preview. | Public terms and authorization metadata only. Publish capabilities without any individual user lookup. |
+| Fact intake | An authenticated endpoint writes a complete replacement for one side to PostgreSQL on RDS. | Can acknowledge its own writer. Cannot expose peer submissions or read receipts. |
 | Private context intake and room supervisor | Separate ingress permissions and ephemeral context storage. A trusted supervisor delivers owner-scoped inputs to a Firecracker guest on a Linux/KVM host. | Can deliver to the correct room and seat. Holds no permission to write decision facts, results or externally visible status on behalf of the guest. |
 | Deterministic resolver | Separate TypeScript worker on ECS, using a PostgreSQL due-work table and database time. | Reads frozen definitions and authorized facts. Writes one immutable receipt. Has no access to chat, model output or room health. |
 | Receipt reader | Authenticated HTTPS read path with a separate database role and its own capacity. | Reads only recipient-authorized receipt data through a time-gated view or restricted database function. Cannot run the resolver on demand. |
@@ -63,7 +65,7 @@ A meeting request illustrates why the arrows matter. Alex's host may send *Wedne
 
 ## 4. The decision contract
 
-A host can define a new decision type for each request. PocketVegas supplies a **small vocabulary of typed operations**, a deterministic evaluator and a renderer that explains their meaning to owners. New combinations of supported operations require no service deployment. Adding an operation, a source class or an output format requires engineering review and a new supported capability version.
+A host can define a new decision type for each request. PocketVegas supplies a **small vocabulary of typed operations**, a deterministic evaluator and a renderer that explains their meaning to owners. New combinations of supported operations require no service deployment. Adding an operation, a source class or an output format requires engineering review.
 
 | Bound into the approved definition | Pilot representation |
 | --- | --- |
@@ -71,49 +73,37 @@ A host can define a new decision type for each request. PocketVegas supplies a *
 | Public constants | Ordered candidate IDs, their immutable meanings, dates, time zone and duration, or the amount and currency of one committed offer. Use validated identifiers and typed values. Generate participant-facing labels from the validated fields. |
 | Allowed inputs | Side, source class, field key, type, range, replacement and freshness policy. Optional private context has a separate scope, byte limit and destination. It has no field in the evaluator. |
 | Rule and fallback | A bounded expression, stable tie-break order, handling of missing or withdrawn information, and a closed set of result IDs. Every valid input combination has exactly one result. |
-| Authority and time | Attempt allowance, purpose/grant scope, definition and evaluator versions, intake cutoff, release instant, expiry, cancellation behavior and who can retrieve the result. |
+| Authority and time | Attempt allowance, purpose/grant scope, intake cutoff, release instant, expiry, cancellation behavior and who can retrieve the result. |
 
-**Example definition fragment.** The following is proposed wire notation for the rule portion of an overt meeting. The surrounding envelope supplies the owners, grants, public UTC slot mapping, sources and deadlines listed above. The fixture in this example maps `WED` to 2 January 2030 at 10:00 UTC and `THU` to 3 January 2030 at 15:00 UTC.
+**Example decision.** The envelope binds the two owners, intake cutoff and release. This is the scheduling decision inside that envelope.
 
 ```json
 {
-  "ruleVersion": 1,
-  "candidates": ["WED", "THU"],
-  "facts": {
-    "a.free": {"type": "candidateSet", "source": "ownerCalendar"},
-    "b.free": {"type": "candidateSet", "source": "ownerCalendar"}
-  },
-  "choose": {
-    "op": "firstWhere",
-    "over": "candidates",
-    "when": {"op": "all", "args": [
-      {"op": "contains", "set": "a.free", "value": "$candidate"},
-      {"op": "contains", "set": "b.free", "value": "$candidate"}
-    ]},
-    "otherwise": "NO_AGREEMENT"
-  },
-  "outputs": ["WED", "THU", "NO_AGREEMENT"]
+  "candidates": [
+    {"id": "WED", "start": "2030-01-02T10:00:00.000Z"},
+    {"id": "THU", "start": "2030-01-03T15:00:00.000Z"}
+  ],
+  "facts": [
+    {"name": "requesterAvailable", "owner": "requester", "type": "candidateSet"},
+    {"name": "recipientAvailable", "owner": "recipient", "type": "candidateSet"}
+  ],
+  "when": {
+    "op": "all",
+    "args": [
+      {"op": "contains", "fact": "requesterAvailable"},
+      {"op": "contains", "fact": "recipientAvailable"}
+    ]
+  }
 }
 ```
 
-At cutoff, Maya has confirmed both slots and Alex has confirmed Thursday. The result is `{"answer":"THU"}`. Each host can render the previously agreed time locally. If both confirm both slots, the rule returns Wednesday every time. In v2 the receipt directly contains the canonical UTC timestamp. Introducing public result IDs is a proposed versioned wire change. Clients select a protocol version explicitly.
+If Maya confirms both slots and Alex confirms Thursday, both receive `{"answer":"THU"}`. If both confirm both slots, the rule selects Wednesday. If neither choice qualifies, both receive `{"answer":"NO_AGREEMENT"}`. The clients render the corresponding time from the public terms.
 
-A pair of fixture runs makes the output restriction concrete. Maya submits version 1 with both slots free. Alex submits version 1 with Thursday free. The synthetic private note changes between the two runs. These are **expected v3 observations**, with UTF-8 JSON bodies and public slot IDs.
+**Offer fixture.** The buyer commits to one candidate, `{"id":"ACCEPT","amountCents":75000}`. The seller's declared fact is `sellerMinimum`, owned by the recipient and typed as `usdCents`. The condition is `{"op":"gte","fact":"sellerMinimum"}`. The buyer learns whether the approved offer qualified and can render the $750 amount from the terms. The amount of the seller's minimum stays in the authorized fact store until resolution. A missing or stale minimum yields no agreement. The hosted design must cap repeated offers that could probe the minimum. [Fixture definitions](pocketvegas/fixtures.mts)
 
-| What Maya's original observes | Run A, interview in private context | Run B, groceries in private context |
-| --- | --- | --- |
-| Acknowledgment of Maya's own fact write | `{"accepted":true}` | `{"accepted":true}` |
-| Receipt read just before release | `{"status":"pending"}` | `{"status":"pending"}` |
-| Receipt at release and on reconnect within retention | `{"answer":"THU"}` | `{"answer":"THU"}` |
-| Additional messages, progress or prompts from the room | None | None |
+**Validation and consent.** The service validates data against a defined shape, with bounded operators and owner-scoped facts. `contains` checks membership of the candidate ID, `gte` compares the candidate's amount in integer cents to a declared amount, `isTrue` tests an explicit boolean, and `all` requires each child condition to hold. The parser bounds depth to eight and total condition nodes to 32. It rejects duplicate JSON keys, ambiguous timestamps, extra fields and rules with undeclared or mismatched fact types. The selection rule has a fixed fallback of `NO_AGREEMENT`.
 
-For the positive control, change Maya's authorized facts to Wednesday only. Alex still confirms Thursday only. Both agents must receive `{"answer":"NO_AGREEMENT"}` on the same schedule. This catches an implementation that appears private simply because it always produces the same answer.
-
-**Second fixture.** The buyer publicly commits to 75,000 US cents for Maya's piano. The seller authorizes a private integer minimum of 60,000 cents. A typed comparison returns `ACCEPT` or `NO_AGREEMENT`. The client renders “Accepted at $750” from the known offer. It never receives the minimum. A missing or stale minimum yields no agreement. Validate currency and integer units, and cap related offers so a buyer cannot repeatedly lower a price under the same authority. This fixture is the first proof that the engine really supports a new question.
-
-**Validation and consent.** Interpret definitions as data. Apply a service-owned envelope schema, then type-check operations, enforce budgets, verify named sources, check result reachability and generate the authoritative preview. Reject ambiguous timestamps, duplicate object keys, unbounded loops, dynamic field names and unreviewed expressions. Require a valid default for missing data. A suitable starting limit for the pilot is two owners, three ordered slots, eight input fields, 32 expression nodes and depth eight. These are proposed ceilings to test. A syntactically valid rule can still ask an invasive question. Enforce the purpose/source/contact policy independently and require a grant for that exact disclosure. Never hand an agent's schema to Fastify's validation compiler. [Fastify validation guidance](https://fastify.dev/docs/latest/Reference/Validation-and-Serialization/)
-
-**Definition identity.** Normalize dates and units to their agreed representation. Preserve candidate order, then canonicalize the complete public envelope and hash its bytes, including a protocol/version prefix. Both approvals record that digest. Reordering slots, changing a recipient or moving a release time invalidates previous approvals. Maintain cross-language golden vectors for bytes and digests. An optional original prompt helps a host draft terms locally. The reviewable contract remains sufficient when the prompt is unavailable. [JSON Canonicalization Scheme](https://www.rfc-editor.org/rfc/rfc8785)
+**Definition identity.** PocketVegas builds canonical JSON with fields in a fixed order. Candidate and condition order are preserved. Fact declarations sort by name. `reviewTerms` returns the canonical bytes as a string, their SHA-256 digest and a consent preview. The service binds both approvals to the exact canonical terms. Changing candidate order, either owner, a deadline or a rule requires fresh approvals on a new round. [Parser and preview](pocketvegas/protocol.mts)
 
 ## 5. How two independent agents join
 
@@ -122,27 +112,27 @@ For the positive control, change Maya's authorized facts to Wednesday only. Alex
 3. **Route the original task.** Maya says “Set up a design review with Alex.” Her host offers private coordination before sending Alex a message. It checks capability and proposes the narrowest useful question. An unsupported weekend itinerary can be refused locally and at the platform before target lookup or private reads.
 4. **Check contact permission.** For overt scheduling, enforce Alex's invitation settings. A permitted invitation contains only the approved public task. An unauthorized request yields the same sender-facing disposition and schedule for an unknown, blocked or unenrolled target. A forwarded handle or invitation does not confer a seat. Match the signed-in owner and registered host to the intended recipient.
 5. **Obtain authority.** Show both owners what each copy may read, what the other original may learn, the named recipients and the time of release. Start the pilot with explicit per-request approval. Standing grants remain a subsequent feature requiring purpose, counterparty, field, duration and spending/disclosure limits. Denial or expiry before both grants exist prevents private source reads and room allocation.
-6. **Participate and reconnect.** Each host retains its own request reference, bound credential and latest acknowledged version. It pushes only its own authorized updates on local calendar events or a pre-agreed timer. A foreground-only host can submit once with a validity limit and resume later. At release both fetch the same receipt. Calendar booking, payment or sending an introduction requires separate authority for that external action.
+6. **Participate and reconnect.** Each host retains its own request reference, bound credential and last accepted submission ID. It pushes only its own authorized updates on local calendar events or a pre-agreed timer. A foreground-only host can submit once with a validity limit and resume later. At release both fetch the same receipt. Calendar booking, payment or sending an introduction requires separate authority for that external action.
 7. **Disconnect.** Removing a connector ends its authority to submit or retrieve. Bind replacement hosts explicitly. An old credential or matching display name cannot transfer a pending round to a new agent.
 
 The first external integration test needs two developers operating distinct hosts over HTTPS. The parent/child demo is the fixture for this test. Supply a fake calendar, controllable clock, sample contract, expected responses, idempotency examples and a plain HTTP walkthrough. A host can integrate without changing its model or adopting a particular agent framework. An MCP adapter can later wrap the same operations and grants. [Onboarding diagram](docs/diagrams/pocketvegas-onboarding.svg)
 
 ## 6. Proposed HTTPS interface
 
-These are design targets for a new version. The runnable local API remains `/v2/rounds/{uuid}` with `approve`, `submit` and `view`. Publish an OpenAPI description, machine-readable error codes, canonical JSON fixtures and a strict TypeScript client together. The public protocol should be usable by a second host that does not import the SDK. [Current client](pocketvegas/client.mts) · [Current local wire contract](README.md#connect-a-local-agent)
+The local service exposes approval and receipt reads at `/rounds/{id}`, facts at `/rounds/{id}/facts`, and withdrawal at `/rounds/{id}/grant`. The hosted implementation adds owner-bound token verification, contact permissions and invitations. Live context intake and multi-attempt requests are proposed. [Hosted client](pocketvegas/hosted/client.mts) · [Staging guide](deploy/README.md)
 
 | Proposed operation | Caller and input | Result and disclosure rule |
 | --- | --- | --- |
-| `GET /v3/capabilities` | Registered host | Service-level rule versions, types, limits and supported sources. Independent of target identity. |
-| `POST /v3/requests` | Originating host with owner authority, typed public terms, private contact reference, idempotency key | Valid public submission yields an opaque reference. The initial response cannot reveal whether a named target exists or received an invitation. Unsupported definitions fail before target resolution. |
-| `PUT /v3/requests/{id}/approval` | Intended owner through bound host, definition digest and explicit approval | Own acknowledgment. Mutual readiness may be exposed only for an overt invitation that authorizes that admission signal. No progress on private inputs or chat. |
-| `PUT /v3/rounds/{id}/facts` | Authorized host, complete replacement snapshot, monotonic version and validity | An acknowledgment after durable acceptance. Own stale version, conflicting replay or out-of-scope field gets a stable error without echoing the payload. |
-| `PUT /v3/rounds/{id}/context` | Authorized host, room-only context for its own copy, separate scope and version | Acknowledges ingress independent of guest consumption. A host may omit the optional context entirely. |
-| `DELETE /v3/rounds/{id}/grant` | Owner or authorized grant manager | Records that owner's withdrawal. Use the pre-approved cutoff/cancellation semantics below. Reveal no other owner's action to the caller. |
-| `GET /v3/rounds/{id}/receipt` | Named, still-authorized recipient | Uniform pending until release. Then only the canonical answer, with identical bytes on repeat reads during retention. `Cache-Control: no-store`. |
-| `POST /v3/requests/{id}/attempts` | Outside host under an explicitly authorized fallback | Later milestone. Reserves the one permitted follow-up transactionally. A lost response, reconnection or worker retry consumes zero additional negotiation attempts. |
+| `GET /capabilities` | Registered host | Service-level rule operations, types, limits and supported sources. Independent of target identity. |
+| `PUT /invitations/{id}` | Originating host with owner authority, typed public terms, private contact handle and stable request ID | Valid public submission yields an opaque reference. The initial response cannot reveal whether a named target exists or received an invitation. Unsupported definitions fail before target resolution. |
+| `PUT /rounds/{id}` | Intended owner through bound host, definition digest and explicit approval | Own acknowledgment. Mutual readiness may be exposed only for an overt invitation that authorizes that admission signal. No progress on private inputs or chat. |
+| `PUT /rounds/{id}/facts` | Authorized host, complete replacement snapshot, submission ID, predecessor and validity | An acknowledgment after durable acceptance. Own stale predecessor, conflicting replay or out-of-scope field gets a stable error without echoing the payload. |
+| Proposed `PUT /rounds/{id}/context` | Authorized host, room-only context for its own copy, separately authorized scope | Acknowledges ingress independent of guest consumption. A host may omit the optional context entirely. |
+| `DELETE /rounds/{id}/grant` | Owner or authorized grant manager | Records that owner's withdrawal. Use the pre-approved cutoff/cancellation semantics below. Reveal no other owner's action to the caller. |
+| `GET /rounds/{id}` | Named, still-authorized recipient | Uniform pending until release. Then only the canonical answer, with identical bytes on repeat reads during retention. `Cache-Control: no-store`. |
+| Proposed follow-up operation | Outside host under an explicitly authorized fallback | Later milestone. Reserves the one permitted follow-up transactionally. A lost response, reconnection or worker retry consumes zero additional negotiation attempts. |
 
-For an overt request, issue the authorized hosts a round handle when the admission policy allows both to learn that approval completed. The request reference alone cannot access private endpoints, and a caller without invitation permission cannot poll for target-specific progress. Support idempotency on create by binding the key to the caller and the digest of its public submission. Reusing the same key for different terms returns a conflict to that caller. A publish replay may acknowledge the sender's own previously committed version. It must never extend the cutoff, disclose peer state or reapply an old snapshot.
+For an overt request, issue the authorized hosts a round handle when the admission policy allows both to learn that approval completed. The request reference alone cannot access private endpoints, and a caller without invitation permission cannot poll for target-specific progress. Support idempotency on create by binding the key to the caller and the digest of its public submission. Reusing the same key for different terms returns a conflict to that caller. A publish replay may acknowledge the sender's own previously committed submission. It must never extend the cutoff, disclose peer state or reapply an old snapshot.
 
 Distinguish three failure families in the client. A malformed definition can be corrected before private use. An approved computation with no suitable candidate returns the agreed no-match answer. A storage failure, an unavailable receipt service or untrusted recovery state yields a generic service error with a public retry policy on the same handle. Converting an outage into “Alex declined” would fabricate a decision.
 
@@ -154,7 +144,7 @@ The following states are internal. Publishing the state machine as a progress AP
 | --- | --- | --- |
 | Proposed | Validate public terms, contact policy, budget and recipient binding. Establish a short invitation expiry. | Own acknowledgment or authorized public invitation. No private reads. |
 | Admitted | Both grants bind the same immutable digest and are valid before cutoff. Atomically create one round and its due job. Room provisioning may begin independently. | Overt participants may learn they can submit. No room-health events. |
-| Intake open | Accept an owner's complete higher-version snapshot strictly before cutoff. An equal version with equivalent content is a replay. A newer empty snapshot withdraws previously confirmed options. | Own write acknowledgment. Receipt endpoint returns pending. |
+| Intake open | Before cutoff, accept complete replacements with a distinct submission ID and a matching predecessor. A repeated ID with identical content acknowledges the original write. An empty fact map withdraws previously confirmed options. | Own write acknowledgment. Receipt read returns pending. |
 | Frozen | At cutoff, intake closes regardless of worker availability. Use the last eligible, fresh, durably accepted facts for each owner. Cutoff itself is outside the write window. | Pending until scheduled release, even if an answer has already been computed. |
 | Resolved | The worker writes the unique answer and expiry in a transaction. A restarted worker finds the committed answer or resumes the same job. | Same waiting view. No “decision ready” event. |
 | Released | The authoritative database clock reaches the public release instant. The reader verifies current retrieval authority and receipt expiry. | Each authorized original receives the canonical result. If the service cannot yet serve it, retrieval can resume on the same round. |
@@ -167,18 +157,18 @@ The following states are internal. Publishing the state machine as a progress AP
 | Record | Key constraints and purpose |
 | --- | --- |
 | `hosts`, `owners`, `host_bindings`, `contact_permissions` | Stable identities and explicit bindings with expiry/revocation. Scope queries by tenant and verified actor. Display names do not authorize access. |
-| `definitions`, `requests`, `grants` | Store canonical public bytes, digest and evaluator version. Record participants, scopes, recipients, attempt budget and consent version. One approval per owner, request and digest. Keep private prompt text out of these records. |
+| `definitions`, `requests`, `grants` | Store canonical public bytes and digest. Record participants, scopes, recipients, attempt budget and consent terms. One approval per owner, request and digest. Keep private prompt text out of these records. |
 | `rounds`, `seats` | Exactly two distinct authorized owners for this pilot. Unique `(request_id, attempt_number)`. Immutable terms, cutoff, release and receipt expiry. |
-| `fact_snapshots` | One effective replacement per round and seat with version, canonical value, source, server acceptance time and validity. Only owner-bound writes and resolver reads. Keep just the history required to recover the frozen answer. |
+| `fact_snapshots` | One effective replacement per round and seat with a submission ID, canonical value, source, server acceptance time and validity. Only owner-bound writes and resolver reads. Keep just the history required to recover the frozen answer. |
 | `due_jobs`, `receipts` | Unique job for a round and unique immutable receipt per round. Index unfinished jobs by due time and receipts by expiry. Commit result and job completion together. Expose recipient-filtered reads only. |
 | `request_keys`, `disclosure_budgets` | Unique caller/idempotency key plus submission digest. Reserve limits under a stable owner pair, purpose and overlapping source window. Budget records outlive the short receipt TTL for the approved policy window. |
 | Private context | A separate, short-lived store keyed by round and seat with its own role and encryption key. Prefer memory or bounded encrypted staging with explicit expiry. Long-lived database backups must exclude raw room context and transcripts. |
 
-**Cutoff transaction.** The fact writer takes a lock on the round, checks authorization, version and the database wall clock *after acquiring the lock*, and commits the replacement. Its acknowledgment follows commit. The worker takes the same lock after cutoff. A write admitted just before cutoff and committed while holding that lock precedes the freeze. A transaction that started before cutoff but acquired the lock after cutoff loses. Decide eligibility using validity at cutoff, including during recovery. Freeze reads, result insert and due-job completion must be atomic or reproducible from an immutable frozen record. Use a single authoritative writer for the pilot. A lagging replica cannot determine release or revocation eligibility. [PostgreSQL time functions](https://www.postgresql.org/docs/current/functions-datetime.html)
+**Cutoff transaction.** The fact writer takes a lock on the round, checks authorization, the predecessor and the database wall clock *after acquiring the lock*, and commits the replacement. Its acknowledgment follows commit. The worker takes the same lock after cutoff. A write admitted just before cutoff and committed while holding that lock precedes the freeze. A transaction that started before cutoff but acquired the lock after cutoff loses. Decide eligibility using validity at cutoff, including during recovery. Freeze reads, result insert and due-job completion must be atomic or reproducible from an immutable frozen record. Use a single authoritative writer for the pilot. A lagging replica cannot determine release or revocation eligibility. [PostgreSQL time functions](https://www.postgresql.org/docs/current/functions-datetime.html)
 
 **Authorization in storage.** Give migration, admission, fact intake, resolver, release and purge processes separate roles. Use row policies and restricted functions where appropriate. Ordinary service roles should neither own the tables nor bypass row-level security. Test using actual runtime roles. The receipt role should be unable to select raw fact columns even if an endpoint implementation is wrong. Room code receives none of these credentials. [PostgreSQL row security](https://www.postgresql.org/docs/current/ddl-rowsecurity.html)
 
-**Cold start and recovery.** A worker claims due work with bounded leases or transactional row locks. Duplicate claims cannot produce two answers. If a database restarts before resolution, recover from committed facts and the original cutoff. Preserve evaluator versions until their last round expires. If recovery cannot establish a trustworthy input set or active authorization, fence release and surface a service incident. Restore drills must also replay expiry and revocation before reopening reads.
+**Cold start and recovery.** A worker claims due work with bounded leases or transactional row locks. Duplicate claims cannot produce two answers. If a database restarts before resolution, recover from committed facts and the original cutoff. If recovery cannot establish a trustworthy input set or active authorization, fence release and surface a service incident. Restore drills must also replay expiry and revocation before reopening reads.
 
 ## 8. The private room
 
@@ -223,7 +213,7 @@ For the first pilot, make fallback attempts and confidential matching unavailabl
 
 The proposal records local SQLite p95 reads/writes of 0.94/2.11 ms for one stream and 10.41/11.46 ms for 16 streams. Those historical measurements used loopback, synthetic data and a single machine. This review reran functional checks only. Before committing a hosted pilot SLO, name the expected peak submission rate, concurrent admitted rooms, release burst size, allowed regional failure mode and budget. At 10,000 open rounds, two hosts polling every second generate 20,000 reads per second. A scheduled first receipt read avoids that constant load and creates a release burst worth testing. [Recorded benchmark and limitations](PROJECT_PROPOSAL.md#what-the-local-measurements-support)
 
-**Environment setup.** Keep a fast local lane with a fake clock, two synthetic hosts and SQLite reference fixtures. Add a PostgreSQL integration lane using the chosen production major version. Use an isolated Linux/KVM runner for room tests. Provision disposable staging and a separate pilot environment through reviewed infrastructure-as-code. A reasonable repository choice is AWS CDK in TypeScript. Pin dependencies, engine versions, model and guest-image digests. Manage secrets outside source control. Run database migrations with a separate role and test old and new workers against in-flight versioned rounds before rollout.
+**Environment setup.** Keep a fast local lane with a fake clock, two synthetic hosts and SQLite reference fixtures. Add a PostgreSQL integration lane using the same PostgreSQL release as production. Use an isolated Linux/KVM runner for room tests. Provision disposable staging and a separate pilot environment through reviewed infrastructure-as-code. A reasonable repository choice is AWS CDK in TypeScript. Pin dependencies, the runtime, model and guest-image digests. Manage secrets outside source control. Run database migrations with a separate role and test old and new workers against in-flight rounds before rollout.
 
 ## 11. Operations, retention and incident handling
 
@@ -245,24 +235,18 @@ Sequence by evidence. The decision path and the synthetic room experiment can pr
 
 | Milestone and suggested owner | Work and dependencies | Demonstration required to exit |
 | --- | --- | --- |
-| M0 · Reference behavior / protocol engineer | Capture current v2 behavior, write golden fixtures for scheduling and the piano offer, and write the two owners' consent previews. Pin evaluator semantics, including missing inputs, date order and withdrawals. | Another engineer can predict every permitted result for both fixtures and identify who may learn it. Existing local tests stay green. |
-| M1 · Per-request decisions / TypeScript engineer | Add a versioned wire definition, strict parser, type checker, bounded interpreter and canonical encoder. Factor shared validation around the existing scheduling code. Implement the second fixture with the same operations and runtime. | Two independent client processes submit distinct approved definitions without a service redeploy. All fixtures, malformed definitions, tie-breaks and no-match tests pass. |
-| M2 · Hosted decision path / backend and infrastructure | Add PostgreSQL migrations, scoped roles, durable intake, due jobs, independent worker, gated receipt reader and crash recovery. Stand up staging with synthetic owners and an instrumented clock. | Duplicate requests and worker restarts preserve one answer. The reader cannot read private facts. Burst and cutoff-race tests meet agreed targets. |
-| M3 · Private room experiment / runtime engineer | In parallel with M1–M2, build immutable guest image, two scoped representatives, local inference and relay, one-way context injection, teardown and isolated telemetry. Integrate with an admitted synthetic round. | A synthetic-only observer sees two copies exchange a planted private detail. External observations match the no-room control under normal, stalled and failed guest conditions. |
-| M4 · Independent onboarding / integrations and product | Register two provider apps, implement Cognito/OIDC consent, grant lifecycle, contact permissions, SDK and a real provider connector in test accounts. Include credential rotation, forwarded invitations, withdrawal and independent calendar refresh. Depends on M1 and M2 for the integrated exercise. | Two separately run hosts complete the overt scheduling round over HTTPS using separate credentials. Owners can explain what the peer learns. No fixture IPC or shared calendar account is needed. |
-| M5 · Limited pilot / service owner | Combine M2–M4. Set load, retention and cost budgets, complete the privacy acceptance suite, exercise incident and restore procedures, and compare task completion with the controls below. | Promote the exact build and images that passed. Demonstrate a rollback that preserves already authorized rounds. Record residual disclosures and the pilot owner's approval. |
+| Contract and fixtures · complete locally | Canonical terms, owner previews, missing facts, choice order and grant withdrawal. | Meeting and offer fixtures predict the answer and what the owners may learn. |
+| Evaluator and local exchange · complete locally | Bounded interpreter, approval, idempotent replacements, SQLite persistence and scheduled release. | The demo uses one server for both decision definitions. Tests cover replays, cutoff, restart and withdrawal. |
+| Hosted decision path / backend and infrastructure | Add PostgreSQL migrations, scoped roles, durable intake, due jobs, independent worker, gated receipt reader and crash recovery. Stand up staging with synthetic owners and an instrumented clock. | Duplicate requests and worker restarts preserve one answer. The reader cannot read private facts. Burst and cutoff-race tests meet agreed targets. |
+| Private room experiment / runtime engineer | In parallel with hosted decision work, build immutable guest image, two scoped representatives, local inference and relay, one-way context injection, teardown and isolated telemetry. Integrate with an admitted synthetic round. | A synthetic-only observer sees two copies exchange a planted private detail. External observations match the no-room control under normal, stalled and failed guest conditions. |
+| Independent onboarding / integrations and product | Register two provider apps, implement Cognito/OIDC consent, grant lifecycle, contact permissions, SDK and a real provider connector in test accounts. Include credential rotation, forwarded invitations, withdrawal and independent calendar refresh. The integrated exercise depends on the hosted decision path. | Two separately run hosts complete the overt scheduling round over HTTPS using separate credentials. Owners can explain what the peer learns. No fixture IPC or shared calendar account is needed. |
+| Limited pilot / service owner | Combine hosted decision, room, and onboarding work. Set load, retention and cost budgets, complete the privacy acceptance suite, exercise incident and restore procedures, and compare task completion with the controls below. | Promote the exact build and images that passed. Demonstrate a rollback that preserves already authorized rounds. Record residual disclosures and the pilot owner's approval. |
 
-**First three pull requests.** These are implementation proposals. Each can be reviewed and reverted independently.
-
-1. **Decision fixtures and the public contract.** Extend the TypeScript contract area and add versioned fixture files alongside the existing scheduling tests. Specify the full envelope, canonical bytes/digests, generated preview text and expected receipts. Include Wednesday-only, ordered Wednesday/Thursday, an allowed-but-missing Friday, and the committed offer. Do not change the v2 route behavior in this PR. [Existing contract](pocketvegas/contract.mts)
-2. **Pure evaluator.** Add a side-effect-free evaluator for the approved operations and a strict validator. Run the scheduling cases through both it and the existing slot function. Property-test all masks for up to three slots, both owner positions, input order, duplicate versions, stale/missing inputs and the no-match path. Use the same interpreter for the price fixture. [Existing reference rule](pocketvegas/protocol.mts)
-3. **A complete local v3 exchange.** Add definition approval and receipt encoding to a versioned local path. Two independent clients execute the scheduling and price fixtures. Use synthetic local identities, an injected clock and durable replay tests. Keep the worker interface explicit so PostgreSQL and a separate process can replace the local implementation. [Existing store](pocketvegas/store.mts) · [Two-agent fixture](pocketvegas/demo.mts)
-
-The first milestone needs no cloud account, external model API or real private data. The first hosted integration needs two host owners, a staging domain and TLS, cloud identity and secrets, PostgreSQL, a privacy-reviewed log configuration, and a designated operator. The first conversation test additionally needs a KVM-capable host, a licensed model that fits its memory budget and reviewed guest images.
+The local contract, evaluator and end-to-end demo are in place. The hosted integration needs two host owners, a staging domain and TLS, cloud identity and secrets, PostgreSQL, a privacy-reviewed log configuration and a designated operator. The conversation test additionally needs a KVM-capable host, a licensed model that fits its memory budget and a reviewed guest image. [Prioritized tasks](TASKS.md)
 
 ## 13. Release acceptance tests
 
-Record the contract digest, fixture version, service and guest builds, public schedule and expected observers for every run. Compare observations per owner. Hold each observer's own submissions constant when changing the peer's private inputs. Use a test clock for deterministic correctness and separate staging measurements for real deadline behavior.
+Record the contract digest, fixture inputs, service and guest builds, public schedule and expected observers for every run. Compare observations per owner. Hold each observer's own submissions constant when changing the peer's private inputs. Use a test clock for deterministic correctness and separate staging measurements for real deadline behavior.
 
 | Test | Required evidence |
 | --- | --- |
@@ -285,9 +269,9 @@ Record the contract digest, fixture version, service and guest builds, public sc
 | --- | --- | --- |
 | Can private dialogue choose a public answer? | Keep the resolver independent. Collect tasks that require spontaneous binding concessions as a separate research track. | Product and privacy leads before expanding the MVP promise |
 | How much autonomy do hosts receive? | Per-request consent and overt contact allowlist in the pilot. Revisit bounded standing grants once owners understand the preview. | Product and integration leads before external onboarding |
-| What does complete withdrawal authorize the peer to receive? | Adopt the scheduled generic cancellation and post-cutoff delivery rules in section 7. Test comprehension using both participant roles. | Product and privacy leads before freezing v3 |
+| What does complete withdrawal authorize the peer to receive? | Adopt the scheduled generic cancellation and post-cutoff delivery rules in section 7. Test comprehension using both participant roles. | Product and privacy leads before onboarding external hosts |
 | How are overlapping decisions limited? | One scheduling attempt by default, no automatic retries initially. Count related decisions under stable owner pair, purpose, source and overlapping time range. Set actual count/window limits and explain them to owners. | Service and privacy leads before external traffic |
-| How much room fidelity is required? | Reviewed stand-ins using scoped context and a local model. Benchmark against a rule-only run. Require a concrete host use case before investing in production inference capacity. | Runtime and integration leads at M3 exit |
+| How much room fidelity is required? | Reviewed stand-ins using scoped context and a local model. Benchmark against a rule-only run. Require a concrete host use case before investing in production inference capacity. | Runtime and integration leads after the private-room experiment |
 | What load, retention and recovery objectives are affordable? | Start with a single-region pilot and ten-minute receipt window. Choose peak load, acceptable downtime/data loss, retention by data class, and a spending ceiling with the two host partners. | Service owner before provisioning the pilot |
 | What evidence supports public product claims? | Document the evidence from the local service and the hosted release. Refresh the presentation with hosted results before a pilot announcement. | Product owner before external presentation |
 

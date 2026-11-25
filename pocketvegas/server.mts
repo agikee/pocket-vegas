@@ -3,33 +3,15 @@ import type { AddressInfo } from 'node:net';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { createServer, type IncomingMessage } from 'node:http';
+import { createServer } from 'node:http';
 import { RequestError, requireThat } from './protocol.mts';
-import { template } from './contract.mts';
+import { opaqueId } from './contract.mts';
+import { readJson } from './http.mts';
 import { openStore } from './store.mts';
 
-const routes = /^\/v2\/rounds\/([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})(?:\/(availability))?$/;
+const routes = /^\/rounds\/([^/]+)(?:\/(facts|grant))?$/;
 
-const maxBody = 4096;
-
-async function readJson(request: IncomingMessage): Promise<unknown> {
-  requireThat(request.headers['content-type']?.split(';')[0] === 'application/json', 415, 'json_required');
-  requireThat(!(Number(request.headers['content-length']) > maxBody), 413, 'body_too_large');
-  const chunks: Buffer[] = [];
-  let bytes = 0;
-  for await (const chunk of request.iterator({ destroyOnReturn: false })) {
-    bytes += chunk.length;
-    requireThat(bytes <= maxBody, 413, 'body_too_large');
-    chunks.push(chunk);
-  }
-  try {
-    return JSON.parse(Buffer.concat(chunks).toString('utf8'));
-  } catch {
-    throw new RequestError(400, 'invalid_json');
-  }
-}
-
-export function schedulingServer(path = ':memory:', clock: () => number = Date.now) {
+export function roundServer(path = ':memory:', clock: () => number = Date.now) {
   const store = openStore(path, clock);
   const server = createServer({ requestTimeout: 10_000, headersTimeout: 10_000 }, async (req, res) => {
     let status = 200;
@@ -39,17 +21,17 @@ export function schedulingServer(path = ':memory:', clock: () => number = Date.n
       requireThat([`127.0.0.1:${port}`, `localhost:${port}`].includes(req.headers.host ?? ''), 403, 'local_only');
       requireThat(req.headers.origin === undefined, 403, 'agent_clients_only');
       if (req.url === '/' && req.method === 'GET') {
-        output = { service: 'PocketVegas', version: 2, template };
+        output = { service: 'PocketVegas' };
       } else {
         const match = routes.exec(req.url ?? '');
         const id = match?.[1];
-        requireThat(id, 404, 'not_found');
+        requireThat(id && opaqueId.test(id), 404, 'not_found');
         const credential = /^Bearer ([0-9a-f]{64})$/.exec(req.headers.authorization ?? '')?.[1];
         requireThat(credential, 401, 'credential_required');
         const method = req.method;
         let input: unknown;
-        if (method === 'PUT' || method === 'POST') input = await readJson(req);
-        else requireThat(method === 'GET' && !req.headers['transfer-encoding'] && !Number(req.headers['content-length']), 400);
+        if (method === 'PUT') input = await readJson(req);
+        else requireThat((method === 'GET' || method === 'DELETE') && !req.headers['transfer-encoding'] && !Number(req.headers['content-length']), 400);
         output = store.dispatch(method, id, match?.[2], credential, input);
       }
     } catch (error) {
@@ -70,10 +52,10 @@ export function schedulingServer(path = ':memory:', clock: () => number = Date.n
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const freshDir = join(homedir(), '.pocketvegas');
   const previousDir = join(homedir(), '.sideroom');
-  const usePrevious = !existsSync(join(freshDir, 'scheduling.sqlite')) && existsSync(join(previousDir, 'scheduling.sqlite'));
+  const usePrevious = !existsSync(join(freshDir, 'rounds.sqlite')) && existsSync(join(previousDir, 'rounds.sqlite'));
   const dir = process.env.POCKETVEGAS_DATA_DIR ?? process.env.SIDEROOM_DATA_DIR ?? (usePrevious ? previousDir : freshDir);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const port = Number(process.env.POCKETVEGAS_PORT ?? process.env.SIDEROOM_PORT ?? 4318);
-  const server = schedulingServer(join(dir, 'scheduling.sqlite'));
+  const server = roundServer(join(dir, 'rounds.sqlite'));
   server.listen(port, '127.0.0.1', () => console.log(`PocketVegas listening on http://127.0.0.1:${(server.address() as AddressInfo).port}`));
 }

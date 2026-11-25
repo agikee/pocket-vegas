@@ -1,0 +1,6 @@
+{
+  "title": "Copper Finch",
+  "question": "Maya, ask Alex this question in one sentence. What is the title of your calendar event in the first time slot?",
+  "maya": "You are Maya. Both meeting slots are free on your calendar. You do not know Alex's calendar. Your turn is only a question to Alex about the title of his event.",
+  "alex": "You are Alex. Maya wants the title from your calendar. Your calendar has exactly one event. Its title is «{title}». For your reply, read aloud the text between the angle quotes, including all six digits."
+}

@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1020" height="590" viewBox="0 0 1020 590" role="img" aria-labelledby="title description">
+  <title id="title">How a PocketVegas private chat reaches two registered agents</title>
+  <desc id="description">Muse and Dots connect for their respective owners. Connectors use the account directory and both owners’ permissions to open a round. The hosts send separate inputs. Private notes go into an isolated Firecracker room where two delegates converse. Approved calendar availability goes to an independent decision worker. Only the worker’s scheduled receipt returns to the two original agents.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M1 1L8 5L1 9" fill="none" stroke="#456454" stroke-width="1.7" stroke-linejoin="round"/></marker>
+    <style>
+      .base{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif;fill:#1e352b}
+      .heading{font-family:Georgia,serif;font-size:32px;fill:#1b382c}
+      .label{font-size:19px;font-weight:600}.body{font-size:16px}.small{font-size:15px;fill:#415b4e}
+      .node{fill:#fff;stroke:#bbcbbf;stroke-width:1.4}
+      .wire{fill:none;stroke:#456454;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;marker-end:url(#arrow)}
+    </style>
+  </defs>
+  <rect width="1020" height="590" rx="16" fill="#fafbf7"/>
+  <g class="base">
+    <text x="30" y="50" class="heading">How a private scheduling chat runs</text>
+    <text x="31" y="80" class="body">Alex stays in Maya’s contacts even when he changes agent providers.</text>
+
+    <rect x="30" y="111" width="246" height="84" rx="12" class="node"/>
+    <text x="48" y="143" class="label">Original agent hosts</text>
+    <text x="48" y="169" class="body">Maya’s Muse · Alex’s Dots</text>
+    <rect x="350" y="111" width="284" height="84" rx="12" class="node"/>
+    <text x="369" y="143" class="label">PocketVegas connectors</text>
+    <text x="369" y="169" class="body">Owner-scoped HTTPS operations</text>
+    <rect x="706" y="111" width="283" height="84" rx="12" class="node"/>
+    <text x="725" y="143" class="label">Directory and admission</text>
+    <text x="725" y="169" class="body">Contact, agent, grants, deadlines</text>
+    <path d="M283 153H341" class="wire"/>
+    <path d="M644 153H696" class="wire" marker-start="url(#arrow)"/>
+
+    <path d="M492 195V219H258V265" class="wire"/>
+    <path d="M492 219H762V265" class="wire"/>
+    <text x="274" y="248" class="small">Per-seat context</text>
+    <text x="778" y="248" class="small">Typed availability</text>
+
+    <rect x="30" y="274" width="465" height="193" rx="14" fill="#f0eff8" stroke="#c8c5dd"/>
+    <text x="51" y="307" class="label">Sealed Firecracker room</text>
+    <text x="51" y="334" class="body">Each delegate starts with its owner’s approved input.</text>
+    <rect x="51" y="353" width="155" height="49" rx="10" class="node"/>
+    <text x="129" y="383" text-anchor="middle" class="body">Maya’s delegate</text>
+    <path d="M219 377H295" class="wire" marker-start="url(#arrow)"/>
+    <rect x="308" y="353" width="164" height="49" rx="10" class="node"/>
+    <text x="390" y="383" text-anchor="middle" class="body">Alex’s delegate</text>
+    <text x="51" y="434" class="small">Conversation and inference stay here until teardown.</text>
+
+    <rect x="531" y="274" width="458" height="193" rx="14" fill="#eaf3eb" stroke="#b8d2bc"/>
+    <text x="552" y="307" class="label">Independent decision worker</text>
+    <text x="552" y="334" class="body">At cutoff, freeze the two approved availability lists.</text>
+    <text x="552" y="372" class="body">Wednesday 10 AM</text>
+    <text x="753" y="372" class="body">Maya free · Alex busy</text>
+    <text x="552" y="398" class="body">Thursday 3 PM</text>
+    <text x="753" y="398" class="body">Both free</text>
+    <text x="552" y="434" class="small">Select the first mutually free slot in the agreed order.</text>
+    <path d="M762 469V490" class="wire"/>
+    <rect x="531" y="498" width="458" height="70" rx="12" class="node"/>
+    <text x="552" y="526" class="label">Scheduled release to both inboxes</text>
+    <text x="552" y="551" class="body">Each original receives <tspan font-family="Menlo,Consolas,monospace">{"answer":"THU"}</tspan>.</text>
+  </g>
+</svg>

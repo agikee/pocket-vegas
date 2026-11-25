@@ -1,16 +1,43 @@
 {
   "name": "pocketvegas-local",
-  "version": "0.1.0",
   "private": true,
-  "engines": { "node": ">=24.12.0" },
+  "engines": {
+    "node": ">=24.12.0"
+  },
   "scripts": {
+    "friends:up": "python3 deploy/friends/manage.py up",
+    "friends:down": "python3 deploy/friends/manage.py down",
+    "friends:status": "python3 deploy/friends/manage.py status",
+    "friends:verify": "python3 deploy/friends/manage.py verify",
+    "friends": "node deploy/friends/local.mts cli",
     "start": "node pocketvegas/server.mts",
+    "agents": "npm run agents:hermes",
+    "agents:sample": "node --env-file-if-exists=.env pocketvegas/agents/server.mts --openai",
+    "preagents:hermes": "bash deploy/smoke-room/mac.sh --prepare-hermes",
+    "room:prepare": "bash deploy/smoke-room/mac.sh --prepare-hermes",
+    "agents:hermes": "node --env-file-if-exists=.env pocketvegas/agents/server.mts --hermes",
+    "agents:local": "bash pocketvegas/agents/start.sh",
+    "agents:calendar": "node --env-file-if-exists=.env pocketvegas/agents/calendar-bridge.mts",
+    "delegates:terra": "node --env-file-if-exists=.env pocketvegas/delegates/terra-sample.mts",
     "demo": "node pocketvegas/demo.mts",
-    "test": "node --test pocketvegas/scheduling.test.mts",
-    "typecheck": "tsc --noEmit"
+    "test": "node --test pocketvegas/scheduling.test.mts pocketvegas/hosted/calendar.test.mts pocketvegas/room/dialogue.test.mts pocketvegas/room/preview-stream.test.mts pocketvegas/agents/*.test.mts pocketvegas/delegates/*.test.mts",
+    "test:owner": "python3 -B -m unittest discover -s pocketvegas/agents/tests",
+    "typecheck": "tsc --noEmit",
+    "test:hosted": "node --test pocketvegas/hosted/hosted.test.mts",
+    "start:intake": "node pocketvegas/hosted/service.mts intake",
+    "start:reader": "node pocketvegas/hosted/service.mts reader",
+    "start:terra": "node pocketvegas/hosted/terra-worker.mts",
+    "start:worker": "node pocketvegas/hosted/worker.mts",
+    "room:synthetic": "node pocketvegas/room/cli.mts",
+    "calendars:authorize": "node --env-file-if-exists=.env deploy/smoke-room/authorize-google.mts"
   },
   "devDependencies": {
     "@types/node": "24.13.5",
+    "@types/pg": "8.23.1",
     "typescript": "5.9.3"
+  },
+  "dependencies": {
+    "jose": "6.2.18",
+    "pg": "8.23.1"
   }
 }

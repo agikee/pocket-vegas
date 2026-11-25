@@ -3,11 +3,13 @@ import { fork } from 'node:child_process';
 import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
 import { setTimeout as wait } from 'node:timers/promises';
-import { fingerprint, newCredential, newRoundId, slotClient, template } from './client.mts';
-import type { Terms } from './client.mts';
-import { schedulingServer } from './server.mts';
+import { fingerprint, newCredential, newRoundId, roundClient } from './client.mts';
+import type { FactValues, Terms } from './contract.mts';
+import { meeting, pianoOffer } from './fixtures.mts';
+import { roundServer } from './server.mts';
 
-type Handoff = { base: string; id: string; terms: Terms };
+type Round = { id: string; terms: Terms };
+type Handoff = { base: string; rounds: Round[] };
 
 function nextWednesday(): number {
   const day = new Date();
@@ -16,65 +18,79 @@ function nextWednesday(): number {
   return day.getTime();
 }
 
-async function alex() {
+async function recipient() {
   const token = newCredential();
-  const handoff = once(process, 'message', { signal: AbortSignal.timeout(10_000) });
+  const handoff = once(process, 'message', { signal: AbortSignal.timeout(15_000) });
   process.send!({ owner: fingerprint(token) });
-  const [publicRequest] = await handoff as [Handoff];
-  const { base, id, terms } = publicRequest;
-  const agent = slotClient(base, id, token);
-  // The demo host approves the known fixture. A real host must obtain owner consent.
-  assert.equal(terms.owners[1], fingerprint(token));
-  assert.equal((await agent.approve(terms)).ready, true);
-  const interview = { title: 'Final interview at Meta', start: terms.slots[0] };
-  await agent.submit({ version: 1, free: terms.slots.filter(s => s !== interview.start), validThrough: terms.cutoff });
-  await wait(Math.max(0, Date.parse(terms.release) - Date.now()));
-  process.send!(await agent.view());
+  const [{ base, rounds }] = await handoff as [Handoff];
+  const results = await Promise.all(rounds.map(async ({ id, terms }) => {
+    const agent = roundClient(base, id, token);
+    // The host approves only known fixtures here. A real host needs owner consent.
+    assert.equal(terms.owners[1], fingerprint(token));
+    assert.deepEqual(await agent.approve(terms), { ready: true });
+    const facts: FactValues = terms.decision.candidates.some(c => 'start' in c)
+      ? { recipientAvailable: ['THU'] } : { sellerMinimum: 60_000 };
+    await agent.submit({ id: newRoundId(), replaces: null, facts, validThrough: terms.cutoff });
+    await wait(Math.max(0, Date.parse(terms.release) - Date.now()));
+    return agent.view();
+  }));
+  process.send!(results);
 }
 
-async function maya() {
+async function requester() {
   const existingUrl = process.env.POCKETVEGAS_URL ?? process.env.SIDEROOM_URL;
-  const server = existingUrl ? undefined : schedulingServer();
-  const peer = fork(import.meta.filename, ['--alex'], { stdio: ['ignore', 'inherit', 'inherit', 'ipc'] });
-  const stopped = once(peer, 'exit').then(() => { throw new Error('Alex stopped before the exchange finished'); });
+  const server = existingUrl ? undefined : roundServer();
+  const peer = fork(import.meta.filename, ['--recipient'], { stdio: ['ignore', 'inherit', 'inherit', 'ipc'] });
+  const stopped = once(peer, 'exit').then(() => { throw new Error('Recipient stopped before the exchange finished'); });
   const message = () => Promise.race([once(peer, 'message', { signal: AbortSignal.timeout(15_000) }), stopped]);
   try {
-    const first = message();
+    const hello = message();
     if (server) {
       server.listen(0, '127.0.0.1');
       await once(server, 'listening');
     }
-    const [{ owner }] = await first;
+    const [{ owner }] = await hello;
     const base = existingUrl ?? `http://127.0.0.1:${(server!.address() as AddressInfo).port}`;
     const token = newCredential();
-    const id = newRoundId();
     const wed = nextWednesday();
     const now = Date.now();
     const iso = (ms: number) => new Date(ms).toISOString();
-    const terms: Terms = {
-      template, owners: [fingerprint(token), owner],
-      slots: [iso(wed), iso(wed + 29 * 3_600_000)], // Wednesday 10:00 and Thursday 15:00 UTC.
-      cutoff: iso(now + 3000), release: iso(now + 4000),
-    };
-    const agent = slotClient(base, id, token);
-    assert.equal((await agent.approve(terms)).ready, false);
+    const decisions = [
+      meeting([{ id: 'WED', start: iso(wed) }, { id: 'THU', start: iso(wed + 29 * 3_600_000) }]),
+      pianoOffer,
+    ];
+    const rounds: Round[] = decisions.map(decision => ({
+      id: newRoundId(),
+      terms: { owners: [fingerprint(token), owner], cutoff: iso(now + 3000), release: iso(now + 4000), decision },
+    }));
+    const clients = rounds.map(({ id, terms }) => ({ agent: roundClient(base, id, token), terms }));
+    for (const { agent, terms } of clients) assert.deepEqual(await agent.approve(terms), { ready: false });
+
     const final = message();
-    peer.send({ base, id, terms } satisfies Handoff);
-    while (!(await agent.approve(terms)).ready) await wait(50);
-    await agent.submit({ version: 1, free: terms.slots, validThrough: terms.cutoff });
-    assert.deepEqual(await agent.view(), { status: 'pending' });
-    console.log('Both agents approved Wednesday at 10:00 or Thursday at 15:00 UTC. Before release: pending.');
+    peer.send({ base, rounds } satisfies Handoff);
+    await Promise.all(clients.map(async ({ agent, terms }) => {
+      while (!(await agent.approve(terms)).ready) await wait(50);
+      if (terms.decision.facts.some(f => f.owner === 'requester')) {
+        await agent.submit({
+          id: newRoundId(), replaces: null, facts: { requesterAvailable: ['WED', 'THU'] }, validThrough: terms.cutoff,
+        });
+      }
+      assert.deepEqual(await agent.view(), { status: 'pending' });
+    }));
+    console.log('Both rounds are pending before release.');
     const [theirs] = await final;
-    const ours = await agent.view();
-    assert.deepEqual(ours, { answer: terms.slots[1] });
+    const ours = await Promise.all(clients.map(({ agent }) => agent.view()));
+    assert.deepEqual(ours, [{ answer: 'THU' }, { answer: 'ACCEPT' }]);
     assert.deepEqual(ours, theirs);
-    console.log('Maya receives:', JSON.stringify(ours));
-    console.log('Alex receives:', JSON.stringify(theirs));
+    const approvedTime = decisions[0]!.candidates[1]!;
+    assert.ok('start' in approvedTime);
+    console.log('Both agents receive the approved meeting slot:', JSON.stringify(ours[0]), '(' + approvedTime.start + ')');
+    console.log('Both agents receive the committed offer decision:', JSON.stringify(ours[1]), '($750)');
   } finally {
     if (peer.exitCode === null) peer.kill();
     if (server?.listening) await new Promise<void>((resolve, reject) => server.close(err => err ? reject(err) : resolve()));
   }
 }
 
-if (process.argv[2] === '--alex') await alex();
-else await maya();
+if (process.argv[2] === '--recipient') await recipient();
+else await requester();

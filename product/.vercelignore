@@ -1,0 +1,12 @@
+.local/
+.env
+.env.*
+**/.env
+**/.env.*
+node_modules/
+docs/
+test/
+examples/
+design/
+design-options/
+bin/__pycache__/

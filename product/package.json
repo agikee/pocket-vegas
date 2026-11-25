@@ -7,6 +7,9 @@
     "node": ">=24.12"
   },
   "scripts": {
+    "build:pilot": "node bin/build-pilot.js",
+    "pilot:invite": "node --env-file=.local/neon-pilot/runtime.env bin/copy-pilot-invite.js",
+    "pilot:local": "node --env-file=.local/neon-pilot/runtime.env bin/pilot-local.js",
     "db:up": "python3 bin/local-db.py up",
     "db:stop": "python3 bin/local-db.py stop",
     "migrate": "node --env-file-if-exists=.env bin/migrate.js",
@@ -30,6 +33,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/server": "2.4.0",
+    "@vercel/functions": "3.11.3",
     "pg": "8.23.1",
     "quickjs-emscripten": "0.32.0",
     "zod": "4.6.7"

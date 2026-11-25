@@ -1,0 +1,45 @@
+x-service: &service
+  build:
+    context: ..
+    dockerfile: deploy/Dockerfile
+  init: true
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+
+x-identity: &identity
+  POCKETVEGAS_ISSUER: ${POCKETVEGAS_ISSUER:?Configure the trusted issuer}
+  POCKETVEGAS_AUDIENCE: ${POCKETVEGAS_AUDIENCE:?Configure the resource audience}
+  POCKETVEGAS_SCOPE: ${POCKETVEGAS_SCOPE:?Configure the access-token scope}
+  POCKETVEGAS_CLIENTS: ${POCKETVEGAS_CLIENTS:?Configure the allowed application clients}
+  POCKETVEGAS_BIND: 0.0.0.0
+
+services:
+  intake:
+    <<: *service
+    command: [pocketvegas/hosted/service.mts, intake]
+    environment:
+      <<: *identity
+      POCKETVEGAS_OWNER_CLIENT: ${POCKETVEGAS_OWNER_CLIENT:-}
+      POCKETVEGAS_DATABASE_URL: ${POCKETVEGAS_INTAKE_URL:?Configure the intake database role}
+    ports: ["127.0.0.1:4318:4318"]
+  reader:
+    <<: *service
+    command: [pocketvegas/hosted/service.mts, reader]
+    environment:
+      <<: *identity
+      POCKETVEGAS_DATABASE_URL: ${POCKETVEGAS_READER_URL:?Configure the reader database role}
+    ports: ["127.0.0.1:4319:4318"]
+  worker:
+    <<: *service
+    command: [pocketvegas/hosted/worker.mts]
+    environment:
+      POCKETVEGAS_DATABASE_URL: ${POCKETVEGAS_WORKER_URL:?Configure the worker database role}
+  terra:
+    <<: *service
+    profiles: [terra]
+    command: [pocketvegas/hosted/terra-worker.mts]
+    environment:
+      POCKETVEGAS_TERRA_API_KEY: ${POCKETVEGAS_TERRA_API_KEY:-}
+      POCKETVEGAS_DATABASE_URL: ${POCKETVEGAS_TERRA_URL:-}

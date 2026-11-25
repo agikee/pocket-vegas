@@ -1,0 +1,6 @@
+*
+!package.json
+!package-lock.json
+!pocketvegas/
+!pocketvegas/**
+pocketvegas/**/*.test.mts

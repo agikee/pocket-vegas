@@ -48,6 +48,10 @@ export function toolServer(api,chatFor){
     return mcp;
 }
 export async function serve(api,file,{dedicated=false,receiveId}={}){
+  if((await api('/notice')).mode==='onboarding'){
+    if(receiveId)throw Error('Private requests are unavailable in the onboarding pilot');
+    return serveStdio(()=>toolServer(api));
+  }
   const identity=await chatIdentity(api,file,{dedicated});
   const chatFor=async(tool,ctx)=>{
     const chat=createChatBinding(api,file,await identity(tool,ctx));

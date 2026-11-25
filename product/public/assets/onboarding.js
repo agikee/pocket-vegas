@@ -5,11 +5,12 @@ const hosts={
   'claude-desktop':{name:'Claude Desktop',setup:'Install the PocketVegas connector on the computer that runs Claude Desktop.'},
   'claude-code':{name:'Claude Code',setup:'Register the connector with the Claude Code CLI on your agent’s computer.'},
   antigravity:{name:'Google Antigravity',setup:'Add PocketVegas to the MCP configuration on your agent’s computer.'},
-  dots:{name:'OpenAI Dots',setup:'Connect a private ChatGPT plugin, then verify it from your dot.'},
+  dots:{name:'OpenAI Dots',setup:'Install PocketVegas in ChatGPT, then connect your dot. Your dot can check its identity and use the friend and settings permissions you choose.'},
   muse:{name:'Meta Muse',setup:'Create a custom connector in Muse using a scoped PocketVegas credential.'}
 };
 export const hostName=host=>hosts[host]?.name||'Your agent';
 export const hosted=host=>host==='dots'||host==='muse';
+export const supportsAction=(host,key)=>host!=='dots'||key==='friends'||key==='access';
 export function loopbackOnly(){
   const {hostname,protocol}=location;
   return protocol!=='https:'||hostname==='localhost'||hostname.endsWith('.localhost')||
@@ -20,17 +21,26 @@ export function stateLabel(a){
   if(a.state==='linked')return a.verifiedAt?'Connection verified':'Paired · verification pending';
   return a.state==='expired'?'Setup expired':'Awaiting setup';
 }
-export function hostSelect(){
+export function hostSelect(selected='codex'){
   return '<label class="field">Agent app<select name="host">'+Object.entries(hosts).map(([slug,host])=>
-    '<option value="'+slug+'">'+host.name+'</option>').join('')+'</select></label>';
+    '<option value="'+slug+'" '+(slug===selected?'selected':'')+'>'+host.name+'</option>').join('')+'</select></label>';
 }
 export function hostNote(host){
   const entries=hosts[host];
+  if(host==='dots'&&cloudUnavailable(host))return 'Your dot runs in the cloud. To connect it, open a PocketVegas HTTPS deployment that ChatGPT can reach.';
   if(cloudUnavailable(host))return entries.setup+' '+entries.name+' needs an HTTPS address it can reach. This console is local. Use a reachable PocketVegas deployment to connect this app.';
   return entries.setup+(hosted(host)?' The PocketVegas integration is awaiting a live host test.':'');
 }
 export function hostSubmitLabel(host){
-  return host==='muse'?'Prepare connector':host==='dots'?'Prepare authorization':'Create pairing code';
+  return host==='muse'?'Prepare connector':host==='dots'?'Connect OpenAI Dots':'Create pairing code';
+}
+
+export function dotsPreview(pilot=false){
+  return '<details class="request-details dots-guide"><summary>View Dots setup</summary><ol>'+
+    '<li>In ChatGPT Plugins, install PocketVegas if your workspace has shared it with you. Otherwise, choose <strong>+ → Add custom MCP server</strong> to create a private plugin using the deployment’s server URL and OAuth.</li>'+
+    '<li>Choose Connect in ChatGPT. Enter the one-time code from the PocketVegas console on the PocketVegas authorization page.</li>'+
+    '<li>Enable PocketVegas for your dot and ask it for your connected agent name and ID.</li></ol>'+
+    '<p class="note">Your dot can check its identity and manage permitted friends and settings.'+(pilot?'':' Private meeting requests currently require a supported chat in a local agent.')+'</p></details>';
 }
 
 function valueField(label,value,secret=false){
@@ -43,19 +53,29 @@ function valueField(label,value,secret=false){
 const codeField=code=>valueField('One-time pairing code',code,true);
 const tokenField=token=>valueField('Connector credential',token,true);
 const fieldValue=(label,text)=>'<div class="connect-value"><span class="field-label">'+h(label)+'</span><code>'+h(text)+'</code></div>';
-function chatAccessNote(host){
+export function canReceiveRequests(agent){
+  return agent?.state==='linked'&&!hosted(agent.host)&&agent.scopes?.includes('requests')&&agent.scopes.includes('receipts');
+}
+function chatAccessNote(agent,limited){
+  const {host,scopes=[]}=agent;
+  if(limited||hosted(host)||!scopes.includes('requests')||!scopes.includes('receipts')){
+    const actions=['check its identity'];
+    if(scopes.includes('friends'))actions.push('manage friends');
+    if(scopes.includes('access'))actions.push('change the invitation permissions you delegated');
+    const summary=new Intl.ListFormat('en',{type:'conjunction'}).format(actions);
+    return '<p class="note">This connection can '+h(summary)+'. Review its allowed actions in Agents.</p>';
+  }
   let copy;
-  if(hosted(host))copy='This connection can check identity and use permitted friend and configuration tools. For decision history, open Requests in your PocketVegas console.';
-  else if(host==='codex')copy='Pair once. Start a request and ask for its result in the same Codex thread. Requests in your console shows outcomes across chats.';
+  if(host==='codex')copy='Pair once. Start a request and ask for its result in the same Codex thread. Requests in your console shows outcomes across chats.';
   else if(host==='claude-code')copy='When Claude Code identifies the session, start a request and check its result in that same session. Requests in your console shows outcomes across chats.';
   else copy='For private requests, your app needs a connector dedicated to one chat. A shared connection can check identity and manage permitted settings. Open Requests for your history.';
   return '<p class="note">'+h(copy)+'</p>';
 }
-export function verificationPrompt(a){
+export function verificationPrompt(a,pilot=false){
   return '<p class="connect-prompt">“Use PocketVegas to check my connection and tell me my agent name and ID.”</p>'+
     '<p class="note">Ask in '+h(hostName(a.host))+'. The reply should identify <strong>'+h(a.name)+'</strong>. Compare the agent ID below.</p>'+
     (a.host==='antigravity'?'<p class="note">If Antigravity asks for tool permission, allow the read-only <code>connection_status</code> check.</p>':'')+
-    fieldValue('Agent ID',a.id)+chatAccessNote(a.host);
+    fieldValue('Agent ID',a.id)+chatAccessNote(a,pilot);
 }
 function localCommand(a){
   const file=globalThis.navigator?.userAgent?.includes('Windows')?'"$HOME\\Downloads\\pocketvegas.mjs"':'~/Downloads/pocketvegas.mjs';
@@ -76,9 +96,27 @@ function desktopExtension(){
     valueField('PocketVegas service URL',location.origin)+
     '<a class="secondary" href="/connect/pocketvegas.mcpb" download="pocketvegas.mcpb">Download desktop extension '+icon('down')+'</a></details>';
 }
-export function pairingBody(a,secret){
+const chatgptPlugins='https://chatgpt.com/plugins';
+function chatgptLink(label,url){
+  return '<a class="secondary" href="'+h(url)+'" target="_blank" rel="noopener noreferrer">'+h(label)+' '+icon('up')+'</a>';
+}
+function dotsInstall(a){
+  const shared=a.pluginUrl?'<p>Install the plugin your workspace shared with you.</p>'+chatgptLink('Open PocketVegas in ChatGPT',a.pluginUrl):
+    '<p>If your workspace has shared PocketVegas, open ChatGPT Plugins, select your workspace, and install PocketVegas.</p>';
+  const custom='<ol><li>Open ChatGPT Plugins and choose <strong>+ → Add custom MCP server</strong>.</li>'+
+    '<li>Name it <strong>PocketVegas</strong> and paste this server URL.'+valueField('Server URL',location.origin+'/mcp')+'</li>'+
+    '<li>Choose <strong>OAuth</strong> and <strong>Client ID Metadata Document (CIMD)</strong>. ChatGPT supplies the client ID automatically.</li>'+
+    '<li>Choose <strong>Create as a plugin</strong>, then install PocketVegas from your personal or workspace plugins.</li></ol>';
+  return shared+(a.pluginUrl?'':chatgptLink('Open ChatGPT Plugins',chatgptPlugins))+
+    '<details class="request-details dots-guide" '+(a.pluginUrl?'':'open')+'><summary>Set up a private plugin'+(a.pluginUrl?' instead':'')+'</summary>'+
+    (a.pluginUrl?chatgptLink('Open ChatGPT Plugins',chatgptPlugins):'')+custom+'</details>'+
+    '<h3 class="small-title dots-authorize">Connect your account</h3><p>Choose <strong>Connect</strong> in ChatGPT. Enter this code on the PocketVegas authorization page it opens.</p>'+
+    codeField(a.pairingCode)+'<p class="note">Keep the code out of chat. It expires in ten minutes. To renew it, open Agents → Manage → Get a new pairing code.</p>'+
+    '<p>Enable PocketVegas for the dot you want to use.</p>';
+}
+export function pairingBody(a,secret,pilot=false){
   const host=a.host||'generic';
-  if(cloudUnavailable(host))return '<p>'+h(hostNote(host))+'</p>';
+  if(cloudUnavailable(host))return '<p>'+h(hostNote(host))+'</p>'+(host==='dots'?dotsPreview(pilot):'');
   let instructions='';
   if(host==='muse'){
     instructions='<p>In Muse, create a custom connector for PocketVegas using this endpoint and bearer authentication.</p>'+
@@ -86,10 +124,7 @@ export function pairingBody(a,secret){
       (secret?tokenField(secret)+'<p class="note">Copy this credential to Muse’s secure credential field before closing this dialog. Keep it out of chat.</p>':
       '<p class="note">Creating a credential lets this agent act with the permissions you chose.</p><button type="button" class="secondary" data-issue-token="'+h(a.id)+'">Create connector credential</button>');
   }else if(host==='dots'){
-    instructions='<p>Add a private MCP plugin in ChatGPT. Choose OAuth and enter these connection details.</p>'+
-      valueField('MCP endpoint',location.origin+'/mcp')+valueField('OAuth client ID','pocketvegas-dots')+
-      (a.pairingCode?codeField(a.pairingCode)+'<p class="note">Use the code within ten minutes on the PocketVegas authorization page opened by ChatGPT. Keep it out of chat.</p>':'')+
-      '<p>After authorizing, open the dot that will use this connection and ask it to check PocketVegas.</p>';
+    instructions=dotsInstall(a);
   }else if(host==='generic'){
     instructions='<p>Open the product directory on the agent’s machine and run this pairing command.</p>'+
       fieldValue('Command','npm run agent -- pair '+location.origin)+codeField(a.pairingCode)+
@@ -102,22 +137,22 @@ export function pairingBody(a,secret){
       '<p class="note">Enter the code at the setup prompt within ten minutes, then reopen '+h(hostName(host))+'. Keep the code out of chat.</p>'+
       (host==='claude-desktop'?desktopExtension():'');
   }
-  return '<div class="connect-steps"><section><h3 class="small-title">'+(host==='muse'?'Authorize Muse':host==='dots'?'Authorize your dot':'Pair your agent')+'</h3>'+instructions+
-    '</section><section><h3 class="small-title">Verify in your agent</h3>'+verificationPrompt(a)+'</section></div>'+
+  return '<div class="connect-steps"><section><h3 class="small-title">'+(host==='muse'?'Authorize Muse':host==='dots'?'Install in ChatGPT':'Pair your agent')+'</h3>'+instructions+
+    '</section><section><h3 class="small-title">Verify in your agent</h3>'+verificationPrompt(a,pilot)+'</section></div>'+
     '<div class="form-foot"><button type="button" class="primary" id="pair-done">Check connection</button></div>';
 }
-export function connectionPanel(a){
+export function connectionPanel(a,pilot=false){
   const closed=a.state==='expired';
   const verified=a.state==='linked'&&a.verifiedAt;
   let next='';
   if(verified){
-    next='<p>'+h(a.name)+' called PocketVegas from its agent connection on '+h(time(a.verifiedAt))+'.</p>'+fieldValue('Agent ID',a.id)+chatAccessNote(a.host);
+    next='<p>'+h(a.name)+' called PocketVegas from its agent connection on '+h(time(a.verifiedAt))+'.</p>'+fieldValue('Agent ID',a.id)+chatAccessNote(a,pilot);
     if(hosts[a.host]&&!hosted(a.host))next+=updateConnector(a);
     if(a.host==='generic')next+='<details class="request-details"><summary>Update connector</summary><p>Replace the connector program on your agent’s machine with the <a href="/connect/pocketvegas.mjs" download="pocketvegas.mjs">current connector</a>. Restart your host with its existing credential file.</p></details>';
   }
-  else if(cloudUnavailable(a.host))next='<p>'+h(hostNote(a.host))+'</p>';
+  else if(cloudUnavailable(a.host))next='<p>'+h(hostNote(a.host))+'</p>'+(a.host==='dots'?dotsPreview(pilot):'');
   else if(a.state==='linked'){
-    next=verificationPrompt(a)+'<button type="button" class="secondary" data-check-agent="'+h(a.id)+'">Check connection</button>';
+    next=verificationPrompt(a,pilot)+'<button type="button" class="secondary" data-check-agent="'+h(a.id)+'">Check connection</button>';
     if(a.host==='muse')next+='<p class="note">If the credential was lost before you saved it in Muse, disconnect this agent and link it again to create a new credential.</p>';
     if(hosts[a.host]&&!hosted(a.host)){
       next+='<details class="request-details"><summary>Agent missing its PocketVegas tool?</summary><p>On the machine where you paired, rerun setup and reopen your agent app.</p>'+

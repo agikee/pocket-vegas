@@ -46,6 +46,8 @@ try {
       delete process.env.PV_PAIRING_CODE;
     }
     const api=await agentApi(file);
+    if((cmd==='serve'||cmd?.startsWith('meetings-'))&&(await api('/notice')).mode==='onboarding')
+      throw Error('Background delivery and meetings are unavailable in the onboarding pilot. Use the MCP connection for friends and settings.');
     if(cmd?.startsWith('meetings-') || (cmd==='chat' && /^schedule\s+(?:a\s+)?meeting\b/i.test(args.join(' ').trim()))){
       const {meetingHost,parseMeetingSentence}=await import('./meetings.js');
       const meetings=meetingHost(api,file);

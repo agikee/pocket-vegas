@@ -1,0 +1,135 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { chromium } from 'playwright';
+import { Client } from '@modelcontextprotocol/client';
+import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
+import { pilotPreview } from '../bin/pilot-local.js';
+import { productRoot } from '../src/db.js';
+import { cluster, cleanup, client, listenPort } from './harness.js';
+
+test('built onboarding pilot pairs a real MCP client, enforces directional permissions and stays idle', async t => {
+  let origin, invite, seen = [];
+  const live = process.env.PV_VERIFY_NEON_PILOT === '1';
+  if (live) {
+    origin = process.env.PV_ORIGIN;
+    invite = process.env.PV_ONBOARDING_INVITE;
+    assert.match(origin, /^http:\/\/127\.0\.0\.1:\d+$/);
+    assert.ok(invite?.length >= 32);
+  } else {
+    const db = await cluster(t);
+    const port = await listenPort();
+    origin = 'http://127.0.0.1:' + port;
+    invite = randomUUID();
+    execFileSync(process.execPath, ['bin/build-pilot.js'], { cwd: productRoot });
+    process.env.PV_ORIGIN = origin;
+    process.env.PV_ONBOARDING_INVITE = invite;
+    const dbUrl = new URL('postgresql://pv_api_local@localhost/pocketvegas');
+    dbUrl.searchParams.set('host', join(db.dir, 'socket'));
+    dbUrl.searchParams.set('port', db.env.PV_DB_PORT);
+    process.env.PV_API_DATABASE_URL = dbUrl.toString();
+    const server = await pilotPreview();
+    server.on('request', req => seen.push(req.url));
+    server.listen(port, '127.0.0.1');
+    await once(server, 'listening');
+    cleanup(t, () => new Promise(r => server.close(r)));
+  }
+  const unpaired = client(origin);
+  const notice = await unpaired.call('/notice');
+  assert.equal(notice.mode, 'onboarding');
+  assert.equal((await unpaired.raw('/me')).status, 401);
+  assert.equal((await unpaired.raw('/signup','POST',{})).status, 403);
+  assert.equal((await fetch(origin+'/.well-known/oauth-authorization-server')).status,200);
+  const handles = 'pilot_' + randomUUID().slice(0,8);
+  const email = handles+'a@example.invalid', password = randomUUID();
+  const browser = await chromium.launch({channel:process.env.PV_CHROME_CHANNEL || 'chrome'});
+  cleanup(t, () => browser.close());
+  const page = await browser.newPage({viewport:{width:390,height:844}});
+  const errors = [];
+  page.on('pageerror', err => errors.push(err.message));
+  await page.clock.install();
+  await page.goto(origin+'/#requests');
+  await page.getByLabel('Your name',{exact:true}).fill('Pilot A');
+  await page.getByLabel('Email',{exact:true}).fill(email);
+  await page.getByLabel('Password',{exact:true}).fill(password);
+  await page.getByLabel('Keep external processing off').check();
+  await page.getByLabel('Invitation code').fill('wrong');
+  await page.getByRole('button',{name:'Create account'}).click();
+  await page.getByRole('alert').waitFor();
+  assert.equal(await page.locator(':focus').getAttribute('name'), 'inviteCode');
+  assert.equal(await page.getByLabel('Email',{exact:true}).inputValue(), email);
+  await page.getByLabel('Invitation code').fill(invite);
+  await page.getByRole('button',{name:'Create account'}).click();
+  await page.getByRole('link',{name:'Link an agent'}).first().waitFor();
+  await page.goto(origin+'/#requests');
+  await page.waitForURL('**/#desk');
+  assert.equal(await page.getByRole('link',{name:'Requests',exact:true}).count(),0);
+  await page.getByRole('link',{name:'Link an agent'}).first().click();
+  await page.getByLabel('Agent name').waitFor();
+  assert.equal(await page.locator('input[name=requests],input[name=receipts]').count(),0);
+
+  const a = client(origin), b = client(origin);
+  await a.call('/login','POST',{email,password});
+  const ownerB = await b.call('/signup','POST',{name:'Pilot B',email:handles+'b@example.invalid',
+    password:randomUUID(),handle:handles+'b',consentVersion:notice.version,consentAllowed:false,inviteCode:invite});
+  const f = await a.call('/friends','POST',{handle:ownerB.handle});
+  await b.call('/friends/'+f.id,'PUT',{revision:1,decision:'accepted'});
+  assert.equal((await a.raw('/agents','POST',{name:'Extra',scopes:['requests']})).status,400);
+  const hosted = await a.call('/agents','POST',{name:'Hosted transport check',host:'muse',scopes:['friends']});
+  const credential = await a.call('/agents/'+hosted.id+'/hosted','POST',{revision:hosted.revision});
+  const hostedResponse = await fetch(origin+'/mcp',{method:'POST',
+    headers:{Authorization:'Bearer '+credential.token,'Content-Type':'application/json',Accept:'application/json, text/event-stream'},
+    body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/list',params:{}})});
+  assert.equal(hostedResponse.status,200);
+  const hostedTools=(await hostedResponse.json()).result.tools.map(t=>t.name).sort();
+  await a.call('/agents/'+hosted.id,'DELETE',{revision:credential.agent.revision});
+  const agent = await a.call('/agents','POST',{host:'codex',name:'Pilot agent',scopes:['friends','access'],accessFriend:f.id,accessFields:['invite']});
+  const pair = await a.call('/pair','POST',{code:agent.pairingCode});
+  assert.equal((await a.raw('/pair','POST',{code:agent.pairingCode})).status,401);
+  const auth = client(origin,pair.token);
+  for (const path of ['/requests','/receipts','/meetings','/connector/inbox','/connector/deliveries','/connector/conversations/start','/decision-changes']) {
+    assert.equal((await auth.raw(path)).data.error,'unavailable_in_pilot');
+  }
+  const room = client(origin, 'pvr_' + 'a'.repeat(43));
+  assert.equal((await room.raw('/friends')).data.error,'unavailable_in_pilot');
+  assert.equal((await auth.raw('/connector/conversations/start','POST',{})).data.error,'unavailable_in_pilot');
+  const dir = await mkdtemp('/tmp/pv-onboarding-');
+  cleanup(t, () => rm(dir,{recursive:true,force:true}));
+  const file=join(dir,'agent.json'), program=join(dir,'pocketvegas.mjs');
+  await writeFile(file,JSON.stringify({origin,token:pair.token,agentId:agent.id}),{mode:0o600});
+  const response=await fetch(origin+'/connect/pocketvegas.mjs');
+  assert.equal(response.status,200);
+  await writeFile(program,Buffer.from(await response.arrayBuffer()));
+  const mcp=new Client({name:'pilot-qualification',version:'1'});
+  await mcp.connect(new StdioClientTransport({command:process.execPath,args:[program,'mcp'],env:{PV_AGENT_FILE:file},stderr:'pipe'}));
+  cleanup(t,()=>mcp.close());
+  const {tools}=await mcp.listTools();
+  assert.deepEqual(tools.map(tool=>tool.name).sort(),['answer_friend','change_field','connection_status','delegation','find_person','friend_request','friends','resolve_friend','set_grant']);
+  assert.deepEqual(hostedTools,tools.map(tool=>tool.name).sort());
+  const call=async(name,args={})=>mcp.callTool({name,arguments:args});
+  assert.equal(JSON.parse((await call('connection_status')).content[0].text).id,agent.id);
+  assert.equal((await call('set_grant',{id:f.id,revision:1,invite:true})).isError,undefined);
+  const relationship=await b.call('/friends/'+f.id+'/access');
+  assert.equal(relationship.incoming.invite,true);
+  assert.equal(relationship.outgoing.invite,false);
+  await page.goto(origin+'/#desk');
+  await page.getByRole('link',{name:'Manage permissions',exact:true}).waitFor();
+  await page.goto(origin+'/#agent/'+agent.id);
+  await page.getByRole('heading',{name:'Connection verified',exact:true}).waitFor();
+  const traffic=[];
+  page.on('request',req=>traffic.push(new URL(req.url()).pathname));
+  seen=[];
+  await page.clock.runFor(20*60*1000);
+  // The previous connector issued one or more requests per second.
+  await new Promise(r=>setTimeout(r,2200));
+  assert.deepEqual(traffic,[]);
+  if(!live)assert.deepEqual(seen,[]);
+  assert.deepEqual(errors,[]);
+  const current=(await a.call('/agents')).find(item=>item.id===agent.id);
+  await a.call('/agents/'+agent.id,'DELETE',{revision:current.revision});
+  assert.equal((await call('connection_status')).isError,true);
+});

@@ -1,0 +1,14 @@
+[Unit]
+Description=PocketVegas room-local inference
+ConditionPathExists=/opt/pocketvegas/model.gguf
+
+[Service]
+Type=simple
+DynamicUser=yes
+ExecStart=/usr/local/bin/llama-server --model /opt/pocketvegas/model.gguf --host 127.0.0.1 --port 8080 --ctx-size 2048 --parallel 1 --no-webui
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+StandardOutput=null
+StandardError=null

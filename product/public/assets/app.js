@@ -1,13 +1,18 @@
 import {receiptLine,api,h,icon,link,field,submit,announce,modal,initials,message,empty} from './ui.js';
 import {signup,desk,friendsPage,friendDetail,agentsPage,settings,permissions,personMatch} from './views.js';
-import {cloudUnavailable,connectionPanel,hostName,hostNote,hostSubmitLabel,pairingBody,stateLabel} from './onboarding.js';
+import {cloudUnavailable,connectionPanel,dotsPreview,hostName,hostNote,hostSubmitLabel,pairingBody,stateLabel,supportsAction} from './onboarding.js';
 import {requestsPage,commandFields,syncFriends,meetingStatus} from './requests.js';
 
 const $=id=>document.getElementById(id);
 let state={},generation=0,activeCommand=null,polling=false;
+let openDotsAfterLogin=false;
+const pilot=()=>state.notice?.mode==='onboarding';
+let updatesStarted=false;
 const route=()=>location.hash.slice(1).split('/');
 const go=path=>{if(location.hash==='#'+path)void render();else location.hash=path;};
 function setIdentity(me){
+ const entry=$('entry-link');entry.hidden=!!me;
+ const login=route()[0]==='login';entry.href=login?'#signup':'#login';entry.textContent=login?'Create account':'Sign in';
  document.querySelector('.nav').hidden=!me;$('profile').hidden=!me;$('account-link').hidden=!me;
  if(me){$('profile').innerHTML='<span class="owner-avatar">'+h(initials(me.name))+'</span><span>'+h(me.name)+'</span>'+icon('down');$('profile').setAttribute('aria-label',me.name+'’s account settings');}
 }
@@ -35,31 +40,40 @@ async function render(focus=false){
  const stamp=++generation,main=$('main');main.setAttribute('aria-busy','true');
  if($('overlay').open)$('overlay').close();
  try{
-  const me=await api('/me').catch(e=>{if(e.status===401)return null;throw e;});
-  const notice=await api('/notice');
-  let [view='desk',id]=route();view=view||'desk';
+  const [notice,me]=await Promise.all([api('/notice'),api('/me').catch(e=>{if(e.status===401)return null;throw e;})]);
+  let [view='desk',id,host]=route();view=view||'desk';
+  const onboarding=notice.mode==='onboarding';
+  if(onboarding && view==='requests'){history.replaceState(null,'','#desk'); view='desk'; id=undefined;}
   let next={me,notice};
   if(me){
-   const needsDecisions=['desk','requests','signup','login'].includes(view);
+   const needsDecisions=!onboarding&&['desk','requests','signup','login'].includes(view);
    const [agents,friends,decisions]=await Promise.all([api('/agents'),api('/friends'),needsDecisions?loadDecisions():{meetings:[],requests:[],receipts:[]}]);
    next={...next,agents,friends,...decisions};
   }
   if(stamp!==generation)return;
   state=next;setIdentity(me);
-  if(!me){view=view==='login'?'login':'signup';main.innerHTML=signup(notice,view==='login');}
+  document.querySelector('.nav a[href="#requests"]').hidden=onboarding;
+  if(!onboarding && !updatesStarted){startUpdates();updatesStarted=true;}
+  if(!me){
+   if(view==='agents'&&id==='link'&&host==='dots')openDotsAfterLogin=true;
+   view=view==='login'?'login':'signup';main.innerHTML=signup(notice,view==='login');
+  }
   else {
    if(view==='signup'||view==='login')view='desk';
    if(view==='desk')main.innerHTML=desk(state);
    else if(view==='friends')main.innerHTML=friendsPage(state);
    else if(view==='friend')main.innerHTML=friendDetail(state,id);
-   else if(view==='agents'||view==='agent')main.innerHTML=agentsPage(state,view==='agent'?id:null,id==='link'&&view==='agents');
+   else if(view==='agents'||view==='agent'){
+     const linking=view==='agents'&&id==='link';
+     main.innerHTML=agentsPage(state,view==='agent'?id:null,linking,host==='dots'?'dots':'codex');
+     if(linking)updateHostForm(main.querySelector('[data-op="agent"]'));
+   }
    else if(view==='settings')main.innerHTML=settings(state);
    else if(view==='requests')main.innerHTML=requestsPage(state,id==='agent');
    else main.innerHTML=empty('Page unavailable','Return to your desk.',link('Open desk','desk'));
   }
   if(stamp!==generation)return;
   for(const a of document.querySelectorAll('.nav a')){const active=a.hash.slice(1)===(view==='friend'?'friends':view==='agent'?'agents':view);if(active)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current');}
-  if(view==='desk')arrangeDesk();
   if(view==='requests'&&id==='agent'){
     const form=main.querySelector('[data-op=command]');if(form)syncFriends(form,state);void refreshAgentReceipt();
   }
@@ -77,10 +91,11 @@ function report(e,form){
    let n=form.querySelector('[role="alert"]');
    if(!n){n=document.createElement('p');n.className='error-line';n.setAttribute('role','alert');form.append(n);}
    n.textContent=message(e);
-   if(['invalid_handle','handle_taken'].includes(e.message)){
-     const input=form.elements.handle||form.elements.query;
+   if(['invalid_invitation','invalid_handle','handle_taken'].includes(e.message)){
+     const input=e.message==='invalid_invitation'?form.elements.inviteCode:form.elements.handle||form.elements.query;
      if(input){
-       n.id='handle-error';
+       const disclosure=input.closest('details');if(disclosure)disclosure.open=true;
+       n.id=input.name+'-error';
        if(input.dataset.description===undefined)input.dataset.description=input.getAttribute('aria-describedby')||'';
        input.setAttribute('aria-invalid','true');
        input.setAttribute('aria-describedby',[input.dataset.description,n.id].filter(Boolean).join(' '));
@@ -88,6 +103,20 @@ function report(e,form){
      }
    }
  }
+}
+function updateHostForm(form){
+ const host=form.elements.host.value;
+ form.querySelector('.host-note').textContent=hostNote(host);
+ form.querySelector('[data-host-guide]').innerHTML=host==='dots'&&cloudUnavailable(host)?dotsPreview(pilot()):'';
+ for(const key of Object.keys(permissions)){
+   const input=form.elements[key];
+   if(!input)continue;
+   input.disabled=!supportsAction(host,key);
+   input.closest('label').hidden=input.disabled;
+ }
+ const button=form.querySelector('button[type=submit]');
+ button.textContent=hostSubmitLabel(host);
+ button.disabled=cloudUnavailable(host);
 }
 function confirmation(title,text,label,action){
  modal(title,'<p>'+h(text)+'</p><div class="form-foot"><button class="secondary" id="cancel-action">Cancel</button><button class="primary" id="confirm-action">'+h(label)+'</button></div>');
@@ -97,7 +126,7 @@ function confirmation(title,text,label,action){
 function showPairing(result,secret){
  const originRoute=location.hash;
  const dialog=$('overlay');
- modal('Connect '+result.name,pairingBody(result,secret));
+ modal('Connect '+result.name,pairingBody(result,secret,pilot()));
  dialog.addEventListener('close',()=>{
    if(dialog.open||location.hash!==originRoute||!['BODY','DIALOG','HTML'].includes(document.activeElement?.tagName))return;
    const control=document.querySelector('#main [data-renew],#main [data-open-muse],#main a[href="#agent/'+CSS.escape(result.id)+'"]');
@@ -160,7 +189,7 @@ document.addEventListener('input',event=>{
    input.removeAttribute('aria-invalid');
    if(input.dataset.description)input.setAttribute('aria-describedby',input.dataset.description);
    else input.removeAttribute('aria-describedby');
-   form.querySelector('#handle-error')?.remove();
+   document.getElementById(input.name+'-error')?.remove();
  }
  if(form.dataset.op==='find-friend'){
    $('person-match').replaceChildren();
@@ -180,12 +209,9 @@ document.addEventListener('change',event=>{
    if(!name.value.trim()||name.value===name.defaultValue){
      name.defaultValue=hostName(input.value);name.value=name.defaultValue;
    }
-   form.querySelector('.host-note').textContent=hostNote(input.value);
-   const primary=form.querySelector('button[type=submit]');
-   primary.textContent=hostSubmitLabel(input.value);
-   primary.disabled=cloudUnavailable(input.value);
+   updateHostForm(form);
  }
- if(input.name==='access'&&input.checked&&input.form?.dataset.op==='agent')input.form.querySelector('details').open=true;
+ if(input.name==='access'&&input.checked&&input.form?.dataset.op==='agent')input.form.querySelector('[data-access-limits]').open=true;
 });
 document.addEventListener('submit',async event=>{
  const form=event.target;if(!form.dataset.op)return;event.preventDefault();
@@ -195,8 +221,9 @@ document.addEventListener('submit',async event=>{
   if(op==='signup'||op==='login'){
    const b={email:val('email'),password:val('password')};
    if(op==='signup')Object.assign(b,{name:val('name'),consentVersion:state.notice.version,consentAllowed:val('consent')==='on'});
+   if(op==='signup'&&pilot())b.inviteCode=val('inviteCode').trim();
    if(op==='signup'&&val('handle').trim())b.handle=val('handle').trim();
-   await api('/'+op,'POST',b);go('desk');return;
+   await api('/'+op,'POST',b);go(openDotsAfterLogin?'agents/link/dots':'desk');openDotsAfterLogin=false;return;
   }
   if(op==='find-friend'){
    const query=val('query').trim();
@@ -224,7 +251,7 @@ document.addEventListener('submit',async event=>{
   if(op==='agent'){
    const scopes=Object.keys(permissions).filter(k=>d.has(k));
    const b={name:val('name'),scopes,accessFriend:scopes.includes('access')?val('target')||null:null,accessFields:scopes.includes('access')?['invite'].filter(k=>d.has('field-'+k)):[]};
-   if(scopes.includes('access')&&(!b.accessFriend||!b.accessFields.length)){form.querySelector('details').open=true;
+   if(scopes.includes('access')&&(!b.accessFriend||!b.accessFields.length)){form.querySelector('[data-access-limits]').open=true;
     form.elements[b.accessFriend?'field-invite':'target'].focus();
     throw Object.assign(new Error('choose_limits'),{status:400});}
    const id=form.dataset.id;
@@ -244,7 +271,9 @@ document.addEventListener('submit',async event=>{
   }
   await render();
   document.querySelector('form[data-op="'+op+'"] button[type=submit]')?.focus({preventScroll:true});
- }catch(e){report(e,form);}finally{if(button?.isConnected)button.disabled=false;}
+ }catch(e){report(e,form);}finally{
+  if(button?.isConnected)button.disabled=op==='agent'&&cloudUnavailable(form.elements.host?.value);
+ }
 });
 document.addEventListener('click',async event=>{
  const el=event.target.closest('button,a');if(!el)return;
@@ -260,8 +289,17 @@ document.addEventListener('click',async event=>{
   if(el.dataset.copySetup){
    const input=$(el.dataset.copySetup);
    if(!input?.isConnected)return;
-   try{await navigator.clipboard.writeText(input.value??input.textContent);el.textContent='Copied';}
+   const reference=el.dataset.proposal?' Proposal reference: '+el.dataset.proposal:'';
+   const question=input.querySelector('.prompt-question');
+   try{
+     await navigator.clipboard.writeText((input.value??question?.textContent??input.textContent)+reference);
+     el.textContent='Copied';announce('Copied to clipboard.');
+   }
    catch{
+     if(reference&&!input.querySelector('.manual-reference')){
+       const detail=document.createElement('span');
+       detail.className='manual-reference';detail.textContent=reference;input.append(detail);
+     }
      input.focus();
      if(input.select)input.select();
      else{
@@ -325,7 +363,7 @@ function refreshConnectionPanel(agent){
  const panel=document.querySelector('[data-connection-id]');
  if(panel?.dataset.connectionId!==agent.id||panel.dataset.connectionState===stateLabel(agent))return;
  const checking=panel.querySelector('[data-check-agent]')===document.activeElement;
- panel.outerHTML=connectionPanel(agent);
+ panel.outerHTML=connectionPanel(agent,pilot());
  if(checking){
    const title=document.querySelector('.connection-panel h2');title.tabIndex=-1;title.focus({preventScroll:true});
  }
@@ -346,15 +384,8 @@ async function watchConnection(){
  }catch{ /* The manual check can display the API error. */ }
  finally{watchingConnection=false;}
 }
-setInterval(watchConnection,3000);
+
 window.addEventListener('hashchange',()=>void render(true));
-const phone=matchMedia('(max-width:720px)');
-function arrangeDesk(){
- const grid=document.querySelector('.grid'),rail=grid?.querySelector('.rail'),friends=grid?.querySelector('.friends');
- if(!friends||!rail)return;
- if(phone.matches)rail.insertBefore(friends,rail.querySelector('.privacy'));else grid.insertBefore(friends,rail);
-}
-phone.addEventListener('change',arrangeDesk);
 let readingAgentReceipt=false;
 async function ownerReceipt(r){
  const known=state.receipts.find(item=>item.id===r.id);
@@ -389,7 +420,7 @@ document.addEventListener('change',event=>{
   const output=$('chat-result');output.textContent='';delete output.dataset.command;delete output.dataset.receipt;delete output.dataset.recheck;void refreshAgentReceipt();
  }
 });
-setInterval(()=>{if(!document.hidden)void refreshAgentReceipt();},1500);
+
 // Poll public state only. Preserve a draft, an open receipt, and keyboard focus.
 async function refreshRequests(){
  const [rawView,id]=route(),view=rawView||'desk';
@@ -415,27 +446,33 @@ async function refreshRequests(){
     const copy=fresh.querySelector('[data-chat-choice="'+CSS.escape(summary.dataset.chatChoice)+'"]');
     if(copy)copy.parentElement.open=true;
   }
-  const controls='a[href],button[data-receipt],button[data-withdraw],button[data-decline],[data-chat-choice]';
+  const controls='a[href],button[data-receipt],button[data-withdraw],button[data-decline],button[data-copy-setup],[data-chat-choice]';
   const wasInside=current.contains(focus)&&focus.matches(controls);
   current.replaceWith(fresh);
   if(arrived.length)announce(arrived.length===1?'Decision receipt ready for '+arrived[0].friend+'.':'New decision receipts are ready.');
   else if(changedMeetings.length){const m=changedMeetings[0];announce(changedMeetings.length===1?'Meeting with '+m.friend+'. '+meetingStatus(m)+'.':'Meeting requests updated.');}
   if(focus?.isConnected&&focus!==document.body)focus.focus({preventScroll:true});
   else if(wasInside){
-    const control=[...fresh.querySelectorAll(controls)].find(e=>e.isEqualNode(focus));
+    const control=[...fresh.querySelectorAll(controls)].find(e=>
+      focus.dataset.copySetup?e.dataset.copySetup===focus.dataset.copySetup:e.isEqualNode(focus));
     (control||$('main').querySelector('h1'))?.focus({preventScroll:true});
   }
   return true;
  }catch(e){if(e.status===401)void render();}finally{polling=false;}
 }
-document.addEventListener('visibilitychange',refreshRequests);
-window.addEventListener('focus',refreshRequests);
+
 let idleDelay=1200;
 async function scheduleRefresh(){
  const changed=await refreshRequests();
  idleDelay=changed?1200:Math.min(5000,idleDelay*1.4);
  setTimeout(scheduleRefresh,idleDelay*(0.8+Math.random()*0.4));
 }
-setTimeout(scheduleRefresh,1200);
+function startUpdates(){
+ setInterval(watchConnection,3000);
+ setInterval(()=>{if(!document.hidden)void refreshAgentReceipt();},1500);
+ document.addEventListener('visibilitychange',refreshRequests);
+ window.addEventListener('focus',refreshRequests);
+ setTimeout(scheduleRefresh,1200);
+}
 void render();
 $('overlay').addEventListener('close',()=>{if(!$('overlay').open)$('dialog-body').replaceChildren();});

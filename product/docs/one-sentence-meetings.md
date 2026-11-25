@@ -82,7 +82,7 @@ The original agents keep their source credentials, contact addresses, local time
 
 ## OpenAI Dots
 
-On a deployment approved for access from ChatGPT, open **Agents → Link an agent → OpenAI Dots**. Prepare authorization and use the HTTPS MCP endpoint from that screen in a private ChatGPT plugin. Choose OAuth with the predefined public client ID `pocketvegas-dots` and the `pocketvegas` scope. Complete the authorization in PocketVegas using the connection’s pairing code. Enable the plugin for the dot and ask the dot to run `connection_status`. Verify the matching connection in **Agents**. PocketVegas binds access to that deployment’s `/mcp` resource, uses PKCE S256 and rotates the refresh token. The hosted plugin does not need an OpenAI API key or a calendar password. [Connect apps to a dot](https://learn.chatgpt.com/docs/dots/computers-and-apps) · [OpenAI plugin authentication](https://developers.openai.com/plugins/build/auth)
+Install a workspace-shared PocketVegas plugin or create a private ChatGPT plugin. Each owner authorizes their connection and verifies its ID from their dot. Follow [Install PocketVegas for a dot](operations.md#install-pocketvegas-for-a-dot).
 
 A hosted Dots connection exposes identity, friend and permitted configuration tools. The current Dots and Muse integrations have no trusted chat identity for decision or meeting tools. Review outcomes in the signed-in owner console. Choose a configured local connection as the receiving agent for private meetings. It holds the receiver’s decryption key and runs its private provider.
 

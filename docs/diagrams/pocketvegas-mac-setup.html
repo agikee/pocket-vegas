@@ -1,0 +1,228 @@
+<figure id="pv-mac-setup" aria-labelledby="pv-mac-title">
+  <style>
+    :root:has(> body > #pv-mac-setup:only-child) {
+      color-scheme: light dark;
+      background: Canvas;
+    }
+    body:has(> #pv-mac-setup:only-child) {
+      margin: 1rem;
+    }
+
+    #pv-mac-setup {
+      --pv-unit: var(--font-size-base, 1rem);
+      --pv-ink: var(--foreground, CanvasText);
+      --pv-canvas: var(--background, Canvas);
+      --pv-edge: color-mix(in srgb, var(--pv-ink) 28%, var(--pv-canvas));
+      --pv-muted: color-mix(in srgb, var(--pv-ink) 74%, var(--pv-canvas));
+      --pv-room: color-mix(in srgb, var(--viz-series-2, var(--pv-ink)) 9%, var(--pv-canvas));
+      --pv-receipt: color-mix(in srgb, var(--viz-series-1, AccentColor) 12%, var(--pv-canvas));
+      container: pv-architecture / inline-size;
+      margin: 0;
+      color: var(--pv-ink);
+      font-family: var(--font-sans, system-ui, sans-serif);
+      font-size: var(--pv-unit);
+      line-height: var(--line-height-normal, 1.5);
+    }
+
+    #pv-mac-setup * { box-sizing: border-box; }
+    #pv-mac-setup :is(h1, h2, h3, p, dl, dd) { margin: 0; }
+    #pv-mac-setup :is(h1, h2, h3, b, dt, .pv-flag) { font-weight: 500; }
+    #pv-mac-setup h1 { font-size: var(--font-size-h1, 1.7em); }
+    #pv-mac-setup h2 { font-size: var(--font-size-h2, 1.4em); }
+    #pv-mac-setup h3 { font-size: var(--font-size-h3, 1.25em); }
+    #pv-mac-setup :is(h1, h2, h3) { line-height: 1.25; }
+    #pv-mac-setup :is(h1, h2, h3, b) + p { margin-block-start: calc(var(--pv-unit) * .25); }
+    #pv-mac-setup .text-small {
+      font-size: var(--font-size-small, .875em);
+      line-height: var(--line-height-small, 1.45);
+    }
+    #pv-mac-setup code {
+      color: inherit;
+      font-family: var(--font-mono, ui-monospace, monospace);
+      overflow-wrap: anywhere;
+    }
+    #pv-mac-setup .pv-muted { color: var(--pv-muted); }
+    #pv-mac-setup .pv-system { margin-block-start: var(--pv-unit); }
+    #pv-mac-setup .pv-connector {
+      display: grid;
+      justify-items: center;
+      gap: calc(var(--pv-unit) * .25);
+      padding-block: calc(var(--pv-unit) * .45);
+      color: var(--pv-muted);
+      text-align: center;
+    }
+    #pv-mac-setup .pv-connector svg { display: block; flex: none; }
+    #pv-mac-setup .pv-hypervisor {
+      display: flex;
+      align-items: center;
+      gap: calc(var(--pv-unit) * .55);
+      text-align: start;
+    }
+    #pv-mac-setup .pv-linux {
+      border: 1px solid var(--pv-edge);
+      padding: var(--pv-unit);
+    }
+    #pv-mac-setup .pv-linux-head {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: calc(var(--pv-unit) * .25) var(--pv-unit);
+      border-block-end: 1px solid var(--pv-edge);
+      padding-block-end: calc(var(--pv-unit) * .75);
+    }
+    #pv-mac-setup .pv-lanes {
+      display: grid;
+      gap: var(--pv-unit);
+      margin-block-start: var(--pv-unit);
+    }
+    #pv-mac-setup .pv-lane { display: grid; align-content: start; min-inline-size: 0; }
+    #pv-mac-setup .pv-source {
+      text-align: center;
+      padding-block: calc(var(--pv-unit) * .45);
+      border-block-end: 1px solid var(--pv-edge);
+    }
+    #pv-mac-setup .pv-room {
+      display: grid;
+      grid-template-rows: auto 1fr auto;
+      background: var(--pv-room);
+      border: 1px solid var(--pv-edge);
+      padding: var(--pv-unit);
+    }
+    #pv-mac-setup .pv-copies {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+      gap: calc(var(--pv-unit) * .5);
+      align-items: center;
+      padding-block: calc(var(--pv-unit) * 1.35);
+      text-align: center;
+    }
+    #pv-mac-setup .pv-dialogue { display: grid; justify-items: center; gap: calc(var(--pv-unit) * .25); }
+    #pv-mac-setup .pv-room-footer {
+      border-block-start: 1px solid var(--pv-edge);
+      padding-block-start: calc(var(--pv-unit) * .65);
+    }
+    #pv-mac-setup .pv-service {
+      border-block-start: 1px solid var(--pv-edge);
+      padding-block-start: calc(var(--pv-unit) * .65);
+    }
+    #pv-mac-setup .pv-steps {
+      margin-block-start: calc(var(--pv-unit) * .55);
+    }
+    #pv-mac-setup .pv-steps div {
+      display: grid;
+      grid-template-columns: auto minmax(0, 1fr);
+      align-items: baseline;
+      gap: calc(var(--pv-unit) * .6);
+      border-block-end: 1px solid var(--pv-edge);
+      padding-block: calc(var(--pv-unit) * .45);
+    }
+    #pv-mac-setup .pv-receipt {
+      background: var(--pv-receipt);
+      text-align: center;
+      padding: calc(var(--pv-unit) * .65);
+    }
+    #pv-mac-setup .pv-receipt code { display: block; margin-block-start: calc(var(--pv-unit) * .25); }
+
+    @container pv-architecture (min-width: 36rem) {
+      #pv-mac-setup .pv-lanes {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        column-gap: calc(var(--pv-unit) * 1.25);
+        row-gap: 0;
+      }
+      @supports (grid-template-rows: subgrid) {
+        #pv-mac-setup .pv-lane {
+          grid-row: span 3;
+          grid-template-rows: subgrid;
+        }
+      }
+    }
+  </style>
+
+  <h1 id="pv-mac-title">PocketVegas on your Mac</h1>
+  <p class="text-small pv-muted">Local smoke test with two scripted agents</p>
+
+  <div class="pv-system">
+    <p class="pv-flag">Mac · Apple M5 Pro</p>
+    <p class="text-small pv-muted">macOS · Apple Virtualization framework</p>
+  </div>
+
+  <div class="pv-connector pv-hypervisor text-small">
+    <svg aria-hidden="true" width="12" height="24" viewBox="0 0 12 24" fill="none" stroke="currentColor" stroke-width="1.2">
+      <path d="M6 1v20m-4-4 4 4 4-4" />
+    </svg>
+    Nested virtualization
+  </div>
+
+  <section class="pv-linux" aria-labelledby="pv-linux-title">
+    <header class="pv-linux-head">
+      <div>
+        <h2 id="pv-linux-title">Lima runs an Ubuntu VM</h2>
+        <p class="text-small pv-muted">ARM64 Linux · <code>pocketvegas-fc</code></p>
+      </div>
+      <p class="text-small pv-muted"><code>/dev/kvm</code> available</p>
+    </header>
+
+    <div class="pv-lanes">
+      <section class="pv-lane" aria-label="Private conversation path">
+        <div class="pv-source">
+          <b>Test harness</b>
+          <p class="text-small pv-muted">Supplies one private note per copy</p>
+        </div>
+        <div class="pv-connector text-small">
+          Scoped context on a read-only drive
+          <svg aria-hidden="true" width="12" height="22" viewBox="0 0 12 22" fill="none" stroke="currentColor" stroke-width="1.2">
+            <path d="M6 1v18m-4-4 4 4 4-4"/>
+          </svg>
+        </div>
+        <div class="pv-room">
+          <header>
+            <h3>Firecracker microVM</h3>
+            <p class="text-small pv-muted">One private room · own Linux kernel</p>
+          </header>
+          <div class="pv-copies">
+            <b>Maya’s copy</b>
+            <div class="pv-dialogue">
+              <svg aria-hidden="true" width="52" height="14" viewBox="0 0 52 14" fill="none" stroke="currentColor" stroke-width="1.2">
+                <path d="M2 7h48M6 3 2 7l4 4m40-8 4 4-4 4"/>
+              </svg>
+              <span class="text-small pv-muted">Private chat</span>
+            </div>
+            <b>Alex’s copy</b>
+          </div>
+          <p class="pv-room-footer text-small">Loopback only · chat stays inside the room</p>
+        </div>
+      </section>
+
+      <section class="pv-lane" aria-label="Decision and receipt path">
+        <div class="pv-source">
+          <b>Maya’s and Alex’s original agents</b>
+          <p class="text-small pv-muted">Approve the question and candidate times</p>
+        </div>
+        <div class="pv-connector text-small">
+          Approved availability only
+          <svg aria-hidden="true" width="12" height="22" viewBox="0 0 12 22" fill="none" stroke="currentColor" stroke-width="1.2">
+            <path d="M6 1v18m-4-4 4 4 4-4"/>
+          </svg>
+        </div>
+        <div class="pv-service">
+          <h3>PocketVegas decision service</h3>
+          <p class="text-small pv-muted">Node.js · in-memory SQLite</p>
+          <dl class="pv-steps text-small">
+            <div><dt>At cutoff</dt><dd>Pick the first time both confirmed</dd></div>
+            <div><dt>At release</dt><dd>Return the same answer to both originals</dd></div>
+          </dl>
+          <div class="pv-connector" aria-hidden="true">
+            <svg width="12" height="22" viewBox="0 0 12 22" fill="none" stroke="currentColor" stroke-width="1.2">
+              <path d="M6 1v18m-4-4 4 4 4-4"/>
+            </svg>
+          </div>
+          <div class="pv-receipt">
+            <span class="text-small">Shared receipt</span>
+            <code>{"answer":"THU"}</code>
+          </div>
+        </div>
+      </section>
+    </div>
+  </section>
+</figure>

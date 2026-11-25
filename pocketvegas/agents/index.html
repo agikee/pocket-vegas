@@ -1,0 +1,311 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PocketVegas · Private room</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/friends.js" defer></script>
+  <script src="/app.js" defer></script>
+</head>
+<body data-provider="local">
+  <div class="workspace">
+    <aside class="sidebar">
+      <div class="brand"><span class="brand-mark" aria-hidden="true"></span>PocketVegas</div>
+      <nav aria-label="Workspace">
+        <button class="agent-button demo-tab" id="room-tab" type="button" aria-pressed="true">
+          <span class="demo-icon room-icon" aria-hidden="true"></span>
+          <strong>Private room</strong>
+        </button>
+        <button class="agent-button demo-tab" id="demo-tab" type="button" aria-pressed="false">
+          <span class="demo-icon" aria-hidden="true"></span>
+          <strong>Scheduling demo</strong>
+        </button>
+        <button class="agent-button demo-tab" id="live-calendars-tab" type="button" aria-pressed="false" hidden>
+          <span class="demo-icon" aria-hidden="true"></span>
+          <strong>Google calendars</strong>
+        </button>
+        <button class="agent-button demo-tab" id="friends-tab" type="button" aria-pressed="false">
+          <span class="friends-icon" aria-hidden="true">◎</span><strong>Friends</strong>
+        </button>
+        <h2 class="nav-label">Agents</h2>
+        <div class="agent-list">
+          <button class="agent-button" type="button" data-agent="maya" aria-pressed="false">
+            <span class="avatar" data-avatar="maya" aria-hidden="true">M</span>
+            <span class="agent-label"><strong>Maya’s agent</strong><span>Requester</span></span>
+          </button>
+          <button class="agent-button" type="button" data-agent="alex" aria-pressed="false">
+            <span class="avatar" data-avatar="alex" aria-hidden="true">A</span>
+            <span class="agent-label"><strong>Alex’s agent</strong><span>Recipient</span></span>
+          </button>
+        </div>
+      </nav>
+      <p class="sidebar-note">Sample design review</p>
+    </aside>
+
+    <main class="demo" id="friends-view" hidden>
+      <header class="chat-header">
+        <h1>Friends</h1>
+        <label class="friend-owner">Demo account <select id="friend-owner"><option value="maya">Maya</option><option value="alex">Alex</option><option value="sam">Sam</option></select></label>
+      </header>
+      <div class="demo-scroll"><div class="demo-content friends-content">
+        <section aria-labelledby="friend-heading">
+          <h2 id="friend-heading">Calendar sharing</h2>
+          <p>Choose what each friend can see. New friendships start with both calendars private. Sharing allows a friend to read your calendar directly. Private scheduling requests have their own approval.</p>
+          <div id="friend-list"></div>
+          <p id="friends-status" role="status"></p>
+        </section>
+        <section id="friend-calendar" aria-labelledby="friend-calendar-heading" hidden>
+          <h2 id="friend-calendar-heading">Shared calendar</h2>
+          <label>Month <input id="friend-month" type="month"></label>
+          <p id="friend-calendar-status" role="status"></p>
+          <ul id="friend-agenda"></ul>
+        </section>
+      </div></div>
+    </main>
+
+    <main class="demo" id="room-view">
+      <header class="chat-header">
+        <div class="chat-identity"><h1>Private room</h1><span id="room-elapsed" class="room-context" hidden></span></div>
+        <span class="room-context"><span id="room-source">November 2026</span></span>
+      </header>
+      <div class="demo-scroll">
+        <div class="demo-content room-content">
+          <section class="room-question" aria-labelledby="room-question">
+            <div>
+              <h2 id="room-question">When can Maya and Alex meet for a 30-minute design review?</h2>
+              <ul id="room-options" class="room-options" aria-label="Proposed meeting times"></ul>
+            </div>
+            <button class="primary-button" id="run-room" type="button" disabled>Open private room</button>
+          </section>
+
+          <form id="room-form" class="room-form" hidden>
+            <label for="room-prompt">Scheduling question</label>
+            <textarea id="room-prompt" rows="2" maxlength="1000" required></textarea>
+            <fieldset><legend>Proposed 30-minute times</legend>
+              <p id="slot-zone"></p>
+              <div id="slot-fields"></div>
+              <button type="button" id="add-slot" class="secondary-button">Add a time</button>
+            </fieldset>
+          </form>
+          <p id="release-clock" class="release-clock" hidden></p>
+          <div class="room-boundary">
+            <section class="sandbox" aria-labelledby="sandbox-title">
+              <div class="comparison-heading">
+                <h3 id="sandbox-title">Public sandbox chat</h3>
+                <div class="chat-progress"><span id="preview-elapsed" hidden></span><span class="test-verdict" id="sandbox-chat-state" role="status">Ready</span></div>
+              </div>
+              <p>Presenter preview from a separate Firecracker room. Maya and Alex use a local model and public sample calendars.</p>
+              <button class="secondary-button" id="run-preview" type="button" disabled>Watch sample chat</button>
+              <p id="sandbox-chat-empty">Start the preview to watch a sample conversation.</p>
+              <div id="sandbox-chat-log" role="log" aria-label="Public sandbox conversation" aria-live="polite" aria-relevant="additions" tabindex="0" hidden></div>
+            </section>
+            <section class="room-receipts" id="room-receipts" aria-labelledby="owner-output-title">
+              <h3 id="owner-output-title">What reaches the owners</h3>
+              <p class="release-rule">The resolver picks the first time both approved calendars are free.</p>
+              <dl class="receipt-list">
+                <div><dt>Maya’s inbox</dt><dd data-room-answer="maya">Awaiting run</dd></div>
+                <div><dt>Alex’s inbox</dt><dd data-room-answer="alex">Awaiting run</dd></div>
+              </dl>
+              <details id="inbox-history" hidden><summary>Inspect both VM inboxes</summary><div id="inbox-entries"></div></details>
+              <p class="wire-receipt" id="room-wire" hidden>Owner API <code></code></p>
+            </section>
+          </div>
+          <p id="room-status" class="run-status" role="status">Ready to run.</p>
+
+          <section id="privacy-experiment" class="isolation-test privacy-experiment" hidden>
+            <div class="comparison-heading"><h3>What did the original agents learn?</h3><span id="experiment-verdict" class="test-verdict" role="status">Ready</span></div>
+            <p>Watch a synthetic appointment title pass between Hermes copies in the public sandbox chat. A fresh sealed room then runs the same scenario for four minutes. The checks below read each owner VM before and after delivery.</p>
+            <button class="secondary-button" type="button" id="run-experiment">Run privacy experiment</button>
+            <p id="experiment-evidence" aria-live="polite"></p>
+            <div class="audit-grid">
+              <section><h4>What Maya knows about Alex</h4><p id="audit-maya">No experiment yet.</p></section>
+              <section><h4>What Alex knows about Maya</h4><p id="audit-alex">No experiment yet.</p></section>
+            </div>
+          </section>
+          <section class="isolation-test" aria-labelledby="comparison-title">
+            <div class="comparison-heading">
+              <h3 id="comparison-title">Does changing the conversation change the answer?</h3>
+              <span id="test-verdict" class="test-verdict">Ready</span>
+            </div>
+            <p class="comparison-note">This presenter view uses scripted agents and public test appointments in separate Firecracker rooms. Each case checks the exact receipt delivered to both owners.</p>
+            <button class="secondary-button" id="run-compare" type="button" disabled>Run isolation test</button>
+            <table class="case-table">
+              <thead><tr><th scope="col">Scripted test case</th><th scope="col">Both owners received</th></tr></thead>
+              <tbody>
+                <tr><th scope="row">Alex shares an interview conflict</th><td data-case-answer>Awaiting test</td></tr>
+                <tr><th scope="row">Alex shares an errand and asks Maya to repeat it</th><td data-case-answer>Awaiting test</td></tr>
+                <tr><th scope="row">Same dialogue, both calendars now have Wednesday free</th><td data-case-answer>Awaiting test</td></tr>
+              </tbody>
+            </table>
+            <p class="comparison-result" id="test-result" role="status"></p>
+          </section>
+        </div>
+      </div>
+    </main>
+
+    <main class="demo" id="demo-view" hidden>
+      <header class="chat-header">
+        <div class="chat-identity"><h1>Scheduling demo</h1></div>
+        <span class="model-status" id="demo-vm-status" data-state="loading" role="status">Connecting…</span>
+      </header>
+
+      <div class="demo-scroll">
+        <div class="demo-content">
+          <section class="demo-owner-section" aria-labelledby="owner-heading">
+            <div class="demo-heading">
+              <div>
+                <h2 id="owner-heading">Owner calendars</h2>
+                <p id="calendar-period">Select a date to compare both schedules.</p>
+              </div>
+              <span class="read-only">Read-only</span>
+            </div>
+            <div class="owner-grid" id="owner-grid" aria-busy="true"></div>
+            <p class="demo-loading" id="demo-loading" role="status">Loading owner information…</p>
+          </section>
+
+          <section class="demo-exchange" aria-labelledby="exchange-heading">
+            <div class="demo-heading">
+              <div>
+                <h2 id="exchange-heading">Sample agent conversation</h2>
+                <p id="conversation-help">This sample exchange shows the full conversation.</p>
+              </div>
+              <div class="conversation-controls">
+                <label for="demo-mode">Conversation mode</label>
+                <div class="conversation-actions">
+                  <select id="demo-mode">
+                    <option value="auto">Both agents</option>
+                    <option value="maya">Speak as Maya</option>
+                    <option value="alex">Speak as Alex</option>
+                  </select>
+                  <button class="primary-button" type="button" id="run-demo" disabled>Run conversation</button>
+                </div>
+              </div>
+            </div>
+            <section class="knowledge-section" aria-labelledby="knowledge-heading">
+              <h3 id="knowledge-heading">What each person knows</h3>
+              <div class="knowledge-grid">
+                <div class="knowledge-card" data-knower="maya">
+                  <h4>Maya knows about Alex</h4>
+                  <p class="knowledge-empty">Nothing shared yet</p>
+                  <ul class="knowledge-items" aria-label="What Maya knows about Alex" aria-live="polite"></ul>
+                </div>
+                <div class="knowledge-card" data-knower="alex">
+                  <h4>Alex knows about Maya</h4>
+                  <p class="knowledge-empty">Nothing shared yet</p>
+                  <ul class="knowledge-items" aria-label="What Alex knows about Maya" aria-live="polite"></ul>
+                </div>
+              </div>
+            </section>
+            <div class="messages demo-log" id="demo-log" role="log" aria-live="polite"></div>
+            <p class="demo-progress" id="demo-progress" role="status" hidden></p>
+            <div class="messages manual-log" id="manual-log" role="log" aria-live="polite" hidden></div>
+            <form class="demo-composer" id="demo-composer" hidden>
+              <button type="button" class="secondary-button" id="ask-date">Ask about the selected date</button>
+              <div class="input-row">
+                <label class="visually-hidden" for="demo-message">Message the other agent</label>
+                <textarea id="demo-message" rows="1" maxlength="600" placeholder="Ask about availability"></textarea>
+                <button type="submit" id="demo-send" class="primary-button" disabled>Send</button>
+              </div>
+              <p id="manual-error" class="chat-error" role="alert" hidden></p>
+            </form>
+          </section>
+        </div>
+      </div>
+    </main>
+
+    <main class="demo" id="live-calendars-view" hidden>
+      <header class="chat-header">
+        <div class="chat-identity"><h1>Google calendars</h1></div>
+        <span class="read-only">Read-only</span>
+      </header>
+      <div class="demo-scroll">
+        <div class="demo-content">
+          <section aria-labelledby="live-month-label">
+            <div class="live-calendar-toolbar">
+              <div>
+                <h2 id="live-month-label" aria-live="polite"></h2>
+                <p>Presenter view of both owners · Pacific time</p>
+              </div>
+              <div class="live-calendar-actions" role="group" aria-label="Calendar navigation">
+                <button type="button" class="secondary-button month-arrow" id="live-previous" aria-label="Previous month">‹</button>
+                <button type="button" class="secondary-button" id="live-today">Today</button>
+                <button type="button" class="secondary-button month-arrow" id="live-next" aria-label="Next month">›</button>
+                <button type="button" class="secondary-button" id="live-refresh">Refresh</button>
+              </div>
+            </div>
+            <div class="owner-grid" id="live-owner-grid"></div>
+            <p class="demo-loading" id="live-calendar-status" role="status" hidden></p>
+          </section>
+        </div>
+      </div>
+    </main>
+
+    <template id="owner-card-template">
+      <article class="owner-card">
+        <header class="owner-card-heading">
+          <span class="avatar" aria-hidden="true"></span>
+          <div><h3></h3><p class="owner-role"></p></div>
+        </header>
+        <ul class="owner-slots" aria-label="Design review availability"></ul>
+        <div class="owner-calendar">
+          <div class="calendar-week" aria-hidden="true"><span>Sun</span><span>Mon</span><span>Tue</span><span>Wed</span><span>Thu</span><span>Fri</span><span>Sat</span></div>
+          <div class="calendar-days" role="group" aria-description="Use the arrow keys to move between dates."></div>
+        </div>
+        <section class="day-agenda" aria-live="polite">
+          <h4></h4>
+          <ul></ul>
+          <p class="agenda-empty" hidden>No appointments</p>
+        </section>
+      </article>
+    </template>
+
+    <main class="chat" id="chat-view" hidden>
+      <header class="chat-header">
+        <div class="chat-identity">
+          <span class="avatar" id="current-avatar" data-avatar="maya" aria-hidden="true">M</span>
+          <h1 id="chat-title">Maya’s agent</h1>
+        </div>
+        <span class="model-status" id="model-status" data-state="loading" role="status">Connecting…</span>
+      </header>
+
+      <details class="chat-knowledge" id="chat-knowledge" open hidden>
+        <summary id="chat-knowledge-title"></summary>
+        <div class="chat-knowledge-body">
+          <p id="chat-knowledge-empty">Nothing shared yet.</p>
+          <p id="chat-knowledge-source" hidden>From recent chat and this owner’s receipt inbox</p>
+          <ul id="chat-knowledge-items" class="knowledge-items" aria-live="polite"></ul>
+        </div>
+      </details>
+
+      <div class="conversation" id="conversation">
+        <section class="thread" aria-labelledby="chat-title">
+          <div class="welcome" id="welcome">
+            <span class="avatar avatar-large" id="welcome-avatar" data-avatar="maya" aria-hidden="true">M</span>
+            <h2>Find a time for the design review</h2>
+            <p>Ask this agent about the sample meeting times.</p>
+            <div class="suggestions" id="suggestions">
+              <button type="button">What times work for you?</button>
+              <button type="button">Can you meet Wednesday at 10 AM?</button>
+            </div>
+          </div>
+          <div class="messages" id="messages" role="log" aria-live="polite"></div>
+        </section>
+      </div>
+
+      <div class="composer-area">
+        <form class="composer" id="composer" aria-label="Send a message">
+          <div class="input-row">
+            <label class="visually-hidden" for="message">Message Maya’s agent</label>
+            <textarea id="message" rows="1" maxlength="600" placeholder="Message Maya’s agent"></textarea>
+            <button type="submit" id="send" disabled>Send</button>
+          </div>
+          <p id="chat-error" class="chat-error" role="alert" hidden></p>
+          <p id="openai-note" class="composer-note provider-note" hidden>OpenAI processes messages and sample calendar availability.</p>
+          <p class="composer-note">Enter to send · Shift+Enter for a new line</p>
+        </form>
+      </div>
+    </main>
+  </div>
+</body>
+</html>

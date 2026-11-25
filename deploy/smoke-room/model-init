@@ -1,0 +1,41 @@
+#!/bin/busybox sh
+exec </dev/null >/dev/null 2>&1
+if [ ! -b /dev/vdb ]; then
+    /bin/busybox mount -t devtmpfs devtmpfs /dev
+fi
+/bin/busybox mount -t proc proc /proc
+/bin/busybox ip link set lo up
+
+set -- --ctx-size 4096
+runtime=/dev/vdc
+entry=/app/hermes-room.py
+if [ -f /app/public-hermes.py ] && [ -b /dev/vdb ]; then
+    runtime=/dev/vdb
+    entry=/app/public-hermes.py
+fi
+if [ -b "$runtime" ]; then
+    # The tool-free room uses Qwen's native ChatML format and a 4K local window.
+    set -- --alias room --ctx-size 4096 --no-jinja --chat-template chatml
+fi
+LD_LIBRARY_PATH=/opt/llama /opt/llama/llama-server \
+    --model /opt/model.gguf --host 127.0.0.1 --port 8080 "$@" \
+    --parallel 1 --threads 2 --n-gpu-layers 0 --cache-ram 0 --no-repack --no-warmup \
+    --no-webui --log-disable &
+model_pid=$!
+if [ -b "$runtime" ]; then
+    /bin/busybox mount -t ext4 -o ro "$runtime" /opt/hermes || exit 1
+    /bin/busybox mount -t tmpfs tmpfs /tmp || exit 1
+    export HOME=/tmp HERMES_HOME=/tmp/hermes PYTHONDONTWRITEBYTECODE=1
+    export PYTHONPATH=/opt/hermes/workspace:/opt/hermes/packages
+    /bin/busybox mkdir -p "$HERMES_HOME"
+    /bin/busybox printf 'model:\n  context_length: 4096\n' > "$HERMES_HOME/config.yaml"
+    cd /tmp
+    /opt/hermes/python/bin/python3 "$entry"
+else
+    /bin/node /app/pocketvegas/room/guest.mts
+fi
+kill "$model_pid" 2>/dev/null
+wait "$model_pid" 2>/dev/null
+
+# The supervisor removes the guest at the prearranged cutoff.
+exec /bin/busybox sleep infinity

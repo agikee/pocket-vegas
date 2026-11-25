@@ -1,0 +1,21 @@
+[Unit]
+Description=PocketVegas private room
+Requires=pocketvegas-inference.service
+After=pocketvegas-inference.service
+
+[Service]
+Type=oneshot
+DynamicUser=yes
+SupplementaryGroups=disk
+ExecStart=/usr/local/bin/node /opt/pocketvegas/pocketvegas/room/guest.mts
+TimeoutStartSec=600
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+DevicePolicy=closed
+DeviceAllow=/dev/vdb r
+StandardOutput=null
+StandardError=null
+
+[Install]
+WantedBy=multi-user.target

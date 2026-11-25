@@ -1,0 +1,10 @@
+[Unit]
+Description=PocketVegas resident Hermes scheduling agent
+[Service]
+ExecStart=/bin/bash %h/.local/share/pocketvegas/owner.sh
+WorkingDirectory=/tmp
+UMask=0077
+Restart=on-failure
+RestartSec=2
+[Install]
+WantedBy=default.target

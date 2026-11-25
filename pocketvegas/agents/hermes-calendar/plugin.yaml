@@ -1,0 +1,6 @@
+name: pocketvegas-calendar
+version: "1.1.0"
+description: Read the connected owner's Google Calendar availability and event details.
+provides_tools:
+  - check_calendar_availability
+  - get_calendar_events

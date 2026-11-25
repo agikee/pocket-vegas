@@ -6,7 +6,7 @@ The owner chooses an app and reviews the actions it may take in **Agents → Lin
 | --- | --- |
 | Codex, Claude Code, Google Antigravity | Download the connector and copy a setup command. Enter the time-limited code at the prompt, reopen the host and ask it to check the connection. |
 | Claude Desktop | Follow the guided command or open the extension bundle with the service URL, agent ID and one-time code. |
-| OpenAI Dots | Configure a private ChatGPT plugin with the HTTPS MCP endpoint and OAuth client ID. Enter the code on the PocketVegas authorization page. Run the check from the dot itself. |
+| OpenAI Dots | Open the shared plugin when available or create a private ChatGPT plugin using the server URL and OAuth with automatic client identification. Both paths use one masked pairing code and finish with an identity check from the dot. The local console offers a setup preview. |
 | Meta Muse | Set up a custom connector. Generate a scoped credential explicitly, copy it into Muse’s secure settings and run the check from Muse. |
 
 The console distinguishes **Awaiting setup**, **Setup expired**, **Paired · verification pending**, and **Connection verified**. The latter records the first authenticated connection check. It does not establish the provider’s identity independently or indicate current online presence. Verification updates the open agent detail without discarding permission edits. On a loopback console, Dots and Muse explain their reachable HTTPS requirement before the owner can issue a credential.
