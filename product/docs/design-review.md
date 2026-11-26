@@ -93,3 +93,7 @@ The landing page and owner console share a graphite canvas. Copper identifies Jo
 The designer checked all three sandbox views, signup, sign-in and the privacy notice at widths of 1280, 390 and 320 pixels. The checks included keyboard focus and reduced motion. Sampled text had at least 8.06:1 contrast on those screens. A separate check using a newly registered owner covered Desk, Agents, Friends, Requests and Settings at 1280 and 390 pixels. Sampled text on those screens had at least 7.30:1 contrast.
 
 For exhausted invitations and owner-wide limits, the design agent supplied inline messages that identify the affected action and how to recover. The signup screen preserves the existing invitation input and keyboard focus. If an invitation is revoked after an email arrives, final signup returns the owner to the invitation entry screen.
+
+## Dinner decisions and renewed processing consent
+
+On November 26, the designer inspected the production Settings and Requests views at 1440 × 900 and 390 × 844 with synthetic owner responses. A stale preference prompted a new choice, with neither required radio selected. Saving an explicit approval then displayed the active preference. John’s outgoing row and Jane’s incoming row both showed **Time agreed** and directed the owner to their agent for the local time. Both widths fit without horizontal scrolling. The agent qualification separately checked authorization, the two actual receipts and each host’s local-time answer.

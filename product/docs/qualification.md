@@ -244,3 +244,29 @@ The harness measures completion using the room supervisor's fourth turn and fini
 All 744 eligible conversations completed and delivered the agreed decision to both owners and both participating agents. The 24 withdrawals produced zero receipts. Every friendship made progress. Both concurrency limits were exercised in all four cases. The harness found zero foreign dialogue markers in delegate histories, receipt data, service logs or the database dump. Connection-wide agent feeds were empty. A quarantined restore matched all 744 receipt contents.
 
 The existing scheduler met the completion and visibility targets at both tested rates. The longest observed wait for any quiet pair was 1.62 seconds. A follow-up with slower and variable provider replies would measure how much these waits depend on turn duration.
+
+## Dinner decisions from an owner’s private source
+
+The release check starts with two new owners, one friendship, a directional invitation grant and two separately paired agents. Each owner independently renews an outdated processing preference. John asks “Find a time for dinner with Jane tomorrow.” The sender generates the proposal reference and encrypts candidate times for Jane. Jane’s synthetic owner-side availability program returns a different fictional appointment marker on every test run. The room model fixture can echo only what it actually receives from a seat.
+
+| Observation | What the release check inspects |
+| --- | --- |
+| Before Jane speaks | John’s delegate starts with empty dialogue. Its prompt and private position are identical whether Jane has a statement or not. |
+| Inside the room | Jane’s delegate receives her configured statement. When the fixture repeats it, John’s next turn includes it in the dialogue. |
+| After release | Both owner receipts contain exactly the agreed option and routing references. John’s and Jane’s connectors translate that option to the same instant in their own time zones. A repeated request in the same chat recovers the existing result. The service rejects a booking attempt. |
+| Storage and logs | The actual data dump is scanned during the room, before release, and after release. The parent process checks application and worker output. The disposable PostgreSQL server logs every SQL statement, including the encrypted notification. The private plaintext is absent from each checked surface. |
+| Next conversation | The same owners start a second room. Jane’s original record is still on her host and she has disabled sharing a statement. All four turns are checked for the first room’s marker. A different Codex chat cannot retrieve the decision. |
+
+Run the portable check with the following commands from `product/`. To exercise the installed native hosts, run the final command with Claude Code and Codex on PATH. It creates isolated profiles and uses loopback model responses. No external model credential is required.
+
+```sh
+npm ci
+npm test
+PV_DINNER_NATIVE=1 node --test test/dinner.test.js
+```
+
+The private Linux release check uses `PV_PRODUCT_IMAGE=<candidate> sh test/stage-hardening.sh`. The runner uses a disposable database, a read-only filesystem and a network namespace with only loopback. For the native variant, mount the Linux Codex and Claude Code executables read-only on its PATH and run the same native test inside the runner. [Agent setup and receiving-chat selection](one-sentence-meetings.md#find-a-dinner-time)
+
+On November 26, 2026, a clean checkout of revision `ab2a0cbf1b03` passed all 65 product tests and the separate native-host dinner check on macOS. The same revision passed all eight private Linux dinner, admission, recovery and capacity checks. A second run inside the same network-isolated ARM64 runner used Claude Code 2.1.322 for John and Codex CLI 0.167.0 for Jane. Its dinner scenario and all six room-policy checks passed. John submitted the original sentence through his registered MCP tool. Jane’s registered Codex chat retrieved the matching local time, while a fresh Codex chat returned an empty list. The test also upgraded the previous Claude hook configuration on the existing pairing.
+
+The private staging API, decision worker and room worker were pinned to the same tested image. All 135 staging owner IDs and 279 receipt IDs matched the pre-upgrade snapshot. The local and private HTTPS endpoints served the same connector (SHA-256 `3e32dfd6d22acfc34a1b0fff601169d0d9e9f1a917679262768d20111e86e547`). The private runner used synthetic source records and scripted model turns. External inference and first-time human use remain unmeasured.

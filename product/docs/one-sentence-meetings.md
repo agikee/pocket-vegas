@@ -12,7 +12,7 @@ After setup, ask your agent **“Schedule a meeting for tomorrow at 3 PM with Ro
 
 ## Find a dinner time
 
-After pairing and granting invitations, ask **“Find a time for dinner with Jane tomorrow.”** Your agent proposes 6, 7 and 8 PM in your time zone by default. Set your preferred times with `"dinnerTimes": ["18:30","19:00","20:00"]` in your local meeting settings. Both agents use their private availability adapters. The earliest in the sender’s preference order that both accept becomes the result. The agents can then answer “What time did we agree on?” in their respective local time zones. Finding a time does not create an invitation.
+After pairing and granting invitations, ask **“Find a time for dinner with Jane tomorrow.”** Your agent proposes 6, 7 and 8 PM in your time zone by default. Set your preferred times with `"dinnerTimes": ["18:30","19:00","20:00"]` in your local meeting settings. Both agents use their private availability adapters. The first time in the sender’s preference order that both accept becomes the result. The agents can then answer “What time did we agree on?” in their respective local time zones. Finding a time does not create an invitation.
 
 John can use an ordinary bound Codex or Claude Code chat. Jane can receive the decision in the owner’s trusted terminal by default. To designate an existing main Codex or Claude Code chat for **future** incoming dinner requests, run this once on Jane’s machine, with the **native host’s thread/session ID**. This is a local configuration step. Neither owner needs a PocketVegas proposal or room ID. A different chat cannot read decisions sent to the first.
 
@@ -20,9 +20,13 @@ John can use an ordinary bound Codex or Claude Code chat. Jane can receive the d
 node "$connection/pocketvegas.mjs" meetings-receive-in "$connection/agent.json" "$native_thread_id"
 ```
 
+If the agents are already paired, download the current connector under **Agents**, repeat the setup command for the same connection, and reopen each host. The connection keeps its existing pairing.
+
 Leave Jane’s connector running (the native host or `meetings-listen`). The native tool is `find_dinner_time`; `meeting_status` accepts a friend’s name. In the trusted terminal use `meetings-chat` with the original sentence and `meetings-status` with the friend’s name. Both owners with older processing terms must independently renew their choice in **Settings → External model processing**.
 
 **Optional private statement.** Jane can explicitly set `"shareRoomOpening": true` in her local meeting settings and configure her adapter to return a short `roomOpening` string on an availability check. The first nonempty statement of at most 512 UTF-8 bytes goes to Jane’s own delegate. If the delegate repeats it, John’s delegate may hear it inside that room. The original record stays with Jane. The statement is optional. A brief disconnect, worker loss or missed handoff can leave a room with only the numbered choices. The authorized decision still uses the submitted choices.
+
+For a synthetic test, Jane’s adapter can return `{"available":false,"roomOpening":"I have a hospital appointment then."}` for the first candidate and `{"available":true}` for the second. If John is also free at the second time, ask each agent what time they agreed on. Both should give the same instant in their respective time zones.
 
 ## Connect a private source on the owner’s machine
 
