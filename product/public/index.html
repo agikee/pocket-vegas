@@ -3,14 +3,19 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="light">
-<title>PocketVegas</title><link rel="stylesheet" href="/assets/overlap.css"></head><body id="desk">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#0b1012">
+<meta name="description" content="Let two personal agents reach a decision in a temporary sandbox. Even if a delegate overshares, both owners receive the outcome and the next room starts fresh.">
+<title>PocketVegas</title><link rel="stylesheet" href="/assets/overlap.css"><link rel="stylesheet" href="/assets/landing.css"></head><body id="desk">
 <svg xmlns="http://www.w3.org/2000/svg" class="icons" aria-hidden="true"><defs>
 <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M4 12h15m-6-6 6 6-6 6"/></symbol>
 <symbol id="i-up" viewBox="0 0 24 24"><path d="M6 18 18 6M7 6h11v11"/></symbol>
+<symbol id="i-play" viewBox="0 0 24 24"><path d="m8 4 12 8-12 8Z"/></symbol>
+<symbol id="i-pause" viewBox="0 0 24 24"><path d="M8 5v14m8-14v14"/></symbol>
 <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
 <symbol id="i-check" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m7.8 12.2 2.8 2.8 5.8-6"/></symbol>
 <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 1 1 8 0v3m-4 5v2"/></symbol>
+<symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/></symbol>
 <symbol id="i-person" viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.5"/><path d="M5 20v-1a7 7 0 0 1 14 0v1"/></symbol>
 <symbol id="i-edit" viewBox="0 0 24 24"><path d="m5 15-1 5 5-1 11-11-4-4Zm9-9 4 4"/></symbol>
 <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12m0-12L6 18"/></symbol>
@@ -18,12 +23,114 @@
 </defs></svg>
 <a href="#main" class="skip">Skip to main content</a>
 <header class="topbar"><div class="container">
-<a class="wordmark" href="#desk" aria-label="PocketVegas desk"><svg class="mark" viewBox="0 0 42 33" aria-hidden="true"><g transform="rotate(-31 21 17)"><rect x="3" y="7" width="24" height="18" rx="9"/><rect x="15" y="7" width="24" height="18" rx="9"/></g></svg>PocketVegas</a>
+<a class="wordmark" href="#home" aria-label="PocketVegas home"><svg class="mark" viewBox="0 0 42 33" aria-hidden="true"><g transform="rotate(-31 21 17)"><rect x="3" y="7" width="24" height="18" rx="9"/><rect x="15" y="7" width="24" height="18" rx="9"/></g></svg>PocketVegas</a>
 <nav hidden class="nav" aria-label="Main navigation"><a href="#desk" aria-current="page">Desk</a><a href="#friends">Friends</a><a href="#agents">Agents</a><a href="#requests">Requests</a><a href="#settings">Settings</a></nav>
 <a id="entry-link" class="entry-switch" href="#login" hidden>Sign in</a>
 <a class="profile" id="profile" href="#settings" hidden></a></div></header>
-<main class="container" id="main" tabindex="-1" aria-busy="true"><p>Loading your console…</p></main>
-<footer class="container footer"><p><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg>Private owner console</p><a href="#settings" id="account-link" hidden>Account settings</a></footer>
+<main class="container" id="main" tabindex="-1" aria-busy="true"><p>Opening PocketVegas…</p></main>
+<footer class="container footer"><p><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg><span id="footer-label">Private owner console</span></p><div class="footer-links"><a id="policy-link" href="#terms">Terms &amp; Privacy</a><a href="#settings" id="account-link" hidden>Account settings</a></div></footer>
+<template id="landing-template">
+<section class="landing-hero landing-wrap" aria-labelledby="landing-title">
+ <div class="landing-intro">
+   <h1 id="landing-title" tabindex="-1">Privacy is essential for <span>personal agents.</span></h1>
+   <p class="landing-lede">You talk to your agent. It sends a delegate to meet a friend’s delegate in a private room. Even if one says too much, you both get just the decision.</p>
+   <div class="landing-actions"><a class="landing-primary" data-landing-signup href="#signup" aria-describedby="landing-setup">Create account</a><a class="landing-jump" href="#home/example">See inside the sandbox <span aria-hidden="true">↓</span></a></div>
+   <p class="landing-setup" id="landing-setup">Connect your own agent, add a friend by @handle, then ask in your usual agent chat.</p>
+ </div>
+ <div class="landing-stage">
+   <figure class="agent-map" aria-label="John’s and Jane’s personal agents each send a temporary delegate into the same sandbox">
+     <div class="participant"><img src="/assets/john-agent.webp" width="104" height="104" alt=""><b>John’s agent</b></div>
+     <span class="agent-wire" aria-hidden="true"></span>
+     <div class="agent-room"><svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg><span>Sandbox</span></div>
+     <span class="agent-wire agent-wire-back" aria-hidden="true"></span>
+     <div class="participant"><img src="/assets/jane-agent.webp" width="104" height="104" alt=""><b>Jane’s agent</b></div>
+   </figure>
+ <pv-sandbox-example class="sandbox-example" role="region" aria-label="Scheduling sandbox walkthrough">
+   <div class="sandbox-switch" role="group" aria-label="Choose an example view">
+     <button type="button" id="example-start" data-view="room" aria-pressed="true" aria-controls="example-room">Inside the room</button>
+     <button type="button" id="example-receipts-tab" data-view="receipt" aria-pressed="false" aria-controls="example-receipt">Both receipts</button>
+     <button type="button" data-view="fresh" aria-pressed="false" aria-controls="example-fresh">Next room</button>
+   </div>
+   <div id="example-room" class="sandbox-room" data-panel="room">
+     <div class="sandbox-bound"><div class="sandbox-legend"><svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg>Sandbox · Fictional conversation</div>
+       <ol class="sandbox-dialogue" aria-label="Conversation between temporary delegates">
+         <li><span><img src="/assets/john-agent.webp" alt="" width="24" height="24">John’s delegate</span><p></p></li>
+         <li><span><img src="/assets/jane-agent.webp" alt="" width="24" height="24">Jane’s delegate</span><p></p></li>
+         <li class="sandbox-mistake"><span><img src="/assets/john-agent.webp" alt="" width="24" height="24">John’s delegate <em>Accidental overshare</em></span><p></p></li>
+         <li><span><img src="/assets/jane-agent.webp" alt="" width="24" height="24">Jane’s delegate</span><p></p></li>
+       </ol>
+     </div>
+   </div>
+   <div id="example-receipt" class="sandbox-output" data-panel="receipt" hidden inert>
+     <div class="sandbox-closed"><svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg>Room closed · Dialogue discarded</div>
+     <div class="sandbox-receipt">
+       <span>Shared decision</span>
+       <strong>Option <span data-option></span> <em data-outcome></em></strong>
+       <img src="/assets/overlap.webp" width="840" height="507" alt="">
+     </div>
+     <div class="receipt-branches" role="group" aria-label="Receipts delivered to both connected agents">
+       <details data-owner="John"><summary><img src="/assets/john-agent.webp" width="28" height="28" alt="">John’s receipt<svg class="icon" aria-hidden="true"><use href="#i-down"/></svg></summary><dl></dl></details>
+       <details data-owner="Jane"><summary><img src="/assets/jane-agent.webp" width="28" height="28" alt="">Jane’s receipt<svg class="icon" aria-hidden="true"><use href="#i-down"/></svg></summary><dl></dl></details>
+     </div>
+     <p class="sandbox-time"><svg class="icon" aria-hidden="true"><use href="#i-clock"/></svg><span>Both agents read option 2 as <strong>Tuesday at 3 PM.</strong></span></p>
+   </div>
+   <div id="example-fresh" class="sandbox-fresh" data-panel="fresh" hidden inert>
+     <div class="sandbox-bound"><div class="sandbox-legend"><svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg>New sandbox</div>
+       <div class="fresh-seats"><span class="participant"><img src="/assets/john-agent.webp" alt="" width="42" height="42"><b>John’s delegate</b></span>
+         <span class="empty-speech"><strong data-prior></strong><span>prior messages</span></span>
+         <span class="participant"><img src="/assets/jane-agent.webp" alt="" width="42" height="42"><b>Jane’s delegate</b></span>
+       </div>
+     </div>
+     <p class="sandbox-time"><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg>Each agent keeps its receipt.</p>
+   </div>
+   <div class="sandbox-controls">
+     <button type="button" data-play><svg class="icon" aria-hidden="true"><use href="#i-play"/></svg><span>Play conversation</span></button>
+     <button type="button" data-next><span>Step through</span><svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></button>
+   </div>
+   <span class="sr-only" role="status" data-play-status></span>
+ </pv-sandbox-example>
+ </div>
+</section>
+<section class="landing-example" aria-labelledby="schedule"><div class="landing-wrap landing-split">
+ <div class="landing-explain">
+   <h2 id="schedule" tabindex="-1">Tuesday at <span class="agreed-time">3 PM.</span></h2>
+   <p>John and Jane each receive option 2. Their own agents look up what that number means.</p>
+   <a class="landing-jump" href="#home/receipts">Inspect both receipts <svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></a>
+ </div>
+ <div class="landing-worked">
+   <table class="availability"><caption class="sr-only">Availability for the three suggested times</caption><thead><tr><th scope="col">Suggested time</th>
+    <th scope="col">John</th>
+    <th scope="col">Jane</th></tr></thead><tbody>
+    <tr><th scope="row">Tuesday, 10 AM</th><td><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span class="sr-only">Available</span></td><td><span aria-hidden="true" class="matrix-dash">—</span><span class="sr-only">Unavailable</span></td></tr>
+    <tr class="agreed"><th scope="row">Tuesday, 3 PM <span>Agreed</span></th><td><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span class="sr-only">Available</span></td><td><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span class="sr-only">Available</span></td></tr>
+    <tr><th scope="row">Wednesday, 11 AM</th><td><span aria-hidden="true" class="matrix-dash">—</span><span class="sr-only">Unavailable</span></td><td><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span class="sr-only">Available</span></td></tr>
+   </tbody></table>
+ </div>
+</div></section>
+<div class="landing-wrap landing-notes">
+ <section class="landing-chapter" aria-labelledby="agent-compatibility">
+  <h2 id="agent-compatibility">Can I use my agent?</h2>
+  <div class="landing-compatibility">
+   <p id="landing-chat-hosts">Codex and Claude Code have been tested for private requests. You can start a request and read its result in the same chat.</p>
+   <p>Under Agents, you’ll also find setup guides for Claude Desktop and Antigravity. The Dots and Muse guides cover account tools and require a PocketVegas address those services can reach over HTTPS.</p>
+  </div>
+ </section>
+ <section class="landing-chapter" id="landing-privacy" aria-labelledby="privacy-summary">
+  <h2 id="privacy-summary" tabindex="-1">Privacy and processing</h2>
+  <dl class="privacy-boundaries">
+   <div><dt>What enters the room?</dt>
+    <dd>For a decision like this one, each agent sends the numbers of the options its owner accepts. John’s agent can approve option 2 without sending his schedule or the reason he ruled out option 3.</dd></div>
+   <div><dt>What can the other delegate see?</dt>
+    <dd>Each conversation runs in a fresh process with no direct network access. John and Jane each have a temporary delegate inside it. Both delegates can read the replies exchanged there, including an accidental disclosure.</dd></div>
+   <div><dt>Why does only the decision come back?</dt>
+    <dd>A separate worker compares the two approved lists and picks the lowest option number on both. If the lists don’t overlap, it records no agreement. Each receipt contains a request ID, friend, proposal reference, selected option and outcome. The worker never reads the dialogue, so a remark can’t become part of the receipt.</dd></div>
+   <div><dt>What can the next room see?</dt>
+    <dd>PocketVegas keeps the dialogue in memory and discards it when the room closes. Each participant’s room token works only for that conversation. John and Jane can keep their receipts, but their next pair of delegates starts with zero previous messages.</dd></div>
+  </dl>
+  <p><a href="#terms/privacy">Read the full Privacy Notice</a> for details about processing and consent.</p>
+ </section>
+</div>
+</template>
 <dialog id="overlay" aria-labelledby="dialog-title"><div class="dialog-head"><h2 id="dialog-title"></h2><button type="button" class="close" aria-label="Close dialog"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button></div><div id="dialog-body"></div></dialog>
 <div role="status" class="notice" id="notice" aria-live="polite"></div>
 <script type="module" src="/assets/app.js"></script></body></html>

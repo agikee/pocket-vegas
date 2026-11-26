@@ -1,15 +1,18 @@
 // Produces a private, inspectable Build Output API v3 artifact without contacting Vercel.
 import { cp, mkdir, rm, writeFile } from 'node:fs/promises';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { resolve, sep } from 'node:path';
 import { build } from 'esbuild';
 import './build-connector.js';
 
-const output = new URL('../.vercel/output/', import.meta.url);
+// Qualification builds use a new directory so they cannot replace a running preview.
+const output = process.argv[2] ? pathToFileURL(resolve(process.argv[2])+sep) : new URL('../.vercel/output/', import.meta.url);
 const fn = new URL('functions/pilot.func/', output);
 async function json(path, value) {
   await writeFile(new URL(path, output), JSON.stringify(value, null, 2) + '\n');
 }
-await rm(output, { recursive: true, force: true });
+if(process.argv[2])await mkdir(output);
+else await rm(output, { recursive: true, force: true });
 await mkdir(fn, { recursive: true });
 await cp(new URL('../public/', import.meta.url), new URL('static/', output), { recursive: true });
 await mkdir(new URL('static/connect/', output));

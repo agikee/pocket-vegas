@@ -1,7 +1,8 @@
-import { createHash, timingSafeEqual } from 'node:crypto';
 import { ensure } from './input.js';
 
-const routes = new Set(['/notice', '/health', '/signup', '/login', '/logout', '/pair', '/me',
+const routes = new Set(['/ops/signup-health', '/notice', '/health', '/signup', '/login', '/logout', '/pair', '/me',
+  '/auth/google/start','/auth/google/pending','/auth/google/signup','/auth/google/link',
+  '/auth/email/start','/auth/email/open','/auth/email/pending',
   '/me/handle', '/consent', '/connector/status', '/connector/delegation', '/people/lookup',
   '/friends', '/friends/resolve', '/agents']);
 const record = /^\/(?:agents\/[\da-f-]+(?:\/(?:pairing|hosted))?|friends\/[\da-f-]+(?:\/(?:access|field))?)$/i;
@@ -10,14 +11,7 @@ export function checkPilotRoute(path, scoped) {
   ensure(!scoped && (routes.has(path) || record.test(path)), 404, 'unavailable_in_pilot');
 }
 
-const hash = value => createHash('sha256').update(value).digest();
-export function checkPilotBody(path, method, body, invite) {
-  if (path === '/signup' && method === 'POST') {
-    ensure(typeof invite === 'string' && invite.length >= 32, 503, 'signup_unavailable');
-    ensure(typeof body?.inviteCode === 'string' && timingSafeEqual(hash(body.inviteCode), hash(invite)), 403, 'invalid_invitation');
-    const { inviteCode, ...signup } = body;
-    return signup;
-  }
+export function checkPilotBody(path, method, body) {
   if (path.startsWith('/agents') && Array.isArray(body?.scopes)) {
     ensure(body.scopes.every(scope => ['friends', 'access'].includes(scope)), 400, 'unavailable_in_pilot');
   }

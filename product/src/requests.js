@@ -1,3 +1,4 @@
+import { chargeOwner } from './admission.js';
 import { scope,notice,ownerOnly } from './auth.js';
 import { ensure,uuid,fields,choice,current } from './input.js';
 import { row } from './db.js';
@@ -54,6 +55,7 @@ async function create(db,actor,b,timing,allowNew){
   await invitation(db,f.id,f.peer_id);
   const sender=await seat(db,actor.owner,actor.agent.id);
   await admit(db,actor.agent.id);
+  await chargeOwner(db,actor.owner,'conversation');
   const request=await row(db,`INSERT INTO pv.requests(key,friend,proposal,option_count,sender,recipient,agent_a,consent_a,expires_at)
     VALUES($1,$2,$3,$4,$5,$6,$7,$8,clock_timestamp()+$9*interval '1 second') RETURNING id`,
     [key,friend,proposal,count,actor.owner,f.peer_id,actor.agent.id,sender.consent_rev,timing.intakeSeconds]);

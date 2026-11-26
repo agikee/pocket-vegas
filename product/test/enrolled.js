@@ -16,13 +16,13 @@ export function seedLegacy(pool,agentId,kind,input,timing){
   });
 }
 
-export async function enrolled(t,timing={intakeSeconds:3600,decisionSeconds:4,releaseSeconds:4.4}){
+export async function enrolled(t,timing={intakeSeconds:3600,decisionSeconds:4,releaseSeconds:4.4},{nameA='Aster Finch',nameB='Robin Reed'}={}){
   const db=await cluster(t);
   const pools=Object.fromEntries(['api','decision','room','admin'].map(role=>[role,db.pool(role)]));
   const api=await service(t,pools.api,null,{timing});
   const marker='private-'+randomUUID();
   const a=client(api.origin),b=client(api.origin),third=client(api.origin);
-  const ownerA=await a.signup('Aster Finch'),ownerB=await b.signup('Robin Reed');await third.signup('Third account');
+  const ownerA=await a.signup(nameA),ownerB=await b.signup(nameB);await third.signup('Third account');
   const enroll=async(c,k)=>{
     const pending=await c.call('/agents','POST',{name:'Assistant '+k,scopes:['friends','requests','receipts']});
     const pair=await c.call('/pair','POST',{code:pending.pairingCode});return {id:pending.id,api:client(api.origin,pair.token)};

@@ -4,8 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { extname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-export async function pilotPreview() {
-  const output = new URL('../.vercel/output/', import.meta.url);
+export async function pilotPreview(output = new URL('../.vercel/output/', import.meta.url)) {
   const { default: handler } = await import(new URL('functions/pilot.func/index.mjs', output));
   const { routes } = JSON.parse(await readFile(new URL('config.json', output), 'utf8'));
   const headers = routes.find(route => route.headers).headers;

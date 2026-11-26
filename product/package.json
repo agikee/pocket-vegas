@@ -8,6 +8,7 @@
   },
   "scripts": {
     "build:pilot": "node bin/build-pilot.js",
+    "signup:invite": "node --env-file-if-exists=.env bin/copy-pilot-invite.js",
     "pilot:invite": "node --env-file=.local/neon-pilot/runtime.env bin/copy-pilot-invite.js",
     "pilot:local": "node --env-file=.local/neon-pilot/runtime.env bin/pilot-local.js",
     "db:up": "python3 bin/local-db.py up",
@@ -22,6 +23,8 @@
     "status": "python3 bin/local.py status",
     "bench": "node test/benchmark.js",
     "verify:openai": "node --env-file-if-exists=.env test/live-openai.js",
+    "verify:server-hardening": "node --test --test-concurrency=1 test/server-hardening.test.js test/room-capacity.js",
+    "preverify:server-hardening": "python3 bin/build-room.py",
     "verify:chat-isolation": "node --test test/conversation-hosts.js",
     "verify:codex": "node test/codex-host.js",
     "verify:two-host": "node test/two-host-pilot.js",
@@ -34,6 +37,7 @@
   "dependencies": {
     "@modelcontextprotocol/server": "2.4.0",
     "@vercel/functions": "3.11.3",
+    "jose": "6.2.18",
     "pg": "8.23.1",
     "quickjs-emscripten": "0.32.0",
     "zod": "4.6.7"

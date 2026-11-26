@@ -44,7 +44,7 @@ function authorizationPage(res,params,status=200){
     'Content-Security-Policy':"default-src 'none'; style-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self' "+callback});
   res.end(`<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="light"><title>Connect OpenAI Dots · PocketVegas</title>
+<meta name="color-scheme" content="dark"><meta name="theme-color" content="#0b1012"><title>Connect OpenAI Dots · PocketVegas</title>
 <link rel="stylesheet" href="/assets/overlap.css"></head><body class="host-authorization">
 <header class="topbar"><div class="container"><span class="wordmark"><svg class="mark" viewBox="0 0 42 33" aria-hidden="true">
 <g transform="rotate(-31 21 17)"><rect x="3" y="7" width="24" height="18" rx="9"/><rect x="15" y="7" width="24" height="18" rx="9"/></g></svg>PocketVegas</span></div></header>

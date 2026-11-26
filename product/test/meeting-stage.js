@@ -127,7 +127,8 @@ try {
   sender=await newSeat(root,'sender','claude-code','Aster');actors.push(sender);
   receiver=await newSeat(root,'receiver','codex','Robin');actors.push(receiver);
   for(const [seat,account] of [[sender,a],[receiver,b]]){
-    await seat.who.call('/me/handle','PUT',{handle:account.username});
+    const owner=await seat.who.call('/me');
+    await seat.who.call('/me/handle','PUT',{handle:account.username,previousHandle:owner.handle});
     await startSeat(seat,script,{privateCard:false});
   }
   await configure(sender,a,b,relay.base);await configure(receiver,b,a,dav);

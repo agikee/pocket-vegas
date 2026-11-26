@@ -1,3 +1,4 @@
+import { chargeOwner } from './admission.js';
 import { fields,string,uuid,ensure,bool,current,choice,strings,handle } from './input.js';
 import { row } from './db.js';
 import { digest,token,scope,ownerOnly } from './auth.js';
@@ -61,7 +62,10 @@ export async function friends(db,actor,method,id,action,b) {
     await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,1))',[pair]);
     const existing=await row(db,'SELECT id,state FROM pv.friendships WHERE least(sender,recipient)=least($1::uuid,$2::uuid) AND greatest(sender,recipient)=greatest($1::uuid,$2::uuid) FOR UPDATE',[actor.owner,p.id]);
     let fid=existing?.id;
-    if(!existing) fid=(await row(db,'INSERT INTO pv.friendships(sender,recipient) VALUES($1,$2) RETURNING id',[actor.owner,p.id])).id;
+    if(!existing){
+      await chargeOwner(db,actor.owner,'friend');
+      fid=(await row(db,'INSERT INTO pv.friendships(sender,recipient) VALUES($1,$2) RETURNING id',[actor.owner,p.id])).id;
+    }
     else if(existing.state==='declined') ensure(false,409,'request_closed');
     return describe(db,actor.owner,await relationship(db,actor.owner,fid));
   }

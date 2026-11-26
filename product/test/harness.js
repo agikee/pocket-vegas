@@ -55,7 +55,10 @@ export function client(origin,bearer) {
   const call=async(...args)=>{const r=await raw(...args);assert.equal(r.status,200,JSON.stringify(r));return r.data;};
   return {call,raw,signup:async(name,allow=true)=>{
     const n=await call('/notice');const email=randomUUID()+'@example.invalid',password=randomUUID();
-    const owner=await call('/signup','POST',{name,email,password,consentVersion:n.version,consentAllowed:allow});
+    const handle='owner_'+randomUUID().replaceAll('-','');
+    let owner=await call('/signup','POST',{name,email,password,handle,termsVersion:n.termsVersion,privacyVersion:n.privacyVersion,
+      agreementAccepted:true,consentVersion:n.version,consentAllowed:true});
+    if(!allow)owner=await call('/consent','PUT',{version:n.version,allowed:false,revision:owner.consent.revision});
     return {...owner,password};
   }};
 }

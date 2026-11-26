@@ -1,3 +1,5 @@
+import { signupHealth } from './signup-health.js';
+import { checkInvitation,invitationDigest } from './admission.js';
 import { checkPilotRoute, checkPilotBody, prunePilotLogins } from './onboarding.js';
 import { hostedRoute,createHostedCredential } from './hosted.js';
 import { dotsClientRegistry,sharedPluginLink } from './dots.js';
@@ -9,6 +11,8 @@ import { readFile } from 'node:fs/promises';
 import { resolve, extname } from 'node:path';
 import { database,productRoot,transaction,verifyRole } from './db.js';
 import { entry,identify,account,notice } from './auth.js';
+import { googleProvider,googleCallback,googleEntry } from './google-login.js';
+import { emailCookie,emailRoute,emailVerification,signupProof } from './email-verification.js';
 import { agentDelivery } from './requests.js';
 import { commands } from './commands.js';
 import { agents,pair,renewPairing } from './directory.js';
@@ -29,10 +33,14 @@ async function asset(path,res) {
   try {bytes=await readFile(resolve(productRoot,'public',file));} catch {throw new Problem(404,'not_found');}
   res.writeHead(200,{'Content-Type':types[extname(file)]});res.end(bytes);
 }
-export function createHandler({pool,origin,extra,timing,dotsPluginUrl,fetchDotsMetadata,mode='full',invite,clientAddress=req=>req.socket.remoteAddress}) {
+export function createHandler({pool,origin,extra,timing,dotsPluginUrl,fetchDotsMetadata,google,email,mode='full',operatorToken=process.env.PV_OPERATOR_HEALTH_TOKEN,requireInvite=process.env.PV_REQUIRE_SIGNUP_INVITE==='true',clientAddress=req=>req.socket.remoteAddress}) {
   ensure(['full','onboarding'].includes(mode),500,'invalid_mode');
   const pilot=mode==='onboarding';
+  const invitationRequired=pilot||requireInvite;
   const site=new URL(origin);
+  const verification=emailVerification(origin,mode,invitationRequired,email??{apiKey:process.env.PV_RESEND_API_KEY,from:process.env.PV_EMAIL_FROM,
+    required:process.env.PV_REQUIRE_EMAIL_VERIFICATION,dailyLimit:process.env.PV_EMAIL_DAILY_LIMIT});
+  const signIn=googleProvider(google??{clientId:process.env.PV_GOOGLE_CLIENT_ID,clientSecret:process.env.PV_GOOGLE_CLIENT_SECRET});
   const pluginLink=sharedPluginLink(dotsPluginUrl);
   const validateClient=dotsClientRegistry(fetchDotsMetadata);
   function withSetup(agent){
@@ -47,6 +55,8 @@ export function createHandler({pool,origin,extra,timing,dotsPluginUrl,fetchDotsM
       ensure(req.headers.host===site.host,400,'invalid_host');
       const url=new URL(req.url,origin);
       const scoped=hasRoomBearer(req);
+      if(req.method==='GET'&&url.pathname==='/api/v1/auth/google/callback'&&!req.headers.authorization)
+        return await googleCallback(signIn,pool,req,res,url,origin);
       if(!scoped && await hostedRoute(pool,req,res,url,origin,timing,validateClient))return;
       if(!scoped && req.method==='GET' && !url.pathname.startsWith('/api/v1/')) return await asset(url.pathname,res);
       ensure(url.pathname.startsWith('/api/v1/'),404,'not_found');
@@ -58,14 +68,31 @@ export function createHandler({pool,origin,extra,timing,dotsPluginUrl,fetchDotsM
         if(browser!==undefined || (!req.headers.authorization && path!=='/pair')) ensure(browser===origin,403,'origin_required');
       }
       const body=method==='GET'?undefined:await readBody(req);
-      const b=pilot?checkPilotBody(path,method,body,invite):body;
+      let b=pilot?checkPilotBody(path,method,body):body;
+      let inviteHash=null;
+      if(invitationRequired && method==='POST' && (path==='/auth/email/start'||path==='/auth/google/signup'||path==='/signup'&&!verification)){
+        inviteHash=invitationDigest(b?.inviteCode);
+        await checkInvitation(pool,inviteHash);
+        const {inviteCode,...rest}=b;
+        b=rest;
+      }
       let result;
       if(scoped)result=await transaction(pool,async db=>{
         const who=await roomActor(db,req,method!=='GET');
         checkRoomRoute(who,method,path,b);
         return {data:await agentRoute(db,who,method,path,b,timing)};
       });
-      else if(path==='/notice'&&method==='GET') result={data:pilot?{...notice,mode}:notice};
+      else if(path==='/ops/signup-health'&&method==='GET')result=await signupHealth(pool,verification,operatorToken,req.headers.authorization);
+      else if(path==='/notice'&&method==='GET') result={data:{...notice,...(pilot?{mode}:{}),...(signIn?{googleLogin:true}:{}),
+        ...(invitationRequired?{signupInvitation:true}:{}),...(verification?{emailSignup:verification.send?'verify':'unavailable'}:{})}};
+      else if(path.startsWith('/auth/email/')){
+        ensure(!req.headers.authorization,403,'owner_required');
+        result=await emailRoute(pool,verification,path,req,b,clientAddress(req),inviteHash);
+      }
+      else if(path.startsWith('/auth/google/')){
+        ensure(!req.headers.authorization,403,'owner_required');
+        result=await googleEntry(signIn,pool,req,origin,path,b,clientAddress(req),inviteHash);
+      }
       else if(pilot && path==='/health' && method==='GET')result={data:{mode,ready:true,check:'http'}};
       else if(path==='/health'&&method==='GET'){const health=await pool.query('SELECT pv.receipts_ready() AS ready');
         const ready=health.rows[0].ready;
@@ -77,7 +104,14 @@ export function createHandler({pool,origin,extra,timing,dotsPluginUrl,fetchDotsM
         result={status:ready?200:503,data:{ready}};}
       else if(['/signup','/login'].includes(path)&&method==='POST') {
         if(pilot)await prunePilotLogins(pool);
-        result=await entry(pool,path,b,clientAddress(req),origin);
+        const verifiedSignup=path==='/signup'&&verification;
+        ensure(!req.headers.authorization,403,'owner_required');
+        const proof=verifiedSignup?await signupProof(pool,verification,req,b?.draftId):null;
+        result=await entry(pool,path,b,clientAddress(req),origin,proof,inviteHash);
+        if(proof){
+          result.headers['Set-Cookie']=[result.headers['Set-Cookie'],emailCookie(origin,'')];
+          result.data.destination=proof.destination;
+        }
       }
       else if(pilot && path!=='/pair' && !req.headers.authorization && !req.headers.cookie)throw new Problem(401,'unauthenticated');
       else result=await transaction(pool,async db=>{
@@ -107,7 +141,7 @@ export function createHandler({pool,origin,extra,timing,dotsPluginUrl,fetchDotsM
     } catch(error) {
       const known=error instanceof Problem;
       if(!known) console.error('API request failed', /^[A-Z0-9]{5}$/.test(error?.code||'')?error.code:'internal');
-      if(error.status===429)res.setHeader('Retry-After','1');
+      if(error.status===429)res.setHeader('Retry-After',String(error.retryAfter||1));
       req.resume();res.writeHead(known?error.status:503,{'Content-Type':'application/json'});res.end(JSON.stringify({error:known?error.message:'temporarily_unavailable'}));
     }
   };
@@ -118,7 +152,7 @@ export function createApp(options){
 if(import.meta.main){
   const pool=database();await verifyRole(pool,'api');
   const port=Number(process.env.PV_PORT||4410);const origin=process.env.PV_ORIGIN||'http://127.0.0.1:'+port;
-  const app=createApp({pool,origin,dotsPluginUrl:process.env.PV_DOTS_PLUGIN_URL,mode:process.env.PV_MODE,invite:process.env.PV_ONBOARDING_INVITE});app.listen(port,process.env.PV_BIND||'127.0.0.1',()=>console.log('PocketVegas console '+origin));
+  const app=createApp({pool,origin,dotsPluginUrl:process.env.PV_DOTS_PLUGIN_URL,mode:process.env.PV_MODE});app.listen(port,process.env.PV_BIND||'127.0.0.1',()=>console.log('PocketVegas console '+origin));
   const stop=()=>{app.close(()=>void pool.end());};
   process.once('SIGINT',stop);process.once('SIGTERM',stop);
 }

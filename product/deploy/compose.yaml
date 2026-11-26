@@ -1,6 +1,6 @@
 name: pocketvegas-product
 x-product: &product
-  image: pocketvegas-product:qualification
+  image: ${PV_PRODUCT_IMAGE:-pocketvegas-product:qualification}
   build:
     context: ..
     dockerfile: deploy/Dockerfile

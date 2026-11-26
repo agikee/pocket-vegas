@@ -3,9 +3,11 @@
 set -eu
 umask 077
 src=$(pwd)
+mkdir -p "$src/.local"
 run=$(mktemp -d "$src/.local/room-soak-XXXXXXXX")
 project=$(basename "$run" | tr '[:upper:]' '[:lower:]')
-mkdir -p "$run/deploy" "$run/bin" "$run/test"
+mkdir -p "$run/deploy" "$run/bin" "$run/test" "$run/db"
+cp db/restore-quarantine.sql "$run/db/"
 cp deploy/db-init.sh "$run/deploy/"
 chmod 755 "$run/deploy/db-init.sh"
 cp bin/stage-env.py "$run/bin/"
@@ -15,7 +17,7 @@ sed 's/4443/4444/g' deploy/Caddyfile > "$run/deploy/Caddyfile"
 sed 's/4443/4444/g' deploy/compose.yaml > "$run/deploy/compose.yaml"
 cd "$run"
 env -u PV_OPENAI_API_KEY python3 bin/stage-env.py
-sed -i 's/4443/4444/g' .local/staging/api.env
+sed -i '/^PV_ORIGIN=/s/:4443$/:4444/' .local/staging/api.env
 cat > deploy/soak.yaml <<'YAML'
 services:
   room:
@@ -36,3 +38,5 @@ mkdir -p .local/staging/qualification
 docker compose exec -T tls cat /data/caddy/pki/authorities/local/root.crt > .local/staging/qualification/product-ca.crt
 python3 -u test/room-soak.py | tee qualification.log
 test -s result.json
+# Restore the eligible receipts from this run while its disposable database is available.
+python3 "$src/bin/restore-drill.py"

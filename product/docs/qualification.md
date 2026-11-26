@@ -181,3 +181,49 @@ Two fresh runs (`ee2b2b2aef2d` and `0fd24ede3175`) reproduced the same host outc
 The Dots OAuth transport has local protocol coverage. A real dot’s unattended receipt and booking remain unverified because there is no test account or approved provider-reachable endpoint. The hosted connection can verify its connection and manage allowed configuration. Decision and meeting tools require a trusted conversation binding. Private availability and scheduling require a configured owner-side connector.
 
 [Owner setup, Dots instructions and staging reproduction](one-sentence-meetings.md)
+
+## Scheduling conversation containment
+
+From `product/`, run `node --test test/sandbox-containment.test.js`. The check creates a disposable database and two synthetic accounts, pairs each agent, and starts a request through the same conversation-scoped API that the connectors use. Both accounts submit numbered choices. A scripted model reply introduces a fictional hospital appointment on the third turn, and the check confirms that the other delegate receives the line in the fourth turn.
+
+After the decision worker releases the result, the check reads both participating agents’ receipts and both signed-in owners’ receipts. It validates every field. Both sides get option 2 and the same references, with the other party named as the friend. The same two agents start a second room. Its first turn has zero previous messages, its later turns contain only its own dialogue, and its credentials cannot retrieve the first room’s receipt. A database dump is checked for the fictional appointment detail.
+
+The landing page replays the authored lines and displays the two recorded receipts and the observed opening message count. To refresh those public example values from a new disposable run, use `PV_RECORD_SANDBOX_EXAMPLE=1 node --test test/sandbox-containment.test.js`. The fixture is written only after the assertions pass. Ordinary test runs check the published example and leave the file alone.
+
+## Server admission, recovery and room capacity
+
+Run `npm run verify:server-hardening` from `product/`. The local release check uses real PostgreSQL, the HTTP API, disposable room guests and a scripted provider. Two agents sharing an owner hit the same daily limit. A different owner still admitted work. A verification send that lost its acknowledgment survived an API restart and produced one usable message in the disposable mailbox. A revoked invitation also prevented final signup after mailbox proof.
+
+The recovery fixture backed up a released receipt and an approved conversation, then disconnected the initiating agent and withdrew consent. Runtime connections to the restored clone were denied before quarantine. After quarantine the agent and seat tokens were rejected, the room produced zero model calls, and the signed-in owner read the original receipt.
+
+| Offered conversations in one burst | Peak sampled room slots | Peak sampled database connections | Room queue wait p95 | Participant receipt visibility p95 after scheduled release |
+| --- | --- | --- | --- | --- |
+| 8 | 3 | 14 | 834 ms | 41 ms |
+| 24 | 4 | 16 | 2,335 ms | 128 ms |
+
+Each tier deliberately killed one active room supervisor. Both independent friendships made progress, every other room finished, and both participants saw the agreed option for every request. The scripted provider detected zero foreign room phrases. Connection counts include local observers. The measurement is a short loopback burst and uses a scripted 40 ms reply delay. Use the private staging workload to characterize sustained traffic and the deployed network.
+
+### Private Linux server qualification, November 26, 2026 UTC
+
+All seven server checks passed on the four-vCPU ARM64 private staging VM with PostgreSQL 17 and the release image's Linux guest launcher. In the recovery test, a disposable clone deliberately retained an old login session. Quarantine failed and a room worker still could not connect. After the cleanup succeeded, the old agent and room tokens were rejected, no model call ran, and the owner could sign in again and read the historical receipt.
+
+| Concurrent requests offered | Peak active rooms | Peak database connections | Room queue wait p95 | Participant visibility p95 after scheduled release |
+| ---: | ---: | ---: | ---: | ---: |
+| 8 | 3 | 14 | 724 ms | 68 ms |
+| 24 | 4 | 16 | 2,375 ms | 155 ms |
+
+Each burst included one forced worker interruption. All other conversations completed four turns. No other room's marker appeared in a delegate prompt.
+
+Two ten-minute HTTPS runs each admitted 240 requests across two friendships. In each run, 227 rooms completed four turns, nine were withdrawn, two timed out, and a forced worker restart interrupted two. All 231 eligible decisions reached both owners and both room participants. Withdrawals produced zero receipts. The decision worker can release the participants' already-submitted selections when a room times out or its worker stops.
+
+| Sustained workload | First run | Final candidate |
+| --- | ---: | ---: |
+| Peak simultaneous guests | 4 | 4 |
+| Room queue wait p95 | 1,609 ms | 1,566 ms |
+| Guest startup p95 | 100 ms | 57 ms |
+| Highest reader p95 after scheduled release | 192 ms | 176 ms |
+| Private dialogue markers found outside their room | 0 | 0 |
+
+The checks covered delegate inputs, owner and agent receipts, connection-wide feeds, service logs and a database dump. Both runs finished with zero occupied slots, waiting room jobs, private answers or surviving guests. The final run's restore rehearsal matched all 231 receipt contents and served the recovered API after quarantine.
+
+Across 52 samples on the final run, the six candidate containers together peaked at 398 MiB of reported memory, and the database reached 20 connections including the observer. The highest observed individual guest RSS was 62.6 MiB. The workload ran against a scripted provider on the private VM; live provider latency, email delivery and public-network performance remain unmeasured. [Reproduction commands](operations.md#sandbox-policy-and-capacity)

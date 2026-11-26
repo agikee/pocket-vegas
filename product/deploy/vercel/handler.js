@@ -27,7 +27,7 @@ const db = {
 export default function serve(req, res) {
   handler ??= createHandler({
     mode: 'onboarding', origin: process.env.PV_ORIGIN, pool: db,
-    invite: process.env.PV_ONBOARDING_INVITE, dotsPluginUrl: process.env.PV_DOTS_PLUGIN_URL,
+    dotsPluginUrl: process.env.PV_DOTS_PLUGIN_URL,
     clientAddress(request) {
       const address = request.headers['x-vercel-forwarded-for'];
       return typeof address === 'string' && isIP(address) ? address : request.socket.remoteAddress;

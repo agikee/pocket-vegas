@@ -1,3 +1,4 @@
+import {issueInvitation} from '../src/admission.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
@@ -9,30 +10,34 @@ import { chromium } from 'playwright';
 import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { pilotPreview } from '../bin/pilot-local.js';
+import { pathToFileURL } from 'node:url';
 import { productRoot } from '../src/db.js';
 import { cluster, cleanup, client, listenPort } from './harness.js';
 
 test('built onboarding pilot pairs a real MCP client, enforces directional permissions and stays idle', async t => {
-  let origin, invite, seen = [];
+  let origin, invite, secondInvite, seen = [];
   const live = process.env.PV_VERIFY_NEON_PILOT === '1';
   if (live) {
     origin = process.env.PV_ORIGIN;
-    invite = process.env.PV_ONBOARDING_INVITE;
+    invite = process.env.PV_TEST_INVITATION_A;
+    secondInvite=process.env.PV_TEST_INVITATION_B;
+    assert.ok(secondInvite && secondInvite!==invite);
     assert.match(origin, /^http:\/\/127\.0\.0\.1:\d+$/);
     assert.ok(invite?.length >= 32);
   } else {
     const db = await cluster(t);
     const port = await listenPort();
     origin = 'http://127.0.0.1:' + port;
-    invite = randomUUID();
-    execFileSync(process.execPath, ['bin/build-pilot.js'], { cwd: productRoot });
+    invite=(await issueInvitation(db.pool('admin'))).code;
+    secondInvite=(await issueInvitation(db.pool('admin'))).code;
+    const output=join(db.dir,'preview');
+    execFileSync(process.execPath, ['bin/build-pilot.js',output], { cwd: productRoot });
     process.env.PV_ORIGIN = origin;
-    process.env.PV_ONBOARDING_INVITE = invite;
     const dbUrl = new URL('postgresql://pv_api_local@localhost/pocketvegas');
     dbUrl.searchParams.set('host', join(db.dir, 'socket'));
     dbUrl.searchParams.set('port', db.env.PV_DB_PORT);
     process.env.PV_API_DATABASE_URL = dbUrl.toString();
-    const server = await pilotPreview();
+    const server = await pilotPreview(pathToFileURL(output+'/'));
     server.on('request', req => seen.push(req.url));
     server.listen(port, '127.0.0.1');
     await once(server, 'listening');
@@ -52,17 +57,29 @@ test('built onboarding pilot pairs a real MCP client, enforces directional permi
   const errors = [];
   page.on('pageerror', err => errors.push(err.message));
   await page.clock.install();
+  await page.goto(origin);
+  const invitation=page.getByRole('link',{name:'Use an invitation',exact:true});
+  await invitation.waitFor();
+  assert.equal(await invitation.count(),1);
+  assert.equal(await page.getByText(/Private requests are unavailable on this installation/).isVisible(),true);
+  await page.getByRole('heading',{name:'Can I use my agent?'}).scrollIntoViewIfNeeded();
+  assert.equal(await page.getByText(/You can link Codex or Claude Code here/).isVisible(),true);
+  assert.equal(await page.getByText(/ask in your usual agent chat/).count(),0);
+  await invitation.click();
+  await page.getByLabel('Invitation code').waitFor();
   await page.goto(origin+'/#requests');
   await page.getByLabel('Your name',{exact:true}).fill('Pilot A');
   await page.getByLabel('Email',{exact:true}).fill(email);
   await page.getByLabel('Password',{exact:true}).fill(password);
-  await page.getByLabel('Keep external processing off').check();
+  await page.getByLabel('Public handle',{exact:true}).fill(handles+'a');
   await page.getByLabel('Invitation code').fill('wrong');
+  await page.getByRole('checkbox',{name:/I agree to the Terms of Service/}).check();
   await page.getByRole('button',{name:'Create account'}).click();
   await page.getByRole('alert').waitFor();
   assert.equal(await page.locator(':focus').getAttribute('name'), 'inviteCode');
   assert.equal(await page.getByLabel('Email',{exact:true}).inputValue(), email);
   await page.getByLabel('Invitation code').fill(invite);
+  await page.getByRole('checkbox',{name:/I agree to the Terms of Service/}).check();
   await page.getByRole('button',{name:'Create account'}).click();
   await page.getByRole('link',{name:'Link an agent'}).first().waitFor();
   await page.goto(origin+'/#requests');
@@ -75,7 +92,8 @@ test('built onboarding pilot pairs a real MCP client, enforces directional permi
   const a = client(origin), b = client(origin);
   await a.call('/login','POST',{email,password});
   const ownerB = await b.call('/signup','POST',{name:'Pilot B',email:handles+'b@example.invalid',
-    password:randomUUID(),handle:handles+'b',consentVersion:notice.version,consentAllowed:false,inviteCode:invite});
+    password:randomUUID(),handle:handles+'b',consentVersion:notice.version,consentAllowed:true,agreementAccepted:true,
+    termsVersion:notice.termsVersion,privacyVersion:notice.privacyVersion,inviteCode:secondInvite});
   const f = await a.call('/friends','POST',{handle:ownerB.handle});
   await b.call('/friends/'+f.id,'PUT',{revision:1,decision:'accepted'});
   assert.equal((await a.raw('/agents','POST',{name:'Extra',scopes:['requests']})).status,400);

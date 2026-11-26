@@ -42,6 +42,7 @@ with subprocess.Popen([*psql,'-d','pocketvegas'],stdin=subprocess.PIPE,stdout=su
         tx.stdin.close()
 subprocess.run([*db,'createdb','-U','pv_admin',clone],check=True)
 try:
+    sql('postgres',f'REVOKE CONNECT ON DATABASE {clone} FROM PUBLIC,pv_api,pv_room,pv_decision')
     with backup.open('rb') as stream:
         subprocess.run([*db,'pg_restore','--exit-on-error','-U','pv_admin','-d',clone],stdin=stream,check=True)
     assert sql(clone,fingerprint)==manifest
@@ -55,6 +56,11 @@ try:
       SELECT count(*) FROM expected FULL JOIN pv.decision_jobs j ON j.request_id=id WHERE id IS NULL OR request_id IS NULL""")
     assert mismatch=='0'
     assert sql(clone,"SELECT has_table_privilege('decision_login','pv.agents','select') OR has_table_privilege('api_login','pv.decision_jobs','select')")=='f'
+    quarantine=Path('db/restore-quarantine.sql').read_text()
+    subprocess.run([*psql,'-d',clone],input=quarantine,text=True,check=True)
+    if sql(clone,fingerprint)!=manifest:
+        raise RuntimeError('Receipt contents changed during quarantine')
+    sql('postgres',f'GRANT CONNECT ON DATABASE {clone} TO pv_api,pv_room,pv_decision')
     # Start a real loopback HTTP listener using the restored database and the API login.
     # Optional stdin contains only credentials for the synthetic qualification actors.
     container('api',"const variable='PV_API_DATABASE_URL';"+redirect+"""
@@ -70,10 +76,9 @@ try:
         const response=await fetch(origin+'/api/v1/notice');assert.equal(response.status,200);
         const fixture=JSON.parse(readFileSync(0,'utf8'));
         if(fixture.id){
-          for(const [token,status] of [[fixture.ownerAgent,200],[fixture.outsider,404]]){
+          for(const [token,status] of [[fixture.ownerAgent,401],[fixture.outsider,401]]){
             const result=await fetch(origin+'/api/v1/receipts/'+fixture.id,{headers:{Authorization:'Bearer '+token}});
             assert.equal(result.status,status);
-            if(status===200)assert.equal((await result.json()).id,fixture.id);
           }
         }
       } finally {await new Promise(resolve=>app.close(resolve));await pool.end();}

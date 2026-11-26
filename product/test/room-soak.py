@@ -120,6 +120,7 @@ with ThreadPoolExecutor(max_workers=6) as pool:
                 docker('kill','--signal','KILL',chosen);docker('start',chosen)
                 restarted=True
         time.sleep(.25)
+assert wave==60 and len(rooms)==240,('incomplete workload',wave,len(rooms))
 assert restarted and not pending
 print('Ten-minute admission window complete. Draining scheduled releases.',flush=True)
 release={i:float(t) for i,t in (line.split('|') for line in sql('SELECT id,extract(epoch FROM release_at) FROM pv.requests').splitlines())}

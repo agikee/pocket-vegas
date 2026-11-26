@@ -20,7 +20,7 @@ try {
   config = JSON.parse(await readFile(secrets, 'utf8'));
 } catch (err) {
   if (err.code !== 'ENOENT') throw err;
-  config = { endpoint: admin.hostname, password: randomBytes(32).toString('hex'), invite: randomBytes(32).toString('base64url') };
+  config = { endpoint: admin.hostname, password: randomBytes(32).toString('hex') };
   await writeFile(secrets, JSON.stringify(config), { mode: 0o600, flag: 'wx' });
 }
 if (config.endpoint !== admin.hostname || !/^[a-f0-9]{64}$/.test(config.password)) throw Error('Pilot credentials belong to another project');
@@ -53,6 +53,6 @@ const migration = spawnSync(process.execPath, ['bin/migrate.js'], {
 if (migration.status !== 0) throw Error('Pilot migration failed');
 await writeFile(resolve(dir, 'runtime.env'), [
   'PV_MODE=onboarding', 'PV_ORIGIN='+origin.origin, 'PV_API_DATABASE_URL='+url.toString(),
-  'PV_ONBOARDING_INVITE='+config.invite, '',
+  '',
 ].join('\n'), { mode: 0o600 });
 console.log('Pilot runtime role verified. Private settings saved in .local/neon-pilot/runtime.env');

@@ -28,33 +28,36 @@ test('owners claim handles, find each other, route and follow one meeting throug
     assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true,name);
     if(process.env.PV_CONSOLE_CAPTURE_DIR)await p.screenshot({path:join(process.env.PV_CONSOLE_CAPTURE_DIR,name+'.png'),fullPage:true});
   }
-  async function signup(p,name,handle=''){
-    p.on('pageerror',e=>errors.push(e.message));
-    await p.goto(api.origin);
-    await p.getByLabel('Your name',{exact:true}).fill(name);
-    if(handle){
-      await p.getByText('Choose my own handle (optional)',{exact:true}).click();
-      await p.getByLabel('PocketVegas handle').fill(handle);
-    }
-    await p.getByLabel('Email',{exact:true}).fill(randomUUID()+'@example.invalid');
-    await p.getByLabel('Password',{exact:true}).fill(randomUUID());
-    await p.getByLabel('Allow OpenAI processing',{exact:true}).check();
+  async function accept(p){
+    const agreement=p.getByRole('checkbox',{name:/I agree to the Terms of Service/});
+    await agreement.check();
     await button(p,'Create account').click();
   }
-  await signup(a,'Aster Finch');
+  async function signup(p,name,handle){
+    p.on('pageerror',e=>errors.push(e.message));
+    await p.goto(api.origin+'/#signup');
+    assert.equal(await p.getByRole('checkbox',{name:/I agree to the Terms of Service/}).isChecked(),false);
+    await p.getByLabel('Your name',{exact:true}).fill(name);
+    await p.getByLabel('Public handle',{exact:true}).fill(handle);
+    await p.getByLabel('Email',{exact:true}).fill(randomUUID()+'@example.invalid');
+    await p.getByLabel('Password',{exact:true}).fill(randomUUID());
+    await accept(p);
+  }
+  await signup(a,'Aster Finch','aster_finch');
   await heading(a,'Aster’s desk');
   await nav(a,'settings');
   const assigned=await a.locator('.handle-text').textContent();
-  assert.match(assigned,/^@pv_/);
-  await a.getByLabel('Claim a handle').fill('@aster');
-  await button(a,'Claim handle').click();
+  assert.equal(assigned,'@aster_finch');
+  await a.getByText('Change handle',{exact:true}).click();
+  await a.getByLabel('Public handle',{exact:true}).fill('@aster');
+  await button(a,'Save handle').click();
   await a.getByText('@aster',{exact:true}).waitFor();
   await signup(b,'Robin Reed','@ASTER');
-  await b.getByRole('alert').getByText(/already claimed/).waitFor();
-  assert.equal(await b.getByLabel('PocketVegas handle').evaluate(el=>el===document.activeElement),true);
+  await b.getByRole('alert').waitFor();
+  assert.equal(await b.getByLabel('Public handle',{exact:true}).evaluate(el=>el===document.activeElement),true);
   assert.equal(await b.getByLabel('Your name',{exact:true}).inputValue(),'Robin Reed');
-  await b.getByLabel('PocketVegas handle').fill('@Robin');
-  await button(b,'Create account').click();
+  await b.getByLabel('Public handle',{exact:true}).fill('@Robin');
+  await accept(b);
   await heading(b,'Robin’s desk');
 
   await nav(a,'friends');

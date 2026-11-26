@@ -3,26 +3,86 @@ import {canReceiveRequests,connectionPanel,hostName,hostSelect,hostNote,stateLab
 import {meetingList} from './requests.js';
 export const permissions={friends:'Manage friends and inspect permissions',access:'Change invitation permissions',requests:'Create and answer decision requests',receipts:'Read decision receipts'};
 const fieldNames={invite:'Request invitations'};
-function chooseHandle(signup=false){
-  const label=signup?'PocketVegas handle (optional)':'Claim a handle';
-  return field(label,'handle','text','maxlength="41" placeholder="@yourname" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="handle-help" '+(signup?'':'required'))+
-    '<p class="note field-help" id="handle-help">Choose a permanent handle friends can find. Use 3–40 letters, numbers or underscores, starting with a letter.'+(signup?' Leave blank to get an assigned handle.':'')+'</p>';
+function publicHandle(value='',signup=false){
+  return '<div class="field public-handle"><label for="public-handle">Public handle</label><div class="handle-input"><span aria-hidden="true">@</span>'+
+    '<input id="public-handle" name="handle" type="text" required maxlength="41" placeholder="yourname" autocomplete="off" autocapitalize="none" spellcheck="false" value="'+h(value)+'" aria-describedby="handle-help"></div>'+
+    '<p id="handle-help" class="note">'+(signup?'Friends can find you by this handle. You can change it in Settings. ':'')+'Use 3–40 letters, numbers or underscores. Start with a letter.</p></div>';
 }
 function personName(peer){
   return '<span class="person-name"><strong>'+h(peer.name)+'</strong>'+(peer.handle?'<small>@'+h(peer.handle)+'</small>':'')+'</span>';
 }
-export function signup(notice,login=false){
-  const creating=!login;
-  return heading(creating?'Create your account':'Welcome back')+
-    '<div class="entry-layout"><form class="entry-form" data-op="'+(creating?'signup':'login')+'">'+
-    '<div class="entry-fields">'+(creating?field('Your name','name','text','maxlength="70" autocomplete="name" required'):'')+
-    field('Email','email','email','autocomplete="username" required')+'</div>'+
-    (creating?'<div class="field password-field"><div class="password-label"><label for="new-password">Password</label><span class="note" id="password-help">At least 12 characters</span></div><input id="new-password" name="password" type="password" minlength="12" autocomplete="new-password" required aria-describedby="password-help"></div>':field('Password','password','password','autocomplete="current-password" required'))+
-    (creating?
-      (notice.mode==='onboarding'?field('Invitation code','inviteCode','password','required autocomplete="off" spellcheck="false"'):'')+
-      '<details class="handle-choice"><summary>Choose my own handle (optional)</summary>'+chooseHandle(true)+'</details>'+consent(notice):'')+
-    submit(creating?'Create account':'Sign in')+'</form>'+
-    '<aside class="entry-aside"><h2 class="panel-title">Connect your agent</h2><p>Your agent keeps your private information. Find friends by handle and choose who can send you requests.</p></aside></div>';
+export function policyAvailable(notice){
+  const populated=value=>typeof value==='string'&&value.trim().length>0;
+  return [notice.version,notice.termsVersion,notice.privacyVersion,notice.termsText,notice.text].every(populated)&&
+    Array.isArray(notice.privacyParagraphs)&&notice.privacyParagraphs.length>0&&notice.privacyParagraphs.every(populated);
+}
+function unavailablePolicy(){
+  return '<div role="alert" class="policy-failure"><p>The current terms and privacy notice are unavailable. Reload to try again.</p><button type="button" class="secondary" data-retry>Reload</button></div>';
+}
+export function emailStep(step,recipient=''){
+  const steps={
+    check:['Check your email','Delivery can take a few minutes. Check your inbox and spam folder. You can open the link on another device.', 'email-resend','Send another link'],
+    waiting:['Check your email','Open the PocketVegas verification link to continue. If you need another link, enter your email again.'],
+    verify:['Verify your email','Continue to choose a password and finish creating your account.', 'email-open','Verify and continue'],
+    switch:['Continue with another account?','You’re signed in to PocketVegas. Sign out to use this signup link.', 'email-switch','Sign out and continue'],
+    expired:['This link is no longer available','Request a new link to finish signing up. If you already created your account, you can sign in.'],
+  };
+  const [title,copy,op,action]=steps[step];
+  return heading(title)+'<div class="entry-form">'+(recipient?'<p class="google-identity"><strong>'+h(recipient)+'</strong></p>':'')+
+    '<p>'+h(copy)+'</p>'+(op?'<form data-op="'+op+'">'+submit(action)+'</form>':'')+
+    (step==='check'?'<p class="note" data-resend-status role="status"></p>':'')+
+    (step==='switch'?link('Keep using this account','desk'):link(['expired','waiting'].includes(step)?'Request a new link':'Use a different email','signup'))+'</div>';
+}
+export function signup(notice,login=false,google=null,status='',verifiedEmail=null){
+  const agreement='<div class="signup-agreement"><input type="checkbox" id="signup-agreement" name="agreementAccepted" required autocomplete="off" aria-label="I agree to the Terms of Service and Privacy Notice.">'+
+    '<span><label for="signup-agreement">I agree to the</label> <a id="signup-terms-link" href="#terms/service">Terms of Service</a> and <a id="signup-privacy-link" href="#terms/privacy">Privacy Notice</a>.</span></div>';
+  const emailStart=notice.emailSignup&&!verifiedEmail&&!login&&!google;
+  const title=google?.link?'Connect Google to your account':google||verifiedEmail?'Finish creating your account':login?'Welcome back':'Create your account';
+  const op=emailStart?'email-start':google?.link?'google-link':login?'login':'signup';
+  const start=notice.googleLogin&&!google&&!verifiedEmail?'<button type="button" class="google-login" data-google-start><img src="/assets/google-g.webp" width="20" height="20" alt="">Continue with Google</button><div class="auth-divider">or use email</div>':'';
+  const identity=google||verifiedEmail?'<p class="google-identity">'+(google?'Google account':'Verified email')+' <strong>'+h((google||verifiedEmail).email)+'</strong></p>':'';
+  const password=field('Password','password','password','autocomplete="current-password" required');
+  let form;
+  if(emailStart){
+    form=notice.emailSignup==='unavailable'?'<p role="status">Email signup is temporarily unavailable.</p>':
+      field('Email','email','email','autocomplete="email" maxlength="254" required')+
+      (notice.signupInvitation?field('Invitation code','inviteCode','password','required autocomplete="off" spellcheck="false"'):'')+
+      '<p class="note">You’ll choose your password after you verify your email.</p>'+submit('Email me a verification link');
+  }else if(google?.link){
+    form='<p>Enter your PocketVegas password to connect this Google account.</p>'+password+submit('Connect and sign in');
+  }else{
+    form='<div class="entry-fields">'+(!login?field('Your name','name','text','maxlength="70" autocomplete="name" value="'+h(google?.name||'')+'" required'):'')+
+      (!google&&!verifiedEmail?field('Email','email','email','autocomplete="username" required'):'')+'</div>';
+    if(login)form+=password+submit('Sign in');
+    else{
+      form+=publicHandle('',true);
+      if(!google)form+='<div class="field password-field"><div class="password-label"><label for="new-password">Password</label><span class="note" id="password-help">At least 12 characters</span></div>'+
+        '<input id="new-password" name="password" type="password" minlength="12" autocomplete="new-password" required aria-describedby="password-help"></div>';
+      if(notice.signupInvitation&&!verifiedEmail)form+=field('Invitation code','inviteCode','password','required autocomplete="off" spellcheck="false"');
+      form+=policyAvailable(notice)?agreement+submit('Create account'):unavailablePolicy();
+    }
+  }
+  return heading(title)+'<div class="entry-layout"><form class="entry-form" data-op="'+op+'"'+(google?' data-google-draft="'+h(google.draftId)+'"':'')+(verifiedEmail?' data-email-draft="'+h(verifiedEmail.draftId)+'"':'')+'>'+
+    (status?'<p role="status" class="auth-status">'+h(status)+'</p>':'')+start+identity+form+
+    (google?'<button type="button" class="text-button" data-google-start>Use a different Google account</button>':'')+'</form>'+
+    '<aside class="entry-aside"><h2 class="panel-title">Connect your agent</h2><p>Your agent keeps the private records it consults. You choose which agents can act for you and which friends can send requests.</p></aside></div>';
+}
+
+export function policyPage(notice,{returnTo='',signedIn=false}={}){
+  const destination=returnTo|| (signedIn?'settings':'signup');
+  const action=returnTo?'Back to signup':signedIn?'Back to Settings':'Go to signup';
+  const note=notice.mode==='onboarding'?'<p>Your processing permission applies to future conversations. Private requests are unavailable on this installation.</p>':'';
+  const title=heading('Terms & Privacy');
+  if(!policyAvailable(notice))return title+unavailablePolicy()+link(action,destination);
+  return title+
+    '<article class="policy-document"><section aria-labelledby="policy-terms"><h2 id="policy-terms" tabindex="-1">Terms of Service</h2>'+
+    '<p>'+h(notice.termsText)+'</p></section>'+
+    '<section aria-labelledby="policy-privacy"><h2 id="policy-privacy" tabindex="-1">Privacy Notice</h2>'+
+    notice.privacyParagraphs.map(paragraph=>'<p>'+h(paragraph)+'</p>').join('')+
+    '<h3>OpenAI processing</h3><p>'+h(notice.text)+'</p>'+note+
+    '</section>'+
+    '<p class="policy-versions">Terms version '+h(notice.termsVersion)+' · Privacy version '+h(notice.privacyVersion)+'</p>'+
+    '<div class="policy-actions">'+link(action,destination)+'</div></article>';
 }
 function friendTable(s,onFriends=false){
   const list=s.friends.filter(f=>f.state==='accepted');
@@ -91,7 +151,7 @@ export function friendsPage(s){
     '<input name="query" type="text" placeholder="@robin" required maxlength="41" autocomplete="off" autocapitalize="none" spellcheck="false"></label>'+
     '<div class="form-foot">'+submit('Find person')+'</div></form><div id="person-match" aria-live="polite"></div>';
   const own='<div class="your-handle"><h3 class="small-title">Your handle</h3><p class="handle-text">@'+h(s.me.handle)+'</p>'+
-    (!s.me.handleClaimed?link('Claim a personal handle','settings'):'')+
+    link('Change public handle','settings')+
     '<details class="request-details"><summary>Your share code</summary><code class="share-code">'+h(s.me.shareCode)+'</code></details></div>';
   const list='<section>'+friendTable(s,true)+'</section>';
   const invitations='<section><h2 class="panel-title">Friend requests</h2>'+
@@ -144,7 +204,17 @@ export function agentsPage(s,id,linking,selectedHost='codex'){
     '<details class="request-details" data-access-limits '+(a?.accessFriend?'open':'')+'><summary>Limits for sharing changes</summary><p class="note">Choose one friend and at least one permission this agent can change.</p>'+(!s.friends.some(f=>f.state==='accepted')?link('Connect with a friend','friends'):'')+'<label class="field">Friend<select name="target" aria-label="Friend"><option value="">Choose a friend</option>'+s.friends.filter(f=>f.state==='accepted').map(f=>'<option value="'+f.id+'" '+(a?.accessFriend===f.id?'selected':'')+'>'+h(friendLabel(f,s.friends))+'</option>').join('')+'</select></label>'+Object.entries(fieldNames).map(([k,v])=>check('field-'+k,v,a?.accessFields.includes(k))).join('')+'</details><div class="form-foot">'+(a?'<button type="button" class="secondary" data-disconnect="'+a.id+'">Disconnect</button>':'')+submit(a?'Save permissions':'Create pairing code')+'</div></form>';
 }
 export function settings(s){
-  return heading('Settings','Manage your account and privacy preferences.')+'<div class="columns settings-layout"><div class="stack"><section class="paper-panel"><h2 class="panel-title">Your PocketVegas handle</h2><p class="handle-text">@'+h(s.me.handle)+'</p>'+
-    (s.me.handleClaimed?'<p class="note field-help">Friends can find this handle across all your agents.</p>':'<form data-op="claim-handle">'+chooseHandle()+'<div class="form-foot">'+submit('Claim handle')+'</div></form>')+
-    '</section><form class="paper-panel" data-op="consent" data-revision="'+s.me.consent.revision+'"><h2 class="panel-title">External model processing</h2><p class="note">Saved preference: '+(s.me.consent.allowed?'On':'Off')+(s.me.consent.effectiveAt?' · '+h(time(s.me.consent.effectiveAt)):'')+'</p>'+consent(s.notice,s.me.consent.allowed?'on':'off')+'<div class="form-foot">'+submit('Save preference')+'</div></form></div><aside class="side"><h2 class="panel-title">Your account</h2><h3 class="small-title">'+h(s.me.name)+'</h3><p class="note">'+h(s.me.email)+'</p><button class="secondary" data-logout>Sign out</button></aside></div>';
+  const me=s.me,agreement=me.agreement;
+  return heading('Settings','Manage your account and privacy preferences.')+'<div class="columns settings-layout"><div class="stack"><section class="paper-panel"><h2 class="panel-title">Public handle</h2>'+
+    '<p class="handle-text" id="current-handle">@'+h(me.handle)+'</p><p class="note">Friends can use this handle to find you across your agents.</p>'+
+    '<details class="handle-editor"><summary>Change handle</summary><form data-op="change-handle" data-previous-handle="'+h(me.handle)+'">'+publicHandle(me.handleClaimed?me.handle:'')+
+    '<p class="note handle-retirement">After you change it, your previous handle is retired. Your friends and agent connections stay linked to your account.</p>'+
+    '<div class="form-foot">'+submit('Save handle')+'</div></form></details></section>'+
+    '<form class="paper-panel" data-op="consent" data-revision="'+me.consent.revision+'"><h2 class="panel-title">External model processing</h2>'+
+    '<p class="note">Saved preference: '+(me.consent.allowed?'On':'Off')+(me.consent.effectiveAt?' · '+h(time(me.consent.effectiveAt)):'')+'</p>'+
+    consent(s.notice,me.consent.allowed?'on':'off')+'<div class="form-foot">'+submit('Save preference')+'</div></form>'+
+    '<section class="paper-panel"><h2 class="panel-title">Terms &amp; Privacy</h2>'+
+    (agreement?'<p>Accepted '+h(time(agreement.acceptedAt))+'</p><p class="note policy-versions">Terms version '+h(agreement.termsVersion)+' · Privacy version '+h(agreement.privacyVersion)+'</p>':
+      '<p class="note">No signup agreement is recorded for this account.</p>')+
+    link('Read terms and privacy','terms')+'</section></div><aside class="side"><h2 class="panel-title">Your account</h2><h3 class="small-title">'+h(me.name)+'</h3><p class="note">'+h(me.email)+'</p><button class="secondary" data-logout>Sign out</button></aside></div>';
 }

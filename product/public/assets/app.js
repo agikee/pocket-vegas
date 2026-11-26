@@ -1,16 +1,39 @@
+import './sandbox-example.js';
 import {receiptLine,api,h,icon,link,field,submit,announce,modal,initials,message,empty} from './ui.js';
-import {signup,desk,friendsPage,friendDetail,agentsPage,settings,permissions,personMatch} from './views.js';
+import {signup,emailStep,policyPage,policyAvailable,desk,friendsPage,friendDetail,agentsPage,settings,permissions,personMatch} from './views.js';
 import {cloudUnavailable,connectionPanel,dotsPreview,hostName,hostNote,hostSubmitLabel,pairingBody,stateLabel,supportsAction} from './onboarding.js';
 import {requestsPage,commandFields,syncFriends,meetingStatus} from './requests.js';
 
 const $=id=>document.getElementById(id);
 let state={},generation=0,activeCommand=null,polling=false;
 let openDotsAfterLogin=false;
+let signupDraft=null;
+let verificationToken=null,emailRequest=null,resendTimer;
+function policyVersions(notice){
+ return JSON.stringify([notice.termsVersion,notice.privacyVersion,notice.version]);
+}
+function saveSignupDraft(form,returnFocus='signup-agreement'){
+ const values={};
+ for(const key of ['name','email','handle','password','inviteCode']){
+   if(form.elements[key])values[key]=form.elements[key].value;
+ }
+ const agreedVersions=form.elements.agreementAccepted?.checked?policyVersions(state.notice):null;
+ signupDraft={values,returnFocus,agreedVersions,google:form.dataset.googleDraft||null,email:form.dataset.emailDraft||null};
+}
+function forgetSignup(){
+ signupDraft=null;
+ const form=document.querySelector('[data-op="signup"]');
+ if(form)form.reset();
+}
+window.addEventListener('pagehide',()=>{forgetSignup();verificationToken=null;emailRequest=null;});
+window.addEventListener('pageshow',event=>{if(event.persisted)void render();});
 const pilot=()=>state.notice?.mode==='onboarding';
 let updatesStarted=false;
 const route=()=>location.hash.slice(1).split('/');
 const go=path=>{if(location.hash==='#'+path)void render();else location.hash=path;};
 function setIdentity(me){
+ const brand=document.querySelector('.wordmark');
+ brand.href=me?'#desk':'#home';brand.setAttribute('aria-label',me?'PocketVegas desk':'PocketVegas home');
  const entry=$('entry-link');entry.hidden=!!me;
  const login=route()[0]==='login';entry.href=login?'#signup':'#login';entry.textContent=login?'Create account':'Sign in';
  document.querySelector('.nav').hidden=!me;$('profile').hidden=!me;$('account-link').hidden=!me;
@@ -38,14 +61,29 @@ async function loadDecisions(previous={}){
 }
 async function render(focus=false){
  const stamp=++generation,main=$('main');main.setAttribute('aria-busy','true');
+ if(location.hash==='#signup/terms')history.replaceState(null,'','#terms');
+ const [destination,section,fragmentToken]=route();
+ verificationToken=destination==='signup'&&section==='verify'&&/^[\w-]{43}$/.test(fragmentToken||'')?fragmentToken:null;
+ if(destination!=='signup'||section!=='check')emailRequest=null;
+ clearTimeout(resendTimer);
+ if(destination!=='signup'&&destination!=='terms')forgetSignup();
+ const details=main.querySelector('[data-op="signup"]');
+ if(destination==='terms'&&details){
+   const returnFocus=section==='service'?'signup-terms-link':section==='privacy'?'signup-privacy-link':'policy-link';
+   saveSignupDraft(details,returnFocus);
+ }
  if($('overlay').open)$('overlay').close();
  try{
   const [notice,me]=await Promise.all([api('/notice'),api('/me').catch(e=>{if(e.status===401)return null;throw e;})]);
-  let [view='desk',id,host]=route();view=view||'desk';
+  if(stamp!==generation)return;
+  let [view,id,host]=route();view=view||(me?'desk':'home');
+  if(me&&view==='home'){history.replaceState(null,'','#desk');view='desk';id=undefined;}
   const onboarding=notice.mode==='onboarding';
   if(onboarding && view==='requests'){history.replaceState(null,'','#desk'); view='desk'; id=undefined;}
   let next={me,notice};
-  if(me){
+  if(me)forgetSignup();
+  const openingSignupLink=view==='signup'&&section==='verify'&&!!verificationToken;
+  if(me&&view!=='terms'&&!openingSignupLink){
    const needsDecisions=!onboarding&&['desk','requests','signup','login'].includes(view);
    const [agents,friends,decisions]=await Promise.all([api('/agents'),api('/friends'),needsDecisions?loadDecisions():{meetings:[],requests:[],receipts:[]}]);
    next={...next,agents,friends,...decisions};
@@ -53,10 +91,68 @@ async function render(focus=false){
   if(stamp!==generation)return;
   state=next;setIdentity(me);
   document.querySelector('.nav a[href="#requests"]').hidden=onboarding;
-  if(!onboarding && !updatesStarted){startUpdates();updatesStarted=true;}
-  if(!me){
+  if(me && !onboarding && !updatesStarted){startUpdates();updatesStarted=true;}
+  const home=!me&&view==='home';
+  main.classList.toggle('landing',home);
+  $('footer-label').textContent=home?'PocketVegas':'Private owner console';
+  let restoredFocus,agreementChanged=false;
+  if(home){
+   main.replaceChildren($('landing-template').content.cloneNode(true));
+   if(onboarding){
+     main.querySelector('[data-landing-signup]').textContent='Use an invitation';
+     $('landing-setup').textContent='With an invitation, you can link an agent and manage friend permissions here. Private requests are unavailable on this installation.';
+     $('landing-chat-hosts').textContent='You can link Codex or Claude Code here to check your connection and manage the permissions you choose.';
+   }
+   restoredFocus=landingSectionTarget(section);
+  }else if(me&&openingSignupLink){
+   main.innerHTML=emailStep('switch',me.email);
+  }else if(view==='terms'){
+   main.innerHTML=policyPage(notice,{returnTo:signupDraft?.google?'signup/google':signupDraft?.email?'signup/email':signupDraft?'signup':'',signedIn:!!me});
+   if(section==='service')restoredFocus=$('policy-terms');
+   if(section==='privacy')restoredFocus=$('policy-privacy');
+  }else if(!me){
    if(view==='agents'&&id==='link'&&host==='dots')openDotsAfterLogin=true;
-   view=view==='login'?'login':'signup';main.innerHTML=signup(notice,view==='login');
+   view=view==='login'?'login':'signup';
+   if(view==='signup'&&destination!=='signup')history.replaceState(null,'','#signup');
+   const feedback={'invitation-needed':'This invitation code can’t be used. Request a new invitation to continue.','google-expired':'Your Google sign-in expired. Start again to continue.','google-cancelled':'Google sign-in was cancelled.','google-failed':'Google sign-in could not be verified. Please try again.','google-conflict':'This email already uses another sign-in. Use the original method to access your account.'};
+   let status=feedback[section]||'';
+   if(view==='signup'&&section==='email'){
+     try{next.verifiedEmail=await api('/auth/email/pending');}
+     catch(error){
+       if(![404,410].includes(error.status))throw error;
+       if(stamp===generation)go('signup/expired');return;
+     }
+     if(stamp!==generation)return;
+   }else if(view==='signup'&&section==='google'){
+     try{next.google=await api('/auth/google/pending');}
+     catch(error){
+       if(stamp!==generation)return;
+       if(![404,409,410].includes(error.status))throw error;
+       view='login';status=feedback[error.status===409?'google-conflict':'google-expired'];
+       history.replaceState(null,'','#login');
+       setIdentity(null);
+     }
+     if(stamp!==generation)return;
+   }
+   if(view==='signup'&&section==='check'){
+     main.innerHTML=emailRequest?emailStep('check',emailRequest.body.email):emailStep('waiting');
+     if(emailRequest)updateResend();
+   }else if(view==='signup'&&['expired','verify'].includes(section)){
+     main.innerHTML=emailStep(section==='verify'&&verificationToken?'verify':'expired');
+   }else main.innerHTML=signup(notice,view==='login',next.google,status,next.verifiedEmail);
+   if(signupDraft&&(signupDraft.google!==(next.google?.draftId||null)||signupDraft.email!==(next.verifiedEmail?.draftId||null)))signupDraft=null;
+   if(view==='signup'&&signupDraft&&!next.google?.link){
+     const form=main.querySelector('[data-op="signup"]');
+     for(const [name,value] of Object.entries(signupDraft.values)){
+       if(form.elements[name])form.elements[name].value=value;
+     }
+     if(signupDraft.agreedVersions){
+       agreementChanged=signupDraft.agreedVersions!==policyVersions(notice);
+       if(form.elements.agreementAccepted)form.elements.agreementAccepted.checked=!agreementChanged;
+     }
+     restoredFocus=$(signupDraft.returnFocus)||form.querySelector('[data-retry]');
+     signupDraft=null;
+   }
   }
   else {
    if(view==='signup'||view==='login')view='desk';
@@ -79,20 +175,39 @@ async function render(focus=false){
   }
   document.title=main.querySelector('h1')?.textContent+' · PocketVegas';
   if(focus){main.querySelector('h1')?.focus({preventScroll:true});scrollTo(0,0);}
- }catch(e){if(stamp===generation){state={};setIdentity(null);main.innerHTML=empty('Console unavailable',message(e),'<button class="secondary" data-retry>Try again</button>');}}
+  if(agreementChanged&&$('signup-agreement'))report(new Error('review_current_terms'),$('signup-agreement').form);
+  else if(restoredFocus){
+   restoredFocus.focus();
+   if(view==='terms'||home)restoredFocus.scrollIntoView({block:'start'});
+  }
+ }catch(e){if(stamp===generation){state={};setIdentity(null);main.classList.remove('landing');$('footer-label').textContent='Private owner console';main.innerHTML=empty('Console unavailable',message(e),'<button class="secondary" data-retry>Try again</button>');}}
  finally{if(stamp===generation)main.removeAttribute('aria-busy');}
 }
 function report(e,form){
- announce(message(e));
- if(form?.dataset.op==='login'&&e.message==='invalid_credentials'){
+ if(e.message==='invalid_invitation'&&form?.dataset.emailDraft){forgetSignup();go('signup/invitation-needed');return;}
+ if(e.message==='email_link_expired'){
+   forgetSignup();verificationToken=null;history.replaceState(null,'','#signup/expired');void render(true);return;
+ }
+ if(e.message==='email_account_changed'){
+   forgetSignup();void render();announce('The verified email changed. Review the address before continuing.');return;
+ }
+ if(e.message==='google_account_changed'){
+   forgetSignup();void render();announce('The selected Google account changed. Review the account and try again.');return;
+ }
+ if(e.message==='google_expired'){go('login/google-expired');return;}
+ if(e.message==='google_link_conflict'){go('login/google-conflict');return;}
+ const text=form?.dataset.op==='google-link'&&e.message==='invalid_credentials'?'That PocketVegas password did not match.':message(e);
+ announce(text);
+ if(['login','google-link'].includes(form?.dataset.op)&&e.message==='invalid_credentials'){
    form.elements.password.value='';form.elements.password.focus();
  }else if(e.status===401||e.message==='stale_revision'||e.message==='notice_changed'){void render();return;}
  if(form?.isConnected){
    let n=form.querySelector('[role="alert"]');
    if(!n){n=document.createElement('p');n.className='error-line';n.setAttribute('role','alert');form.append(n);}
-   n.textContent=message(e);
-   if(['invalid_invitation','invalid_handle','handle_taken'].includes(e.message)){
-     const input=e.message==='invalid_invitation'?form.elements.inviteCode:form.elements.handle||form.elements.query;
+   n.textContent=text;
+   if(['invalid_invitation','invalid_handle','handle_taken','stale_handle','agreement_required','review_current_terms','registration_unavailable','password_too_short'].includes(e.message)){
+     const names={invalid_invitation:'inviteCode',agreement_required:'agreementAccepted',review_current_terms:'agreementAccepted',registration_unavailable:'email',password_too_short:'password'};
+     const input=form.elements[names[e.message]||'handle']||form.elements.query;
      if(input){
        const disclosure=input.closest('details');if(disclosure)disclosure.open=true;
        n.id=input.name+'-error';
@@ -199,6 +314,7 @@ document.addEventListener('input',event=>{
 });
 document.addEventListener('change',event=>{
  const input=event.target;
+ if(input.name==='handle'&&['signup','change-handle'].includes(input.form?.dataset.op))input.value=input.value.trim().replace(/^@/,'');
  if(input.form?.dataset.op==='command'&&['agent','action'].includes(input.name)){
    if(input.name==='agent')input.form.querySelector('[data-command-fields]').innerHTML=commandFields(state,input.value);
    syncFriends(input.form,state);
@@ -213,17 +329,72 @@ document.addEventListener('change',event=>{
  }
  if(input.name==='access'&&input.checked&&input.form?.dataset.op==='agent')input.form.querySelector('[data-access-limits]').open=true;
 });
+function updateResend(){
+ const button=document.querySelector('[data-op="email-resend"] button');
+ if(!button||!emailRequest)return;
+ const remaining=emailRequest.retryAt-Date.now();
+ button.disabled=remaining>0;
+ const status=document.querySelector('[data-resend-status]');
+ status.textContent=remaining>0?(emailRequest.resent?'Another link requested. ':'')+'You can request another link after one minute.':'';
+ clearTimeout(resendTimer);
+ if(remaining>0)resendTimer=setTimeout(updateResend,remaining);
+}
 document.addEventListener('submit',async event=>{
  const form=event.target;if(!form.dataset.op)return;event.preventDefault();
  const button=event.submitter;if(button)button.disabled=true;
  const d=new FormData(form),op=form.dataset.op;const val=k=>String(d.get(k)??'');
  try{
-  if(op==='signup'||op==='login'){
-   const b={email:val('email'),password:val('password')};
-   if(op==='signup')Object.assign(b,{name:val('name'),consentVersion:state.notice.version,consentAllowed:val('consent')==='on'});
-   if(op==='signup'&&pilot())b.inviteCode=val('inviteCode').trim();
-   if(op==='signup'&&val('handle').trim())b.handle=val('handle').trim();
-   await api('/'+op,'POST',b);go(openDotsAfterLogin?'agents/link/dots':'desk');openDotsAfterLogin=false;return;
+  if(op==='email-start'||op==='email-resend'){
+   const body=op==='email-resend'?emailRequest?.body:{email:val('email').trim(),destination:openDotsAfterLogin?'agents/link/dots':'desk',
+     ...(form.elements.inviteCode?{inviteCode:val('inviteCode').trim()}:{})};
+   if(!body)return;
+   await api('/auth/email/start','POST',body);
+   if(!form.isConnected)return;
+   emailRequest={body,retryAt:Date.now()+60000,resent:op==='email-resend'};go('signup/check');return;
+  }
+  if(op==='email-open'){
+   await api('/auth/email/open','POST',{token:verificationToken});
+   if(form.isConnected){verificationToken=null;history.replaceState(null,'','#signup/email');await render(true);}return;
+  }
+  if(op==='email-switch'){
+   await api('/logout','POST',{});activeCommand=null;await render(true);return;
+  }
+  if(op==='signup'){
+   const input=form.elements.handle;
+   const candidate=input.value.trim().replace(/^@/,'');
+   if(!/^[a-z][a-z0-9_]{2,39}$/i.test(candidate)||/^pv_/i.test(candidate))throw new Error('invalid_handle');
+   const notice=state.notice;
+   if(!policyAvailable(notice))return;
+   if(!d.has('agreementAccepted'))throw new Error('agreement_required');
+   const body={name:val('name'),handle:candidate,consentVersion:notice.version,consentAllowed:true,
+     agreementAccepted:true,termsVersion:notice.termsVersion,privacyVersion:notice.privacyVersion};
+   if(form.dataset.googleDraft)body.draftId=form.dataset.googleDraft;
+   else if(form.dataset.emailDraft)Object.assign(body,{draftId:form.dataset.emailDraft,password:val('password')});
+   else Object.assign(body,{email:val('email'),password:val('password')});
+   if(form.elements.inviteCode)body.inviteCode=val('inviteCode').trim();
+   let completed;
+   try{completed=await api(form.dataset.googleDraft?'/auth/google/signup':'/signup','POST',body);}
+   catch(error){
+     if(!form.isConnected||route()[0]!=='signup')return;
+     if(error.message==='notice_changed'){
+       form.elements.agreementAccepted.checked=false;
+       saveSignupDraft(form);
+       await render();
+       const checkbox=$('signup-agreement');
+       if(checkbox)report(new Error('review_current_terms'),checkbox.form);
+       return;
+     }
+     throw error;
+   }
+   forgetSignup();go(completed.destination||(openDotsAfterLogin?'agents/link/dots':'desk'));openDotsAfterLogin=false;return;
+  }
+  if(op==='google-link'){
+   const completed=await api('/auth/google/link','POST',{password:val('password'),draftId:form.dataset.googleDraft});
+   go(completed.destination);openDotsAfterLogin=false;return;
+  }
+  if(op==='login'){
+   await api('/login','POST',{email:val('email'),password:val('password')});
+   go(openDotsAfterLogin?'agents/link/dots':'desk');openDotsAfterLogin=false;return;
   }
   if(op==='find-friend'){
    const query=val('query').trim();
@@ -244,7 +415,20 @@ document.addEventListener('submit',async event=>{
      return;
    }
   }
-  if(op==='claim-handle'){await api('/me/handle','PUT',{handle:val('handle').trim()});announce('Your personal handle is saved.');}
+  if(op==='change-handle'){
+   try{await api('/me/handle','PUT',{handle:val('handle').trim(),previousHandle:form.dataset.previousHandle});}
+   catch(error){
+     if(error.message==='stale_handle'&&form.isConnected){
+       const me=await api('/me');
+       if(!form.isConnected)return;
+       state.me=me;form.dataset.previousHandle=me.handle;
+       $('current-handle').textContent='@'+me.handle;
+     }
+     throw error;
+   }
+   announce('Your public handle is saved.');await render();
+   document.querySelector('.handle-editor summary')?.focus();return;
+  }
   if(op==='incoming-agent'){await api('/me/incoming-agent','PUT',{agentId:val('agent')||null});announce(val('agent')?'Receiving agent saved.':'Receiving agent cleared.');}
   if(op==='grant'){await api('/friends/'+form.dataset.id+'/access','PUT',{revision:Number(form.dataset.revision),invite:d.has('invite')});announce('Sharing permissions saved.');}
   if(op==='consent'){await api('/consent','PUT',{revision:Number(form.dataset.revision),version:state.notice.version,allowed:val('consent')==='on'});announce('Processing preference saved.');}
@@ -278,7 +462,22 @@ document.addEventListener('submit',async event=>{
 document.addEventListener('click',async event=>{
  const el=event.target.closest('button,a');if(!el)return;
  if(el.matches('.skip')){event.preventDefault();$('main').focus();return;}
+ if(el.matches('.landing-jump')&&el.hash===location.hash&&!event.ctrlKey&&!event.metaKey&&!event.shiftKey&&!event.altKey){
+   event.preventDefault();
+   focusLandingSection(route()[1]);
+   return;
+ }
  try{
+  if(el.hasAttribute('data-google-start')){
+   el.disabled=true;
+   try{
+    const entry=route()[0]==='login'?'login':'signup';
+    const destination=state.google?.destination||(openDotsAfterLogin?'agents/link/dots':'desk');
+    const start=await api('/auth/google/start','POST',{entry,destination});
+    location.assign(start.url);
+   }catch(error){el.disabled=false;report(error,el.form);}
+   return;
+  }
   if(el.matches('[data-add-friend]'))document.querySelector('input[name=query]')?.focus();
   if(el.dataset.sendHandle){
     el.disabled=true;
@@ -343,7 +542,11 @@ document.addEventListener('click',async event=>{
    const result=await api('/agents/'+a.id+'/pairing','POST',{revision:a.revision});
    await render();showPairing(result);return;
   }
-  if(el.matches('[data-retry]'))await render();
+  if(el.matches('[data-retry]')){
+    const details=el.closest('[data-op="signup"]');
+    if(details)saveSignupDraft(details);
+    await render();return;
+  }
   if(el.matches('.close'))$('overlay').close();
   if(el.matches('[data-logout]')){await api('/logout','POST',{});activeCommand=null;go('login');}
   if(el.dataset.decision){
@@ -355,7 +558,7 @@ document.addEventListener('click',async event=>{
     finally{if(el.isConnected)el.disabled=false;}
   }
   if(el.dataset.disconnect){const a=state.agents.find(a=>a.id===el.dataset.disconnect);confirmation('Disconnect '+a.name+'?','Its credential will stop working immediately.','Disconnect',async()=>{await api('/agents/'+a.id,'DELETE',{revision:a.revision});history.replaceState(null,'','#agents');});}
-  if(el.dataset.receipt){const r=state.receipts.find(r=>r.id===el.dataset.receipt);if(r)modal('Decision receipt','<dl class="receipt-details">'+[['Result',receiptLine(r)],['With',r.friend],['Proposal reference',r.proposal],['Receipt',r.id]].map(([k,v])=>'<div><dt>'+k+'</dt><dd>'+h(v)+'</dd></div>').join('')+'</dl>');}
+  if(el.dataset.receipt){const r=state.receipts.find(r=>r.id===el.dataset.receipt);if(r)modal('Decision receipt','<p class="receipt-note">Both participants receive the result. A temporary room’s dialogue stays off this receipt and is discarded when the room closes.</p><dl class="receipt-details">'+[['Result',receiptLine(r)],['With',r.friend],['Proposal reference',r.proposal],['Receipt',r.id]].map(([k,v])=>'<div><dt>'+k+'</dt><dd>'+h(v)+'</dd></div>').join('')+'</dl>');}
   if(el.dataset.decline||el.dataset.withdraw){const id=el.dataset.decline||el.dataset.withdraw,r=state.requests.find(q=>q.id===id);const action=el.dataset.decline?'decline':'withdraw';await api('/requests/'+id+'/approval','PUT',{revision:r.revision,decision:action});await render();}
  }catch(e){report(e);}
 });
@@ -385,7 +588,30 @@ async function watchConnection(){
  finally{watchingConnection=false;}
 }
 
-window.addEventListener('hashchange',()=>void render(true));
+function landingSectionTarget(section){
+ if(section==='example'||section==='receipts'){
+   const button=$(section==='receipts'?'example-receipts-tab':'example-start');
+   button.click();
+   return button;
+ }
+ if(section==='schedule'||section==='dinner')return $('schedule');
+ if(section==='privacy')return $('privacy-summary');
+ return null;
+}
+function focusLandingSection(section){
+ const target=landingSectionTarget(section)||$('landing-title');
+ target.focus({preventScroll:true});
+ if(target.id==='landing-title')scrollTo(0,0);
+ else target.scrollIntoView({block:'start'});
+}
+window.addEventListener('hashchange',()=>{
+ const [view,section]=route(),main=$('main');
+ if(main.classList.contains('landing')&&!main.hasAttribute('aria-busy')&&(!view||view==='home')){
+   focusLandingSection(section);
+   return;
+ }
+ void render(true);
+});
 let readingAgentReceipt=false;
 async function ownerReceipt(r){
  const known=state.receipts.find(item=>item.id===r.id);

@@ -17,13 +17,17 @@ with tempfile.TemporaryDirectory(prefix='pv-clean-',dir='/tmp') as tmp:
         if r.returncode:raise RuntimeError('Failed '+script+'\n'+r.stdout[-1200:])
         return r.stdout
     client=urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
-    def call(path,body=None):
-        req=urllib.request.Request(origin+'/api/v1'+path,data=json.dumps(body).encode() if body else None,headers={'Content-Type':'application/json','Origin':origin})
+    def call(path,body=None,method=None):
+        req=urllib.request.Request(origin+'/api/v1'+path,method=method,data=json.dumps(body).encode() if body else None,headers={'Content-Type':'application/json','Origin':origin})
         with client.open(req,timeout=5) as r:return json.load(r)
     try:
         run('up');assert run('status').count(' running')==3
         assert call('/health')['ready']
-        identity=call('/signup',{'name':'Clean setup','email':str(uuid.uuid4())+'@example.invalid','password':str(uuid.uuid4()),'consentVersion':call('/notice')['version'],'consentAllowed':False})
+        notice=call('/notice')
+        identity=call('/signup',{'name':'Clean setup','email':str(uuid.uuid4())+'@example.invalid','password':str(uuid.uuid4()),
+            'handle':'owner_'+uuid.uuid4().hex,'termsVersion':notice['termsVersion'],'privacyVersion':notice['privacyVersion'],
+            'agreementAccepted':True,'consentVersion':notice['version'],'consentAllowed':True})
+        call('/consent',{'version':notice['version'],'allowed':False,'revision':identity['consent']['revision']},method='PUT')
         first=(dest/'.local/services.json').read_text()
         run('up');assert first==(dest/'.local/services.json').read_text()
         run('down');assert run('status').count(' stopped')==3

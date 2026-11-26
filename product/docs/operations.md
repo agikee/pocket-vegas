@@ -4,7 +4,47 @@
 
 Run `npm run up` from `product/` with Node 24.12+, npm, Python 3 and PostgreSQL 16+ command-line tools available. The launcher installs locked dependencies, migrates a dedicated database and starts the API, room supervisor and decision worker. `npm run status` checks the three processes. `npm run down` stops them and preserves data. [Local console](http://127.0.0.1:4410)
 
+New visitors see a scheduling example explaining what their agents keep private and what both owners receive. Choose **Create account** to get started or **Sign in** to return. Opening the same address with an active session takes you straight to Desk.
+
 For model turns, set `PV_OPENAI_API_KEY` in the ignored `product/.env`. The room supervisor uses the OpenAI Responses API, model `gpt-6.1-terra`, reasoning effort `none`, and `store: false`. The key belongs only to the supervisor. Both owners must accept the current processing notice for a request to proceed. Withdrawing processor consent stops future model calls. Withdrawing the request itself before cutoff cancels its release.
+
+### Enable signup verification with Resend
+
+1. Add a sending domain or subdomain you own in Resend, publish its DNS records and wait for **Verified**. Turn off click tracking on the sending domain so email verification links reach PocketVegas directly. [Resend domain setup](https://resend.com/docs/dashboard/domains/introduction)
+2. Create a **Sending access** API key restricted to that domain. Put these values in the ignored `product/.env` locally, or in the API service's private environment when hosting. Supply a bare sender address on the verified domain. [Resend API keys](https://resend.com/docs/dashboard/api-keys/introduction)
+
+   ```dotenv
+   PV_RESEND_API_KEY=
+   PV_EMAIL_FROM=
+   ```
+
+3. Set `PV_ORIGIN` to the address where owners open the app. A link generated on loopback opens on that same machine. Use the public HTTPS origin for a hosted installation. Apply migrations with the release. Locally, run `npm run down` followed by `npm run up` from `product/` to reload configuration.
+4. In a signed-out browser, open **Create account**, enter your email, and open the verification link from your inbox. Choose **Verify and continue**, set your password and handle, accept the terms, and create the account. On invitation-only installations the invite is checked before sending the email.
+
+Password signup on a non-loopback installation requires email verification. If the sender is unavailable, new password signups wait. Existing owners can sign in as before. On loopback, adding either Resend setting enables the verification requirement. With both blank the development signup is available unless you set `PV_REQUIRE_EMAIL_VERIFICATION=true`.
+
+The signup link expires in 30 minutes. Opening the email or previewing the link does not create an account. A successful signup consumes all outstanding links for that address. Resend receives the fixed signup email and recipient address. Agent conversations and receipts are outside this email flow.
+
+The API allows one delivery attempt per address per minute, with additional ten-minute limits on requests per address and IP. `PV_EMAIL_DAILY_LIMIT` defaults to 100 distinct verification email reservations across all API instances sharing this database and resets at midnight UTC. Keep it within your Resend allowance.
+
+### Signup controls and operator checks
+
+Onboarding mode always requires an individual invitation. On the full service, set `PV_REQUIRE_SIGNUP_INVITE=true` for an invitation-only launch. Run `npm run signup:invite` once per person with the target administrator database connection in your private operator environment. The local default is the standalone product database. On macOS the command copies the private code to the clipboard and prints an ID. On other systems it writes the private code to stdout and the ID to stderr. Revoke an unused code with `npm run signup:invite -- revoke INVITATION_ID`. An invitation expires after seven days, binds to the first email verification request, and is redeemed in the account creation transaction. Previously shared invitation codes must be replaced before rollout.
+
+Each owner can start 256 conversations and send 20 new friend requests per UTC day across all paired agents. Retries of an already accepted request use the existing result. Replies, withdrawals and receipt reads remain available after the allowance is spent. The initial allowances count new actions from the migration onward. An operator can tune the shared ceilings in `pv.owner_daily_limits` without restarting the API. Drain the previous API version before admitting public traffic so every instance enforces the same policy.
+
+The Resend sender retries a lost acknowledgment with the identical payload and idempotency key. An uncertain response leaves the original signup link usable. After the one-minute cooldown, requesting another link for the same address and destination retries the unresolved message while it remains valid and the sending key is unchanged. The daily limit counts distinct reservations. Permanent rejection on the first attempt returns a delivery error. [Resend idempotency](https://resend.com/docs/dashboard/emails/idempotency-keys)
+
+Configure a separate secret of at least 32 random characters in `PV_OPERATOR_HEALTH_TOKEN` on the API and in the operator monitor. Send it as a Bearer token to `GET /api/v1/ops/signup-health` over HTTPS or loopback. This probe opens a database connection. Use the inexpensive public liveness check for frequent HTTP polling. The operator probe returns 503 if PostgreSQL, the required schema, or required sender settings are unavailable. It reports separate timestamps for the last provider acceptance, uncertain acknowledgment and rejection. Acceptance refers to Resend's API acknowledgment. The probe sends no email and returns no addresses or request IDs.
+
+### Enable Google sign-in
+
+1. In Google Auth Platform, create an OAuth client of type **Web application** for PocketVegas. Configure the audience and branding for your project. If the project is in testing, add the Google accounts you want to try as test users. [Google setup guide](https://developers.google.com/identity/gsi/web/guides/get-google-api-clientid)
+2. Add the exact authorized redirect URI `http://127.0.0.1:4410/api/v1/auth/google/callback`. For another installation, use its `PV_ORIGIN` followed by `/api/v1/auth/google/callback`.
+3. Put the client ID in `PV_GOOGLE_CLIENT_ID` and the client secret in `PV_GOOGLE_CLIENT_SECRET` in the ignored `product/.env`. For a hosted installation, use the API service’s private environment. Apply the product database migrations with the release.
+4. From `product/`, run `npm run down` and `npm run up` to reload local configuration. Open **Sign in → Continue with Google**. Both settings must be present for the button to appear.
+
+First-time owners choose a public handle and accept the current Terms and Privacy Notice. Invitation-only installations also ask for the invitation code. If the email already has a PocketVegas password, the owner enters it once to connect Google to the same account. Subsequent visits use the linked Google identity. The API requests `openid email profile`, verifies the Google ID token, and creates a PocketVegas session. Google credentials are used only for sign-in. [Google OpenID Connect documentation](https://developers.google.com/identity/openid-connect/openid-connect)
 
 ## Connect a personal agent
 
@@ -148,8 +188,30 @@ PostgreSQL coordinates four room slots across replicas, with a maximum of two pe
 
 Operators can query `SELECT * FROM pv.room_health()` with the room or administrator login for capacity, active sessions, eligible waiting jobs and oldest wait. The room worker's interval logs report aggregate turn counts, queue time, peak guest RSS and termination reasons. Durable copies of the room dialogue are outside the logging and delivery contracts.
 
-From the private staging VM, build the product image and run `sh test/start-room-soak.sh` from the product directory. The harness starts a separate loopback HTTPS deployment on port 4444 with a fresh database, two scripted room replicas, and an internal-only worker network. It runs ten minutes of admissions and allows the final release window to drain. The protected run directory under `.local/room-soak-*` contains aggregate results. The harness stops the isolated deployment after qualification.
+To qualify a candidate on private Linux, run the following from a copy of `product/` on a Docker host. Use a distinct image tag for each candidate.
+
+```sh
+export PV_PRODUCT_IMAGE="pocketvegas-product:private-$(date -u +%Y%m%d%H%M%S)"
+docker build -f deploy/Dockerfile -t "$PV_PRODUCT_IMAGE" .
+sh test/stage-hardening.sh
+sh test/start-room-soak.sh
+```
+
+The first check runs admission, simulated email retry, recovery, readiness and burst tests against the candidate's compiled guest launcher and server. The test container uses temporary PostgreSQL storage and has no external network access.
+
+The second check starts a separate loopback HTTPS deployment on port 4444 with a fresh database, two scripted room workers and an internal-only worker network. It admits 240 conversations over ten minutes, restarts a busy worker, and waits for the final scheduled release. It then restores the workload snapshot into a quarantined clone and checks the retained receipts before shutting down the temporary deployment. Read aggregate timings in `.local/room-soak-*/result.json`. The run directory also contains private test credentials and a protected database dump.
 
 ## Vercel and Neon onboarding pilot
 
 See the [pilot runbook](vercel-neon-pilot.md) for the loopback preview, restricted Neon login, worker-free Vercel build and qualification commands.
+
+### Restore gate for hosted conversations
+
+Before reopening hosted conversations after a recovery, start from a new isolated database and keep runtime traffic disconnected. A snapshot contains the access state at backup time. PocketVegas handles later revocations conservatively by invalidating all restored agent authority and requiring fresh owner consent and pairing.
+
+1. Create a fresh `pv_restore_<32 lowercase hex digits>` database. Remove `CONNECT` from `PUBLIC` and all API, decision and room roles before restoring any data. Confirm the API and workers still point at their previous database or are stopped. Use a separate administrator login.
+2. Restore the snapshot, apply current migrations, and run `psql -X -v ON_ERROR_STOP=1 -d "$RECOVERED_DATABASE" -f db/restore-quarantine.sql` from `product/` as the administrator. The transaction checks for active connections, runtime connectivity and the expected clone name. Before it commits, it checks for surviving sessions, credentials, consent, pending work and occupied slots. A failed check rolls back quarantine. Keep the clone offline until recovery passes.
+3. After successful quarantine, verify historical receipts and the empty decision and room queues. Only then grant runtime connections to the clone and qualify it with a newly authenticated owner. Prior sessions, agent and conversation credentials, pending signups, invitations and outstanding requests are invalidated. Accepted friends must re-enable invitation permissions. Participants retain access to their released receipts after signing in again.
+4. Run `npm run verify:server-hardening` on the candidate build before promoting a restored or first hosted conversation service. The command uses disposable local databases and a scripted provider. A platform point-in-time restore also needs the offline quarantine step before traffic is routed. Each provider's restore and promotion operation remains an operator action.
+
+The private staging `bin/check-backup.sh` rehearsal now performs this quarantine on its temporary restored database. It preserves the original staging data and the protected snapshot.

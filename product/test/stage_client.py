@@ -19,7 +19,10 @@ def call(client,path,method='GET',data=None,agent=None,expected=200):
     assert status==expected,(method,path,status)
     return json.loads(body)
 def signup(client,name):
-    data={'name':name,'email':str(uuid.uuid4())+'@example.invalid','password':str(uuid.uuid4()),'consentVersion':call(client,'/notice')['version'],'consentAllowed':True}
+    notice=call(client,'/notice')
+    data={'name':name,'email':str(uuid.uuid4())+'@example.invalid','password':str(uuid.uuid4()),'handle':'owner_'+uuid.uuid4().hex,
+          'termsVersion':notice['termsVersion'],'privacyVersion':notice['privacyVersion'],'agreementAccepted':True,
+          'consentVersion':notice['version'],'consentAllowed':True}
     status,body,headers=send_http(client,origin+'/api/v1/signup','POST',json.dumps(data).encode(),{'Origin':origin,'Content-Type':'application/json'})
     assert status==200 and '__Host-pv=' in headers['Set-Cookie'] and 'Secure' in headers['Set-Cookie']
     return json.loads(body)

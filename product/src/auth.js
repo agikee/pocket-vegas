@@ -1,4 +1,5 @@
 import { randomBytes, createHash, timingSafeEqual, scrypt } from 'node:crypto';
+import { useInvitation } from './admission.js';
 import { promisify } from 'node:util';
 import { fields,string,ensure,bool,current,handle,uuid } from './input.js';
 import { row, transaction } from './db.js';
@@ -6,6 +7,15 @@ const derive = promisify(scrypt);
 const options = {N:65536,r:8,p:1,maxmem:96*1024*1024};
 export const notice = Object.freeze({
   version:'openai-decisions-1',
+  termsVersion:'terms-2',
+  termsText:'Use PocketVegas with accounts and agents you are authorized to manage. Protect your password and pairing credentials. You choose which agents can act for you and which friends may send you requests. By accepting these terms at signup, you authorize the OpenAI processing described in the Privacy Notice. You can withdraw that permission in Settings.',
+  privacyVersion:'privacy-3',
+  privacyParagraphs:[
+    'PocketVegas stores your account information, public handle, agent connections, friendships, permissions and agreement records. Other owners can find your name and public handle by searching for your handle. When you change your handle, PocketVegas reserves the previous name to prevent reassignment.',
+    'If you choose Google sign-in, Google shares your account identifier, verified email and profile name with PocketVegas. PocketVegas uses the identifier to recognize you when you return. Your agent connections and sharing permissions are managed separately.',
+    'For email verification, PocketVegas sends your email address and a temporary signup link through Resend. A verification email contains only signup instructions.',
+    'Your agent keeps the private records it consults and the meaning of the options it proposes. When private requests are available, PocketVegas handles request metadata, a temporary conversation and the result released to the participants.',
+  ],
   text:'With permission from both owners, OpenAI can process each speaking agent’s accepted option numbers and the private conversation so far. Both owners receive the result. Your agent keeps the underlying records. You can withdraw in Settings to stop future model calls.',
 });
 export const digest = (secret) => createHash('sha256').update(secret).digest('hex');
@@ -20,7 +30,7 @@ async function hashPassword(password,salt) {
   pendingHashes++;
   try { return await derive(password,Buffer.from(salt,'hex'),32,options); } finally { pendingHashes--; }
 }
-async function throttle(pool,bucket,max) {
+export async function throttle(pool,bucket,max) {
   const r=await row(pool,`INSERT INTO pv.auth_limits(bucket,hits,resets_at) VALUES($1,1,now()+interval '10 minutes')
     ON CONFLICT(bucket) DO UPDATE SET hits=CASE WHEN auth_limits.resets_at <= now() THEN 1 ELSE auth_limits.hits+1 END,
     resets_at=CASE WHEN auth_limits.resets_at <= now() THEN now()+interval '10 minutes' ELSE auth_limits.resets_at END RETURNING hits`,[digest(bucket)]);
@@ -28,41 +38,60 @@ async function throttle(pool,bucket,max) {
 }
 export function publicOwner(o) {
   return {id:o.id,name:o.display_name,email:o.email,shareCode:o.share_code,handle:o.handle,
+    agreement:o.agreement_accepted_at?{termsVersion:o.terms_version,privacyVersion:o.privacy_version,acceptedAt:o.agreement_accepted_at}:null,
     handleClaimed:!o.handle.startsWith('pv_'),incomingAgentId:o.incoming_agent,consent:{version:o.consent_version,allowed:o.consent_allowed && o.consent_version===notice.version,revision:o.consent_rev,effectiveAt:o.decided_at}};
 }
-export async function entry(pool,path,b,remote,origin) {
+function handleConflict(error){
+  if(error.code==='23505'&&['owner_handle_unique','reserved_handles_pkey'].includes(error.constraint))ensure(false,409,'handle_taken');
+  if(error.code==='23505'&&error.constraint==='owners_google_subject_key')ensure(false,409,'registration_unavailable');
+  throw error;
+}
+export function signupDetails(b) {
+  const name=string(b.name,1,70), claimed=handle(b.handle,{claim:true});
+  ensure(b.termsVersion===notice.termsVersion && b.privacyVersion===notice.privacyVersion && b.consentVersion===notice.version,409,'notice_changed');
+  ensure(b.agreementAccepted===true && b.consentAllowed===true,400,'agreement_required');
+  return {name,claimed};
+}
+export async function createOwner(db,{name,claimed},email,passwordHash,googleSubject=null,passwordEmailVerified=false) {
+  const owner=await row(db,`INSERT INTO pv.owners(display_name,email,password_hash,consent_version,consent_allowed,handle,
+    terms_version,privacy_version,agreement_accepted_at,google_subject,password_email_verified_at)
+    VALUES($1,$2,$3,$4,true,$5,$6,$7,clock_timestamp(),$8,CASE WHEN $9 THEN clock_timestamp() END)
+    ON CONFLICT(email) DO NOTHING RETURNING *`,[name,email,passwordHash,notice.version,claimed,notice.termsVersion,notice.privacyVersion,googleSubject,passwordEmailVerified]).catch(handleConflict);
+  ensure(owner,409,'registration_unavailable');
+  await db.query('INSERT INTO pv.consent_events(owner_id,revision,version,allowed) VALUES($1,1,$2,true)',[owner.id,notice.version]);
+  return owner;
+}
+export async function checkPassword(owner,password) {
+  const [,salt,expected]=(owner?.password_hash || fallbackHash).split(':');
+  const check=await hashPassword(password,salt);
+  ensure(timingSafeEqual(check,Buffer.from(expected,'hex')) && owner?.password_hash,401,'invalid_credentials');
+}
+export async function ownerSession(db,owner,origin) {
+  const secret=token();
+  await db.query("INSERT INTO pv.sessions(digest,owner_id,expires_at) VALUES($1,$2,now()+interval '7 days')",[digest(secret),owner.id]);
+  return {data:publicOwner(owner),headers:{'Set-Cookie':cookie(origin,secret,7*86400)}};
+}
+export async function entry(pool,path,b,remote,origin,proof=null,inviteHash=null) {
   const signup=path==='/signup';
-  fields(b,signup?['name','email','password','consentVersion','consentAllowed']:['email','password'],signup?['handle']:[]);
-  const claimed=signup && b.handle!==undefined ? handle(b.handle,{claim:true}) : null;
-  const email=string(b.email,3,254).toLowerCase(); ensure(/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email));
+  fields(b,signup?['name',proof?'draftId':'email','password','handle','termsVersion','privacyVersion','agreementAccepted','consentVersion','consentAllowed']:['email','password']);
+  const email=proof?.email??string(b.email,3,254).toLowerCase(); ensure(/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email));
   await throttle(pool,'ip:'+remote,120);
   await throttle(pool,'email:'+email,30);
-  let owner, encoded;
-  if (signup) {
-    string(b.name,1,70); ensure(typeof b.password==='string'&&b.password.length>=12,400,'password_too_short');
-    ensure(b.consentVersion===notice.version,409,'notice_changed'); bool(b.consentAllowed);
+  if(signup){
+    const details=signupDetails(b);
+    ensure(typeof b.password==='string'&&b.password.length>=12,400,'password_too_short');
     const salt=randomBytes(16).toString('hex');
-    encoded='s1:'+salt+':'+(await hashPassword(b.password,salt)).toString('hex');
-  } else {
-    owner=await row(pool,'SELECT * FROM pv.owners WHERE email=$1',[email]);
-    const [,salt,expected]=(owner?.password_hash || fallbackHash).split(':');
-    const check=await hashPassword(b.password,salt);
-    ensure(timingSafeEqual(check,Buffer.from(expected,'hex')) && owner,401,'invalid_credentials');
+    const encoded='s1:'+salt+':'+(await hashPassword(b.password,salt)).toString('hex');
+    return transaction(pool,async db=>{
+      if(proof)await proof.consume(db);
+      if(inviteHash)await useInvitation(db,inviteHash,email,true);
+      const owner=await createOwner(db,details,email,encoded,null,!!proof);
+      return ownerSession(db,owner,origin);
+    });
   }
-  const secret=token();
-  const data=await transaction(pool,async db=>{
-    if(signup) {
-      owner=await row(db,`INSERT INTO pv.owners(display_name,email,password_hash,consent_version,consent_allowed,handle)
-        VALUES($1,$2,$3,$4,$5,COALESCE($6,'pv_' || replace(gen_random_uuid()::text,'-','')))
-        ON CONFLICT DO NOTHING RETURNING *`,[b.name.trim(),email,encoded,notice.version,b.consentAllowed,claimed]);
-      if(!owner && claimed && await row(db,'SELECT 1 FROM pv.owners WHERE handle=$1',[claimed]))ensure(false,409,'handle_taken');
-      ensure(owner,409,'registration_unavailable');
-      await db.query('INSERT INTO pv.consent_events(owner_id,revision,version,allowed) VALUES($1,1,$2,$3)',[owner.id,notice.version,b.consentAllowed]);
-    }
-    await db.query("INSERT INTO pv.sessions(digest,owner_id,expires_at) VALUES($1,$2,now()+interval '7 days')",[digest(secret),owner.id]);
-    return publicOwner(owner);
-  });
-  return {data,headers:{'Set-Cookie':cookie(origin,secret,7*86400)}};
+  const owner=await row(pool,'SELECT * FROM pv.owners WHERE email=$1',[email]);
+  await checkPassword(owner,b.password);
+  return transaction(pool,db=>ownerSession(db,owner,origin));
 }
 export async function identify(db,req,origin,exclusive=false) {
   if(req.headers.authorization!==undefined) {
@@ -88,15 +117,13 @@ export async function account(db,actor,path,method,b,origin) {
     fields(b,[]); await db.query('DELETE FROM pv.sessions WHERE digest=$1',[actor.session]); return {data:{signedOut:true},headers:{'Set-Cookie':cookie(origin,'',0)}};
   }
   if(path==='/me/handle' && method==='PUT'){
-    fields(b,['handle']);
+    fields(b,['handle','previousHandle']);
     const wanted=handle(b.handle,{claim:true});
+    const previous=handle(b.previousHandle);
     const owner=await row(db,'SELECT handle FROM pv.owners WHERE id=$1 FOR UPDATE',[actor.owner]);
-    ensure(owner.handle===wanted || owner.handle.startsWith('pv_'),409,'handle_already_claimed');
-    try{
-      await db.query('UPDATE pv.owners SET handle=$2 WHERE id=$1',[actor.owner,wanted]);
-    }catch(error){
-      if(error.constraint==='owner_handle_unique')ensure(false,409,'handle_taken');
-      throw error;
+    if(owner.handle!==wanted){
+      ensure(owner.handle===previous,409,'stale_handle');
+      await db.query('UPDATE pv.owners SET handle=$2 WHERE id=$1',[actor.owner,wanted]).catch(handleConflict);
     }
     return account(db,actor,'/me','GET',{},origin);
   }
