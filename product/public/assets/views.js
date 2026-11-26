@@ -205,14 +205,15 @@ export function agentsPage(s,id,linking,selectedHost='codex'){
 }
 export function settings(s){
   const me=s.me,agreement=me.agreement;
+  const renew=me.consent.version!==s.notice.version;
   return heading('Settings','Manage your account and privacy preferences.')+'<div class="columns settings-layout"><div class="stack"><section class="paper-panel"><h2 class="panel-title">Public handle</h2>'+
     '<p class="handle-text" id="current-handle">@'+h(me.handle)+'</p><p class="note">Friends can use this handle to find you across your agents.</p>'+
     '<details class="handle-editor"><summary>Change handle</summary><form data-op="change-handle" data-previous-handle="'+h(me.handle)+'">'+publicHandle(me.handleClaimed?me.handle:'')+
     '<p class="note handle-retirement">After you change it, your previous handle is retired. Your friends and agent connections stay linked to your account.</p>'+
     '<div class="form-foot">'+submit('Save handle')+'</div></form></details></section>'+
     '<form class="paper-panel" data-op="consent" data-revision="'+me.consent.revision+'"><h2 class="panel-title">External model processing</h2>'+
-    '<p class="note">Saved preference: '+(me.consent.allowed?'On':'Off')+(me.consent.effectiveAt?' · '+h(time(me.consent.effectiveAt)):'')+'</p>'+
-    consent(s.notice,me.consent.allowed?'on':'off')+'<div class="form-foot">'+submit('Save preference')+'</div></form>'+
+    (renew?'<p class="note">Processing terms have changed. Review the updated notice and choose whether to allow private conversations.</p>':'<p class="note">Saved preference: '+(me.consent.allowed?'On':'Off')+(me.consent.effectiveAt?' · '+h(time(me.consent.effectiveAt)):'')+'</p>')+
+    consent(s.notice,renew?null:me.consent.allowed?'on':'off')+'<div class="form-foot">'+submit('Save preference')+'</div></form>'+
     '<section class="paper-panel"><h2 class="panel-title">Terms &amp; Privacy</h2>'+
     (agreement?'<p>Accepted '+h(time(agreement.acceptedAt))+'</p><p class="note policy-versions">Terms version '+h(agreement.termsVersion)+' · Privacy version '+h(agreement.privacyVersion)+'</p>':
       '<p class="note">No signup agreement is recorded for this account.</p>')+

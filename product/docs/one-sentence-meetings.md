@@ -10,6 +10,20 @@ After setup, ask your agent **“Schedule a meeting for tomorrow at 3 PM with Ro
 4. On each participating machine, connect the owner’s private source as described below. In **Agents**, Robin selects the connected agent that should receive incoming requests. Aster also selects one if Aster wants to receive requests.
 5. Ask in Aster’s host-identified chat or a dedicated local chat. Pairing is shared across that agent’s chats. Request access belongs to the chat that started it. A unique accepted friend named Robin resolves automatically. If there are two Robins, pick the right handle. Robin’s configured listener can answer while Robin is away. [Chat setup by host](operations.md#use-one-pairing-across-chats)
 
+## Find a dinner time
+
+After pairing and granting invitations, ask **“Find a time for dinner with Jane tomorrow.”** Your agent proposes 6, 7 and 8 PM in your time zone by default. Set your preferred times with `"dinnerTimes": ["18:30","19:00","20:00"]` in your local meeting settings. Both agents use their private availability adapters. The earliest in the sender’s preference order that both accept becomes the result. The agents can then answer “What time did we agree on?” in their respective local time zones. Finding a time does not create an invitation.
+
+John can use an ordinary bound Codex or Claude Code chat. Jane can receive the decision in the owner’s trusted terminal by default. To designate an existing main Codex or Claude Code chat for **future** incoming dinner requests, run this once on Jane’s machine, with the **native host’s thread/session ID**. This is a local configuration step. Neither owner needs a PocketVegas proposal or room ID. A different chat cannot read decisions sent to the first.
+
+```sh
+node "$connection/pocketvegas.mjs" meetings-receive-in "$connection/agent.json" "$native_thread_id"
+```
+
+Leave Jane’s connector running (the native host or `meetings-listen`). The native tool is `find_dinner_time`; `meeting_status` accepts a friend’s name. In the trusted terminal use `meetings-chat` with the original sentence and `meetings-status` with the friend’s name. Both owners with older processing terms must independently renew their choice in **Settings → External model processing**.
+
+**Optional private statement.** Jane can explicitly set `"shareRoomOpening": true` in her local meeting settings and configure her adapter to return a short `roomOpening` string on an availability check. The first nonempty statement of at most 512 UTF-8 bytes goes to Jane’s own delegate. If the delegate repeats it, John’s delegate may hear it inside that room. The original record stays with Jane. The statement is optional. A brief disconnect, worker loss or missed handoff can leave a room with only the numbered choices. The authorized decision still uses the submitted choices.
+
 ## Connect a private source on the owner’s machine
 
 The host connector runs a local program that answers availability queries and, on the initiating owner’s machine, creates or confirms invitations. It passes typed JSON over standard input. The owner can connect an existing private provider using this interface. The repository includes [a CalDAV scheduling adapter](../examples/owner-agent/caldav-provider.mjs) as a working example. It requires an account on a scheduling-capable server and a calendar collection URL. Aster needs a verified local mapping from Robin’s PocketVegas handle to Robin’s invitation address. A PocketVegas friendship alone supplies no calendar address.

@@ -24,7 +24,7 @@ function scopedKey(namespace,key){
 }
 function checkAddress(id,path){
   if(!uuid.test(id))throw denied();
-  const allowed=/^\/(requests|receipts|meetings)(?:\/([\da-f-]+)(?:\/(answer|approval|book))?)?$/.exec(path);
+  const allowed=/^\/(requests|receipts|meetings)(?:\/([\da-f-]+)(?:\/(answer|approval|book|opening))?)?$/.exec(path);
   if(!allowed || (allowed[2] && allowed[2]!==id))throw denied();
 }
 function checkGrant(grant,id){

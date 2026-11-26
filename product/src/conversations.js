@@ -135,7 +135,7 @@ export async function roomActor(db,req,write){
 export function checkRoomRoute(actor,method,path,body){
   const room=actor.room;
   if(method==='GET' && ['/requests','/meetings','/receipts'].includes(path))return;
-  const item=/^\/(requests|meetings|receipts)\/([a-fA-F0-9-]+)(?:\/(approval|answer|book))?$/.exec(path);
+  const item=/^\/(requests|meetings|receipts)\/([a-fA-F0-9-]+)(?:\/(approval|answer|book|opening))?$/.exec(path);
   ensure(item && item[2].toLowerCase()===room.id,404,'not_found');
   const [,type,,action]=item;
   if(type==='meetings')ensure(room.kind==='meeting',404,'not_found');
@@ -143,6 +143,9 @@ export function checkRoomRoute(actor,method,path,body){
   if(type==='requests' && action==='approval' && method==='PUT'){
     if(room.side==='sender')ensure(body?.decision==='withdraw',403,'receiver_required');
     return;
+  }
+  if(type==='meetings' && action==='opening' && ['GET','POST'].includes(method)){
+    ensure(room.side==='receiver',403,'receiver_required');return;
   }
   if(type==='meetings' && action==='answer' && method==='PUT'){
     ensure(room.side==='receiver',403,'receiver_required');return;

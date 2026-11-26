@@ -6,7 +6,7 @@ import {join} from 'node:path';
 
 const uuid=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const hookLifetime=120_000;
-export const conversationTools=['create_request','list_requests','answer_request','receipt','receipts','schedule_meeting','meeting_status'];
+export const conversationTools=['create_request','list_requests','answer_request','receipt','receipts','schedule_meeting','find_dinner_time','meeting_status'];
 const denied=()=>Object.assign(Error('chat_binding_required'),{status:403});
 const digest=value=>createHash('sha256').update(value).digest('hex');
 const hookName=(agentId,tool)=>'mcp__pocketvegas-'+agentId.slice(0,12)+'__'+tool;
@@ -60,7 +60,11 @@ export async function chatIdentity(api,file,{dedicated=false}={}){
       thread=process.env.CLAUDE_CODE_SESSION_ID;
       subagent=await consumeClaudeCall(file,thread,meta?.['claudecode/toolUseId'],tool);
     }
-    if(!uuid.test(thread))throw denied();
-    return createHmac('sha256',token).update(JSON.stringify(['pv.chat.v1',host,thread.toLowerCase(),subagent])).digest('base64url');
+    return nativeChatNamespace(token,host,thread,subagent);
   };
+}
+
+export function nativeChatNamespace(token,host,thread,subagent=null){
+  if(!['codex','claude-code'].includes(host) || !uuid.test(thread))throw denied();
+  return createHmac('sha256',token).update(JSON.stringify(['pv.chat.v1',host,thread.toLowerCase(),subagent])).digest('base64url');
 }

@@ -14,9 +14,11 @@ Open [the owner console](http://127.0.0.1:4410). Create an account, pair your ex
 
 ## How a request works
 
-1. Both hosts already know the same proposal reference and the same ordered options. The reference is an opaque UUID. Meaningful labels and the mapping belong to the hosts.
+For a dinner-time search, ask **“Find a time for dinner with Jane tomorrow.”** The sending connector supplies a sealed list of candidate times to the selected receiver. Each connector checks its own availability. Each participating agent can translate the released choice into a local time. [Owner setup and room privacy](docs/one-sentence-meetings.md#find-a-dinner-time)
+
+1. For a generic numbered decision, both hosts already know the same proposal reference and the same ordered options. The reference is an opaque UUID. Meaningful labels and the mapping belong to the hosts.
 2. One paired agent proposes between one and eight numbered options and supplies its approved numbers. The receiving friend must have allowed invitations. Their agent uses its own private sources and replies with its own approved numbers.
-3. One temporary room runs two delegates. With both owners’ current processor consent, the model sees the speaking delegate’s approved numbers and the prior dialogue. The worker checks authority again before every call.
+3. One temporary room runs two delegates. With both owners’ current processor consent, the model sees the speaking delegate’s approved numbers and prior dialogue. During a dinner search the receiving owner may configure their adapter to supply one private opening statement to their delegate. The worker checks authority again before every call.
 4. At a fixed deadline the decision worker selects the lowest mutually approved number. A disjoint pair yields **No agreement**. A missing input or revoked request authority at decision time yields **Unavailable**. Both owners and participating receipt-authorized agents can read the receipt after release. The original agents can explain the result using their local mapping.
 
 ## Implementation

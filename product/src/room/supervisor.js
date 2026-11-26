@@ -3,6 +3,7 @@ import { on,once } from 'node:events';
 import { join } from 'node:path';
 import { productRoot,row } from '../db.js';
 import { notice } from '../auth.js';
+import { receiveOpening } from './opening.js';
 import { openAI } from './openai.js';
 import { roomPolicy as policy,acceptsMessage,outboundInput } from './policy.js';
 
@@ -56,7 +57,7 @@ export async function runNextRoom(pool,{provider=openAI,signal,onMetrics,onClaim
   const start=performance.now();
   try{
     if(signal?.aborted)return false;
-    job=await row(db,'SELECT * FROM pv.claim_room_v1()');
+    job=await row(db,'SELECT * FROM pv.claim_room_v2()');
     if(!job)return false;
     onClaim?.(job.id);
     if(job.policy!==policy.version||policy.noticeVersion!==notice.version){stop('policy');return true;}
@@ -65,6 +66,8 @@ export async function runNextRoom(pool,{provider=openAI,signal,onMetrics,onClaim
     const remaining=+new Date(auth.cutoff)-Date.now();
     if(remaining<=policy.minDispatchMs){stop('deadline');return true;}
     timer=setTimeout(()=>stop('deadline'),Math.min(policy.lifetimeMs,remaining));
+    const opening=await receiveOpening(db,job,cancel.signal,remaining);
+    if(cancel.signal.aborted)return true;
     const launch=performance.now();
     child=launchGuest();
     exit=once(child,'exit').catch(()=>{});
@@ -85,6 +88,7 @@ export async function runNextRoom(pool,{provider=openAI,signal,onMetrics,onClaim
         if(!acceptsMessage(msg,'ready')){stop('protocol');break;}
         ready=true;startupMs=performance.now()-launch;rss=msg.rss;
         const seats=[auth.options_a,auth.options_b].map(accepted=>({optionCount:auth.option_count,accepted}));
+        if(opening)seats[1].opening=opening;
         await send({kind:'init',seats});continue;
       }
       if(turns===policy.turns){
@@ -101,7 +105,7 @@ export async function runNextRoom(pool,{provider=openAI,signal,onMetrics,onClaim
         else if(+new Date(seat.cutoff)-Date.now()<policy.minDispatchMs)stop('deadline');
         if(!cancel.signal.aborted){
           reason='provider_error';
-          dispatch=await untilAbort(provider(outboundInput(seat,turns,history),{signal:cancel.signal}),cancel.signal);
+          dispatch=await untilAbort(provider(outboundInput(seat,turns,history,opening),{signal:cancel.signal}),cancel.signal);
         }
         await db.query('COMMIT');
       }catch(error){

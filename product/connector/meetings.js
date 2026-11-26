@@ -7,6 +7,7 @@ import {getPrivate,save} from './private-record.js';
 import {createChatBinding,operatorChat,receiveMeetingForWorker} from './conversation.js';
 import {setTimeout as delay} from 'node:timers/promises';
 import {newMeetingKey, openSlot, sealSlot} from './meeting-privacy.js';
+import {dinnerSlots,sendOpening} from './dinner.js';
 import {resolveSlot} from './meeting-slot.js';
 
 function validateConfig(profile) {
@@ -16,6 +17,7 @@ function validateConfig(profile) {
       !Array.isArray(profile.adapter.args) || !profile.adapter.args.every(a=>typeof a==='string'))
     throw Error('Meeting settings require a time zone, preferred duration and an absolute adapter command with args.');
   new Intl.DateTimeFormat('en',{timeZone:profile.timeZone}).format();
+  if(profile.shareRoomOpening!==undefined && typeof profile.shareRoomOpening!=='boolean')throw Error('Invalid room opening preference.');
   return profile;
 }
 function runAdapter(adapter, input) {
@@ -43,6 +45,7 @@ export function meetingHost(api,file,{chat,clientForToken}={}) {
   const options={clientForToken};
   const recordChat=record=>record.chatNamespace
     ? createChatBinding(api,file,record.chatNamespace,options):null;
+  const openings=new Map();
   let polling;
   async function configure(path) {
     const config=validateConfig(await getPrivate(path));
@@ -60,6 +63,7 @@ export function meetingHost(api,file,{chat,clientForToken}={}) {
       if(!create.routeVersion) throw Object.assign(Error('meeting_route_changed'),{status:409});
       const input={key:create.proposal,friend:create.peer.id,recipientAgent:create.recipientAgent,
         routeVersion:create.routeVersion,envelope:create.envelope};
+      if(create.slots)Object.assign(input,{timeOptions:create.slots.length,accepted:create.accepted});
       const room=recordChat(create);
       // Older local journals contain paired legacy requests. They continue on
       // their original protocol; every new draft below has its own chat scope.
@@ -77,35 +81,68 @@ export function meetingHost(api,file,{chat,clientForToken}={}) {
   function removeActive(stem){
     return unlink(join(active,stem+'.json')).catch(error=>{if(error.code!=='ENOENT')throw error;});
   }
-  async function schedule({person,when,durationMinutes}) {
+  async function schedule({person,when,durationMinutes,findTime=false}) {
     const config=await profile();
     if(!config) return {status:'setup_required',message:'Connect your private availability and booking provider on this agent.'};
     const {matches}=await api('/friends/resolve','POST',{query:person.trim()});
     if(matches.length!==1)return {status:matches.length?'choose_friend':'friend_not_found',matches:matches.map(({name,handle})=>({name,handle}))};
     const peer=matches[0];
-    let slot;
-    try{slot=resolveSlot(when,config.timeZone,durationMinutes??config.durationMinutes);}
+    let slot,slots;
+    const duration=durationMinutes??config.durationMinutes;
+    try{
+      if(findTime)slots=dinnerSlots(when,config,duration);
+      else slot=resolveSlot(when,config.timeZone,duration);
+    }
     catch(error){return {status:'clarify_time',message:error.message};}
     const room=chat??await operatorChat(api,file,options);
-    let stem=createHash('sha256').update(JSON.stringify([room.namespace,peer.id,slot.start,slot.durationMinutes])).digest('hex');
+    let stem=createHash('sha256').update(JSON.stringify([room.namespace,peer.id,...(findTime?['dinner',slots]:[slot.start,slot.durationMinutes])])).digest('hex');
     // A definitive admission denial finishes this draft. Only a fresh, explicit
     // owner command may start another generation, under freshly read authority.
     while(await getPrivate(join(records,stem+'.rejected')))
       stem=createHash('sha256').update(stem).digest('hex');
     let record=await getPrivate(join(records,stem+'.json'));
     if(!record){
-      if(!await availability(config,slot,peer))return {status:'declined',reason:'sender_unavailable',friend:peer.name,slot};
+      let accepted;
+      if(findTime){
+        accepted=[];
+        for(const [i,candidate] of slots.entries())if(await availability(config,candidate,peer))accepted.push(i+1);
+        if(!accepted.length)return {status:'declined',reason:'sender_unavailable',friend:peer.name};
+      }else if(!await availability(config,slot,peer))return {status:'declined',reason:'sender_unavailable',friend:peer.name,slot};
       const {recipientAgent,publicKey,routeVersion}=await api('/meetings/route/'+peer.id);
       const proposal=randomUUID(), binding={proposal,friend:peer.id,recipientAgent};
-      record=await save(records,stem+'.json',{chatNamespace:room.namespace,peer,slot,proposal,recipientAgent,routeVersion,envelope:sealSlot(slot,publicKey,binding)});
+      record=await save(records,stem+'.json',{chatNamespace:room.namespace,peer,...(findTime?{slots,accepted}:{slot}),proposal,recipientAgent,routeVersion,envelope:sealSlot(findTime?{slots}:slot,publicKey,binding)});
     }
     await save(active,stem+'.json',{stem});
     const id=await confirm(record,stem);
-    const status=await room.run(id,'/meetings/'+id);
-    return {id,friend:peer.name,slot:record.slot,timeZone:config.timeZone,status:status.status};
+    if(record.slots){
+      await save(join(base,'times'),id+'.json',{slots:record.slots});
+      return status({id});
+    }
+    const result=await room.run(id,'/meetings/'+id);
+    return {id,friend:peer.name,slot:record.slot,timeZone:config.timeZone,status:result.status};
   }
   async function answerOffer(config,key,item,send){
     const slot=openSlot(item.envelope,key.privateKey,item);
+    if(slot.slots){
+      const selected=await getPrivate(join(base,'receiving-chat.json'));
+      const receiving=selected?createChatBinding(api,file,selected.namespace,options):await operatorChat(api,file,options);
+      await receiving.bindIncoming(item.id,'meeting');
+      await save(join(base,'times'),item.id+'.json',{slots:slot.slots});
+      const accepted=[];
+      let opening;
+      for(const [i,candidate] of slot.slots.entries()){
+        if(Date.parse(candidate.start)<=Date.now())continue;
+        const result=await runAdapter(config.adapter,{op:'availability',slot:candidate,peer:{id:item.friend}});
+        if(typeof result?.available!=='boolean')throw Error('Private availability has not been confirmed.');
+        if(result.available)accepted.push(i+1);
+        if(config.shareRoomOpening===true && !opening && typeof result.roomOpening==='string' &&
+            result.roomOpening.trim() && Buffer.byteLength(result.roomOpening)<=512)opening=result.roomOpening;
+      }
+      const share=Boolean(opening) && openings.size<64;
+      await send(item.id,'/meetings/'+item.id+'/answer','PUT',{accepted,opening:share});
+      if(share)openings.set(item.id,{send,text:opening,until:Date.now()+65000});
+      return;
+    }
     // Unknown availability never becomes an approval. The source stays here.
     const available=Date.parse(slot.start)>Date.now() && await availability(config,slot,{id:item.friend});
     await send(item.id,'/meetings/'+item.id+'/answer','PUT',{available});
@@ -132,6 +169,10 @@ export function meetingHost(api,file,{chat,clientForToken}={}) {
     const room=recordChat(record);
     const call=(...args)=>room?room.run(id,...args):api(...args);
     const {status}=await call(path);
+    if(record.slots){
+      if(!['pending','deciding'].includes(status))await removeActive(stem);
+      return;
+    }
     if(status==='agreed'){
       const authorization=await call(path+'/book','POST',{});
       if(authorization.authorized!==true || authorization.key!==id) return;
@@ -164,6 +205,11 @@ export function meetingHost(api,file,{chat,clientForToken}={}) {
       const config=await profile();
       if(config){
         const jobs=await Promise.allSettled([inbox(config,true),inbox(config,false),outgoing(config)]);
+        await Promise.all([...openings].map(async ([id,entry])=>{
+          if(config.shareRoomOpening!==true || Date.now()>=entry.until){openings.delete(id);return;}
+          try{if(await sendOpening(id,entry.send,entry.text))openings.delete(id);}
+          catch(error){if([401,403,404,409,410].includes(error.status))openings.delete(id);}
+        }));
         for(const result of jobs)if(result.status==='rejected')throw result.reason;
       }
     })().finally(()=>{polling=undefined;});
@@ -171,9 +217,28 @@ export function meetingHost(api,file,{chat,clientForToken}={}) {
   }
   async function status(args){
     const scope=chat??await operatorChat(api,file,options);
-    return meetingStatus(api,args,scope,!chat);
+    const value=await meetingStatus(api,args,scope,!chat);
+    const describe=async item=>{
+      if(!item?.findTime)return item;
+      const result={id:item.id,friend:item.friend,status:item.status};
+      if(item.status==='agreed'){
+        const receipt=await scope.run(item.id,'/receipts/'+item.id);
+        const mapping=await getPrivate(join(base,'times',item.id+'.json'));
+        const slot=mapping?.slots[receipt.option-1];
+        if(!slot || receipt.outcome!=='agreed')return {...result,status:'time_unavailable'};
+        const {timeZone}=await profile();
+        return {...result,slot,timeZone,localTime:new Intl.DateTimeFormat('en-US',{timeZone,dateStyle:'full',
+          timeStyle:'long'}).format(new Date(slot.start))};
+      }
+      return result;
+    };
+    return Array.isArray(value)?Promise.all(value.map(describe)):describe(value);
   }
-  return {configure,schedule,status,tick};
+  async function receiveDinners(){
+    if(!chat)throw Error('Select a dedicated receiving chat.');
+    await save(base,'receiving-chat.json',{namespace:chat.namespace},true);
+  }
+  return {configure,schedule,status,tick,receiveDinners};
 }
 
 export async function meetingStatus(api,{person,id,waitSeconds=0}={},chat,includeLegacy=false) {
@@ -202,13 +267,15 @@ export async function meetingStatus(api,{person,id,waitSeconds=0}={},chat,includ
       meetings=await api('/meetings');
     }
     const items=meetings.filter(item=>!friendId||item.friendId===friendId);
-    if(Date.now()>=deadline || !items.length || items.every(item=>!['pending','deciding','agreed'].includes(item.status)))
+    if(Date.now()>=deadline || !items.length || items.every(item=>item.findTime ? !['pending','deciding'].includes(item.status) : !['pending','deciding','agreed'].includes(item.status)))
       return id?items[0]??{status:'unavailable'}:items;
     await delay(Math.min(750,deadline-Date.now()));
   }
 }
 
 export function parseMeetingSentence(sentence) {
+  const dinner=/^find a time for dinner with (.+?) (today|tomorrow|\d{4}-\d\d-\d\d)[.!?]?$/i.exec(sentence.trim());
+  if(dinner)return {person:dinner[1],when:dinner[2],findTime:true};
   const match=/^schedule\s+(?:a\s+)?meeting\s+(?:for\s+)?(.+?)\s+with\s+(.+?)[.!?]?$/i.exec(sentence.trim());
   if(!match)throw Error('Use “Schedule a meeting for tomorrow at 3 PM with Robin.”');
   return {when:match[1],person:match[2]};

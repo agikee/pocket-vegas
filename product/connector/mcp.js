@@ -44,6 +44,7 @@ export function toolServer(api,chatFor){
     roomTool('receipt','Retrieve a released outcome in this chat.',z.strictObject({id:z.uuid()}),({chat},{id})=>chat.run(id,'/receipts/'+id));
     roomTool('receipts','List released outcomes in this chat.',z.strictObject({}),({chat})=>scopedList(chat,'/receipts'));
     roomTool('schedule_meeting','Schedule with an existing friend using their name or @handle and a time such as “tomorrow at 3 PM”. For pending, deciding or agreed, use meeting_status with the ID and waitSeconds 20. Only booked confirms an invitation.',z.strictObject({person:z.string().trim().min(1).max(100),when:z.string().trim().min(1).max(100),durationMinutes:z.int().min(1).max(1440).optional()}),({meetings},args)=>meetings.schedule(args));
+    roomTool('find_dinner_time','Find a dinner time with a friend on the given date. Each agent checks locally. Use meeting_status for the agreed local time. This action does not book anything.',z.strictObject({person:z.string().trim().min(1).max(100),day:z.string().trim().max(10)}),({meetings},{person,day})=>meetings.schedule({person,when:day,findTime:true}));
     roomTool('meeting_status','Check the progress of meetings started in this chat.',z.strictObject({id:z.uuid().optional(),person:z.string().trim().min(1).max(100).optional(),waitSeconds:z.int().min(0).max(20).optional()}),({meetings},args)=>meetings.status(args));
     return mcp;
 }

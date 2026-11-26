@@ -30,7 +30,7 @@
     "verify:two-host": "node test/two-host-pilot.js",
     "verify:setup": "python3 test/clean-start.py",
     "preworker": "python3 bin/build-room.py",
-    "pretest": "python3 bin/build-room.py",
+    "pretest": "python3 bin/build-room.py && node bin/build-connector.js",
     "prebench": "python3 bin/build-room.py",
     "preverify:openai": "python3 bin/build-room.py"
   },

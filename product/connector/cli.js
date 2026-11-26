@@ -36,7 +36,7 @@ try {
   }else if(cmd==='pair'){
     console.log('Linked '+(await linkDevice(args[0],await readCode(),file)).name);
   }else{
-    if(['host-mcp','chat-mcp','meetings-configure','meetings-listen','meetings-chat','meetings-status'].includes(cmd)){
+    if(['host-mcp','chat-mcp','meetings-configure','meetings-listen','meetings-receive-in','meetings-chat','meetings-status'].includes(cmd)){
       if(!args[0])throw Error('Provide the path to this connection’s agent.json');
       file=resolve(args[0]);
     }
@@ -48,12 +48,20 @@ try {
     const api=await agentApi(file);
     if((cmd==='serve'||cmd?.startsWith('meetings-'))&&(await api('/notice')).mode==='onboarding')
       throw Error('Background delivery and meetings are unavailable in the onboarding pilot. Use the MCP connection for friends and settings.');
-    if(cmd?.startsWith('meetings-') || (cmd==='chat' && /^schedule\s+(?:a\s+)?meeting\b/i.test(args.join(' ').trim()))){
+    if(cmd?.startsWith('meetings-') || (cmd==='chat' && /^(?:find a time for dinner|schedule\s+(?:a\s+)?meeting)\b/i.test(args.join(' ').trim()))){
       const {meetingHost,parseMeetingSentence}=await import('./meetings.js');
       const meetings=meetingHost(api,file);
       if(cmd==='meetings-configure'){
         if(!args[1])throw Error('Provide your private owner-host settings file.');
         console.log(JSON.stringify(await meetings.configure(resolve(args[1]))));
+      }else if(cmd==='meetings-receive-in'){
+        const {getPrivate}=await import('./private-record.js');
+        const {nativeChatNamespace}=await import('./chat-identity.js');
+        const {createChatBinding}=await import('./conversation.js');
+        const {host}=await api('/connector/status'),{token}=await getPrivate(file);
+        const chat=createChatBinding(api,file,nativeChatNamespace(token,host,args[1]));
+        await meetingHost(api,file,{chat}).receiveDinners();
+        console.log('Future dinner requests will go to this chat.');
       }else if(cmd==='meetings-chat'||cmd==='chat'){
         const message=cmd==='chat'?args:args.slice(1);
         console.log(JSON.stringify(await meetings.schedule(parseMeetingSentence(message.join(' ')))));

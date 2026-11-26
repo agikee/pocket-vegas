@@ -39,28 +39,31 @@ function routeVersion(v) {
 }
 
 async function submit(db, actor, body, timing, allowNew) {
-  fields(body, ['key', 'friend', 'recipientAgent', 'routeVersion', 'envelope']);
+  fields(body, ['key', 'friend', 'recipientAgent', 'routeVersion', 'envelope'], ['timeOptions','accepted']);
+  const findTime = body.timeOptions !== undefined;
+  ensure(findTime ? Number.isInteger(body.timeOptions) && body.timeOptions>=1 && body.timeOptions<=6 && Array.isArray(body.accepted) : body.accepted === undefined);
   const key = uuid(body.key), friend = uuid(body.friend), recipient = uuid(body.recipientAgent);
   ensure(typeof body.routeVersion === 'string' && /^[a-f0-9]{64}$/.test(body.routeVersion));
   const envelope = bytes(body.envelope, 61, 512);
   const hash = createHash('sha256').update(envelope).digest();
   // Use the same lock and uniqueness boundary as the existing decision API.
   await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,3))', [actor.owner + '/' + key]);
-  const before = await row(db, `SELECT r.id,r.conversation_scoped,r.agent_a,r.friend,m.recipient_agent AS agent_b,m.envelope_digest,
+  const before = await row(db, `SELECT r.id,r.conversation_scoped,r.agent_a,r.friend,m.recipient_agent AS agent_b,m.envelope_digest,r.option_count,m.find_time,
       r.consent_a,m.consent_b,m.notice,m.incoming_rev,m.grant_rev,m.sender_rev,m.receiver_rev
     FROM pv.requests r LEFT JOIN pv.meeting_routes m ON m.request_id=r.id
     WHERE r.sender=$1 AND r.key=$2`, [actor.owner, key]);
   if (before) {
     ensure(!before.conversation_scoped || actor.room?.id === before.id, 409, 'key_conflict');
     ensure(before.agent_a === actor.agent.id && before.friend === friend && before.agent_b === recipient &&
-      before.envelope_digest?.equals(hash) && routeVersion(before) === body.routeVersion, 409, 'key_conflict');
+      before.find_time === findTime && before.option_count === (body.timeOptions ?? 1) && before.envelope_digest?.equals(hash) && routeVersion(before) === body.routeVersion, 409, 'key_conflict');
+    if(findTime)await startRequest(db,actor,{key,friend,proposal:key,optionCount:body.timeOptions,accepted:body.accepted},timing);
     return {id: before.id};
   }
   ensure(allowNew, 409, 'connector_update_required');
   // Ordinary admission locks the friendship for update. Take that lock first
   // so simultaneous offers never have to upgrade competing shared route locks.
   const {id} = await startRequest(db, actor, {
-    key, friend, proposal: key, optionCount: 1, accepted: [1]
+    key, friend, proposal: key, optionCount: body.timeOptions ?? 1, accepted: body.accepted ?? [1]
   }, timing);
   const v = await route(db, actor, friend);
   ensure(v.agent_b === recipient && routeVersion(v) === body.routeVersion, 409, 'meeting_route_changed');
@@ -68,9 +71,9 @@ async function submit(db, actor, body, timing, allowNew) {
   // routed request via either the original decisions API or the meeting tools.
   await db.query('UPDATE pv.requests SET agent_b=$2 WHERE id=$1', [id, recipient]);
   await db.query(`INSERT INTO pv.meeting_routes
-    (request_id,recipient_agent,envelope,envelope_digest,consent_b,notice,incoming_rev,grant_rev,sender_rev,receiver_rev)
-    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, [
-    id,recipient,envelope,hash,v.consent_b,v.notice,v.incoming_rev,v.grant_rev,v.sender_rev,v.receiver_rev
+    (request_id,recipient_agent,envelope,envelope_digest,consent_b,notice,incoming_rev,grant_rev,sender_rev,receiver_rev,find_time)
+    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`, [
+    id,recipient,envelope,hash,v.consent_b,v.notice,v.incoming_rev,v.grant_rev,v.sender_rev,v.receiver_rev,findTime
   ]);
   return {id};
 }
@@ -94,7 +97,7 @@ export async function meetingInbox(db, actor, room=null) {
 // fresh booking always needs current authority, even if agreement was released.
 async function projection(db, actor, id) {
   const {rows} = await db.query(`SELECT r.id,r.friend AS "friendId",peer.display_name AS friend,
-    CASE WHEN r.sender=$1 THEN 'sent' ELSE 'received' END AS direction,
+    CASE WHEN r.sender=$1 THEN 'sent' ELSE 'received' END AS direction,m.find_time AS "findTime",
     CASE WHEN m.booked_at IS NOT NULL THEN 'booked'
          WHEN r.status IN ('withdrawn','declined') THEN r.status
          WHEN r.status='pending' AND r.expires_at<=statement_timestamp() THEN 'expired'
@@ -112,30 +115,42 @@ async function projection(db, actor, id) {
       AND ($3::uuid IS NULL OR r.id=$3)
       AND pv.conversation_visible(r.id,r.conversation_scoped,$2,$5)
     ORDER BY r.created_at DESC,r.id LIMIT 100`, [actor.owner, actor.agent?.id ?? null, id, notice.version, actor.room?.id ?? null]);
+  for (const result of rows) if (!result.findTime) delete result.findTime;
   if (id === null) return rows;
   ensure(rows.length, 404, 'not_found');
   return rows[0];
 }
 
 async function answer(db, actor, id, body, timing) {
-  fields(body, ['available']);
-  const available = bool(body.available);
-  const found = await row(db, `SELECT 1 FROM pv.meeting_routes m JOIN pv.requests r ON r.id=m.request_id
+  const found = await row(db, `SELECT m.find_time FROM pv.meeting_routes m JOIN pv.requests r ON r.id=m.request_id
     WHERE r.id=$1 AND m.recipient_agent=$2 AND r.recipient=$3 FOR UPDATE OF r`, [id, actor.agent.id, actor.owner]);
   ensure(found, 404, 'not_found');
-  return requests(db, actor, 'PUT', '/requests/' + id + '/approval', {
-    decision: 'approve', revision: 1, accepted: available ? [1] : []
+  let accepted;
+  if (found.find_time) {
+    fields(body, ['accepted'], ['opening']);
+    if (body.opening !== undefined) bool(body.opening);
+    accepted=body.accepted;
+  } else {
+    fields(body, ['available']);
+    accepted=bool(body.available) ? [1] : [];
+  }
+  const result=await requests(db, actor, 'PUT', '/requests/' + id + '/approval', {
+    decision:'approve', revision:1, accepted
   }, timing);
+  if (found.find_time && body.opening === true)
+    await db.query('UPDATE pv.room_jobs SET expects_opening=true WHERE request_id=$1',[id]);
+  return result;
 }
 
 async function booking(db, actor, id, method, body) {
   const confirm = method === 'PUT';
   fields(body, confirm ? ['confirmed'] : []);
   if (confirm) ensure(body.confirmed === true);
-  const m = await row(db, `SELECT m.booked_at,m.booking_authorized_at FROM pv.meeting_routes m
+  const m = await row(db, `SELECT m.find_time,m.booked_at,m.booking_authorized_at FROM pv.meeting_routes m
     JOIN pv.requests r ON r.id=m.request_id WHERE r.id=$1 AND r.agent_a=$2 AND r.sender=$3
     AND pv.conversation_visible(r.id,r.conversation_scoped,$2,$4) FOR UPDATE OF r,m`, [id, actor.agent.id, actor.owner, actor.room?.id ?? null]);
   ensure(m, 404, 'not_found');
+  ensure(!m.find_time,409,'time_search_only');
   if (m.booked_at) return {booked: true};
   const receipt = await row(db, 'SELECT outcome FROM pv.released_receipt($1,$2,$3,$4)', [actor.owner, actor.agent.id, id, actor.room?.id ?? null]);
   ensure(receipt?.outcome === 'agreed', 409, 'agreement_required');
@@ -154,6 +169,22 @@ async function booking(db, actor, id, method, body) {
 export async function meetings(db, actor, method, path, body, timing) {
   scope(actor, 'requests');
   scope(actor, 'receipts');
+  const opening = /^\/meetings\/([^/]+)\/opening$/.exec(path);
+  if (opening) {
+    const id=uuid(opening[1]);
+    ensure(actor.room?.id===id && actor.room.side==='receiver',404,'not_found');
+    if (method==='GET') {
+      const job=await row(db,'SELECT opening_key FROM pv.room_jobs WHERE request_id=$1 AND NOT opening_sent',[id]);
+      return {publicKey:job?.opening_key ?? null};
+    }
+    ensure(method==='POST',404,'not_found');
+    fields(body,['envelope']);
+    bytes(body.envelope,61,1200);
+    const job=await row(db,'UPDATE pv.room_jobs SET opening_sent=true WHERE request_id=$1 AND opening_key IS NOT NULL AND NOT opening_sent RETURNING opening_key',[id]);
+    ensure(job,409,'room_closed');
+    await db.query('SELECT pg_notify($1,$2)',['pv_dinner_'+id.replaceAll('-',''),body.envelope]);
+    return {received:true};
+  }
   const target = /^\/meetings\/([^/]+)(?:\/(answer|book))?$/.exec(path);
   if (path === '/meetings' && method === 'GET') return projection(db, actor, null);
   if (target && !target[2] && method === 'GET' && target[1] !== 'inbox') return projection(db, actor, uuid(target[1]));
