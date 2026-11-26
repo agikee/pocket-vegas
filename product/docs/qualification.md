@@ -227,3 +227,20 @@ Two ten-minute HTTPS runs each admitted 240 requests across two friendships. In 
 The checks covered delegate inputs, owner and agent receipts, connection-wide feeds, service logs and a database dump. Both runs finished with zero occupied slots, waiting room jobs, private answers or surviving guests. The final run's restore rehearsal matched all 231 receipt contents and served the recovered API after quarantine.
 
 Across 52 samples on the final run, the six candidate containers together peaked at 398 MiB of reported memory, and the database reached 20 connections including the observer. The highest observed individual guest RSS was 62.6 MiB. The workload ran against a scripted provider on the private VM; live provider latency, email delivery and public-network performance remain unmeasured. [Reproduction commands](operations.md#sandbox-policy-and-capacity)
+
+### Queue fairness across friendships, November 26, 2026 UTC
+
+Four private Linux staging scenarios used the same release image and kept four room slots across the installation and two per friendship. Each scenario offered 192 requests in waves of eight. One pair of agents sent half the requests, including overlapping conversations. Other pairs took turns submitting the remainder. The scripted provider took 350 ms per turn for ordinary conversations. The test withdrew three requests from the busy pair and three from quieter pairs.
+
+The harness measures completion using the room supervisor's fourth turn and finish timestamp against the request cutoff. It measures receipt visibility separately from the scheduled release time using both owners and both scoped agents. Queue wait runs from approval to claim. The quiet-pair p95 pools eligible requests from all quieter pairs, while the maximum shows the longest observed individual wait. Each scenario ran once. These figures apply to this arrival pattern and scripted latency. [Run the same workload](operations.md#sandbox-policy-and-capacity)
+
+| Friendships | Requests/min | Finished before cutoff | Busy pair queue p95 | Quiet pairs queue p95 | Longest quiet wait | Highest reader p95 after release |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 8 | 24 | 186/186 | 3,009 ms | 205 ms | 1,490 ms | 132 ms |
+| 8 | 48 | 186/186 | 3,086 ms | 1,468 ms | 1,620 ms | 150 ms |
+| 32 | 24 | 186/186 | 3,016 ms | 193 ms | 270 ms | 234 ms |
+| 32 | 48 | 186/186 | 3,053 ms | 243 ms | 1,521 ms | 156 ms |
+
+All 744 eligible conversations completed and delivered the agreed decision to both owners and both participating agents. The 24 withdrawals produced zero receipts. Every friendship made progress. Both concurrency limits were exercised in all four cases. The harness found zero foreign dialogue markers in delegate histories, receipt data, service logs or the database dump. Connection-wide agent feeds were empty. A quarantined restore matched all 744 receipt contents.
+
+The existing scheduler met the completion and visibility targets at both tested rates. The longest observed wait for any quiet pair was 1.62 seconds. A follow-up with slower and variable provider replies would measure how much these waits depend on turn duration.

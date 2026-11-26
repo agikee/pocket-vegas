@@ -201,6 +201,10 @@ The first check runs admission, simulated email retry, recovery, readiness and b
 
 The second check starts a separate loopback HTTPS deployment on port 4444 with a fresh database, two scripted room workers and an internal-only worker network. It admits 240 conversations over ten minutes, restarts a busy worker, and waits for the final scheduled release. It then restores the workload snapshot into a quarantined clone and checks the retained receipts before shutting down the temporary deployment. Read aggregate timings in `.local/room-soak-*/result.json`. The run directory also contains private test credentials and a protected database dump.
 
+To measure fairness across friendships, run `sh test/start-room-soak.sh fairness` with the same candidate image. This takes about half an hour on private staging. It runs four scenarios sequentially. Each uses new synthetic owners, 24 waves of eight approved requests and two real room-worker replicas. One friendship supplies four requests per wave. The other four rotate across the remaining friendships. The intervals are 20 seconds at 24 requests per minute and 10 seconds at 48. Six requests are withdrawn before cutoff in each scenario.
+
+Each `fairness-<friendships>-<rate>.json` records offers, starts, four-turn completions before cutoff, queue wait, and receipt visibility for each numbered friendship. Pair zero is the busy pair. Queue timings cover claimed, eligible rooms. Missed starts and missed completions are counted separately. The run checks the actual four-room global and two-room friendship limits, scoped and owner receipts, private markers, and empty queues. A successful matrix writes `result.json` before the restore rehearsal. Check the command's exit status for the complete result.
+
 ## Vercel and Neon onboarding pilot
 
 See the [pilot runbook](vercel-neon-pilot.md) for the loopback preview, restricted Neon login, worker-free Vercel build and qualification commands.
