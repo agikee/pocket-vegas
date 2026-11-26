@@ -618,7 +618,7 @@ async function ownerReceipt(r){
  if(!known||known.kind==='meeting'||state.meetings.some(m=>m.id===r.id)){
    try{
      const m=await api('/meetings/'+r.id);
-     return {text:meetingStatus(m)+' · '+m.friend,recheck:m.status==='agreed'};
+     return {text:meetingStatus(m)+' · '+m.friend,recheck:m.status==='agreed'&&!m.findTime};
    }catch(e){if(e.status!==404)throw e;}
  }
  return {text:receiptLine(r)+' · '+r.friend,recheck:false};

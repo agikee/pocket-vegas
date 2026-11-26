@@ -52,12 +52,16 @@ const meetingStates={
  expired:['Expired','The time to answer this request has passed.'],
  unavailable:['Unavailable','This request could not continue.']
 };
-export function meetingStatus(m){return meetingStates[m.status]?.[0]||'Status unavailable';}
+export function meetingStatus(m){
+ if(m.findTime && m.status==='agreed')return 'Time agreed';
+ return meetingStates[m.status]?.[0]||'Status unavailable';
+}
 export function meetingList(meetings,latest=false,requests=[],friends=[]){
  if(!meetings.length)return '';
  const items=latest?meetings.slice(0,1):meetings;
  const rows=items.map(m=>{
-   const detail=meetingStates[m.status]?.[1]||'Check again for an update.';
+   const detail=m.findTime && m.status==='agreed' ? 'Ask your agent for the time in your time zone.' :
+     meetingStates[m.status]?.[1]||'Check again for an update.';
    let action='';
    if(!latest&&requests.some(r=>r.id===m.id&&['pending','approved'].includes(r.status))){
      if(m.status==='pending'&&m.direction==='received')action='<button class="text-button" data-decline="'+h(m.id)+'">Decline request</button>';

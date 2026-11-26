@@ -89,7 +89,11 @@ test('two authenticated browser sessions share through a real connector and revo
   await a.getByLabel('Allow Robin Vale to send me requests').uncheck();await a.getByRole('button',{name:'Save permissions'}).click();
   await a.getByText('Sharing permissions saved.').waitFor();
   assert.equal(JSON.parse((await mcp.callTool({name:'friends',arguments:{}})).content[0].text)[0].outgoing.invite,false);
-  await b.locator('nav').getByText('Settings').click();await b.getByLabel('Keep external processing off').check();await b.getByRole('button',{name:'Save preference'}).click();
+  await db.pool('admin').query("UPDATE pv.owners SET consent_version='openai-decisions-1' WHERE display_name='Robin Vale'");
+  await b.locator('nav').getByText('Settings').click();await b.reload();
+  await b.getByText(/Processing terms have changed/).waitFor();
+  assert.equal(await b.locator('input[name=consent]:checked').count(),0);
+  await b.getByLabel('Keep external processing off').check();await b.getByRole('button',{name:'Save preference'}).click();
   await b.getByText('Processing preference saved.').waitFor();await b.reload();assert.equal(await b.getByLabel('Keep external processing off').isChecked(),true);
   assert.equal(await b.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
 });

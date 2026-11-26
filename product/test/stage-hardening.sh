@@ -11,4 +11,4 @@ docker run --rm --init --read-only --network none --cap-drop ALL --security-opt 
   --tmpfs /tmp:rw,nosuid,nodev,mode=1777,size=768m --shm-size 128m \
   --mount "type=bind,src=$root/test,dst=/app/test,readonly" \
   --mount "type=bind,src=$root/bin/local-db.py,dst=/app/bin/local-db.py,readonly" \
-  "$runner" --test --test-concurrency=1 test/server-hardening.test.js test/room-capacity.js
+  "$runner" --test --test-concurrency=1 test/dinner.test.js test/server-hardening.test.js test/room-capacity.js
