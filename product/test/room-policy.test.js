@@ -5,8 +5,21 @@ import { syncBuiltinESMExports } from 'node:module';
 import test from 'node:test';
 import { enrolled } from './enrolled.js';
 import { client } from './harness.js';
-import { acceptsMessage,roomPolicy as policy } from '../src/room/policy.js';
+import { outboundInput,acceptsMessage,roomPolicy as policy } from '../src/room/policy.js';
+import { newMeetingKey,openOpening,sealOpening } from '../connector/meeting-privacy.js';
+import { randomUUID } from 'node:crypto';
 import { runNextRoom } from '../src/room/supervisor.js';
+
+test('a private opening is bound to one room and invisible to the other speaker until spoken',()=>{
+  const seat={option_count:3,options_a:[1,2],options_b:[2,3]};
+  const id=randomUUID(),key=newMeetingKey(),opening='owner-authorized remark';
+  const box=sealOpening(opening,key.publicKey,id);
+  assert.equal(openOpening(box,key.privateKey,id),opening);
+  assert.throws(()=>openOpening(box,key.privateKey,randomUUID()));
+  assert.throws(()=>openOpening(box,newMeetingKey().privateKey,id));
+  assert.deepEqual(outboundInput(seat,0,[],opening),outboundInput(seat,0,[]));
+  assert.equal(JSON.parse(outboundInput(seat,1,[],opening)[1].content).position.opening,opening);
+});
 
 test('only exact, versioned guest messages can advance a turn',()=>{
   const msg={kind:'turn',policy:policy.version,index:1,rss:12345};
