@@ -44,10 +44,19 @@ async function registerClaudeBinding(name,program,file){
   const path=join(process.env.CLAUDE_CONFIG_DIR||join(homedir(),'.claude'),'settings.json');
   const quote=s=>"'"+s.replaceAll("'","'\"'\"'")+"'";
   const command=[process.execPath,program,'claude-pretool',file].map(quote).join(' ');
-  const matcher='^mcp__'+name+'__('+conversationTools.join('|')+')$';
+  const matcherFor=tools=>'^mcp__'+name+'__('+tools.join('|')+')$';
+  const matcher=matcherFor(conversationTools);
+  const previous=matcherFor(conversationTools.filter(tool=>tool!=='find_dinner_time'));
   await editConfig(path,settings=>{
     settings.hooks??={};
-    const hooks=(settings.hooks.PreToolUse??=[]);
+    // Upgrading a paired host must leave exactly one attestation per tool use.
+    // Keep other hooks in a user-edited group on their original matcher.
+    const hooks=(settings.hooks.PreToolUse??[]).flatMap(group=>{
+      if(group.matcher!==previous || !Array.isArray(group.hooks))return [group];
+      const kept=group.hooks.filter(h=>h.type!=='command' || h.command!==command);
+      return kept.length ? [{...group,hooks:kept}] : [];
+    });
+    settings.hooks.PreToolUse=hooks;
     if(!hooks.some(group=>group.matcher===matcher&&group.hooks?.some(h=>h.type==='command'&&h.command===command))){
       hooks.push({matcher,hooks:[{type:'command',command}]});
     }

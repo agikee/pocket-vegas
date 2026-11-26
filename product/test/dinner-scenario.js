@@ -39,6 +39,17 @@ async function setupHost(origin,owner,name,host){
     child.stderr.resume(); child.stdin.end(pending.pairingCode+'\n');
     assert.equal((await ended)[0],0,'Native host registration failed');
     file=join(dir,'.config/pocketvegas/connections',pending.id,'agent.json');
+    if(host==='claude-code'){
+      const settings=join(dir,'settings.json');
+      const old=JSON.parse(await readFile(settings,'utf8'));
+      const group=old.hooks.PreToolUse.find(g=>g.matcher.includes('find_dinner_time'));
+      group.matcher=group.matcher.replace('find_dinner_time|','');
+      await writeFile(settings,JSON.stringify(old),{mode:0o600});
+      await exec(process.execPath,[program,'setup',host,origin,pending.id],{env,cwd:dir,timeout:20000});
+      const updated=JSON.parse(await readFile(settings,'utf8')).hooks.PreToolUse;
+      const originalTool='mcp__pocketvegas-'+pending.id.slice(0,12)+'__meeting_status';
+      assert.equal(updated.filter(g=>new RegExp(g.matcher).test(originalTool)).length,1);
+    }
   }else await linkDevice(origin,pending.pairingCode,file);
   const command=(...args)=>exec(process.execPath,[program,args[0],file,...args.slice(1)],{env,cwd:dir,timeout:15000});
   return {id:pending.id,dir,file,env,command,name:'pocketvegas-'+pending.id.slice(0,12)};
