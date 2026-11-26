@@ -3,6 +3,11 @@
 set -eu
 umask 077
 src=$(pwd)
+case "${1:-soak}" in
+  soak) suite=room-soak.py ;;
+  fairness) suite=room-fairness.py ;;
+  *) echo 'Use soak or fairness' >&2; exit 2 ;;
+esac
 mkdir -p "$src/.local"
 run=$(mktemp -d "$src/.local/room-soak-XXXXXXXX")
 project=$(basename "$run" | tr '[:upper:]' '[:lower:]')
@@ -11,7 +16,7 @@ cp db/restore-quarantine.sql "$run/db/"
 cp deploy/db-init.sh "$run/deploy/"
 chmod 755 "$run/deploy/db-init.sh"
 cp bin/stage-env.py "$run/bin/"
-cp test/soak-room.js test/room-soak.py test/stage_client.py "$run/test/"
+cp test/soak-room.js "test/$suite" test/stage_client.py "$run/test/"
 chmod a+r "$run/test/soak-room.js"
 sed 's/4443/4444/g' deploy/Caddyfile > "$run/deploy/Caddyfile"
 sed 's/4443/4444/g' deploy/compose.yaml > "$run/deploy/compose.yaml"
@@ -36,7 +41,7 @@ docker compose up --no-build -d --wait --scale room=2
 sh "$src/test/guest-boundary.sh"
 mkdir -p .local/staging/qualification
 docker compose exec -T tls cat /data/caddy/pki/authorities/local/root.crt > .local/staging/qualification/product-ca.crt
-python3 -u test/room-soak.py | tee qualification.log
+python3 -u "test/$suite" | tee qualification.log
 test -s result.json
 # Restore the eligible receipts from this run while its disposable database is available.
 python3 "$src/bin/restore-drill.py"

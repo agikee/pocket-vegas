@@ -20,21 +20,7 @@ def docker(*args,**kwargs):
 def sql(query):
     return docker('compose','exec','-T','db','psql','-XqAt','-v','ON_ERROR_STOP=1','-U','pv_admin',
                   '-d','pocketvegas','-c',query,text=True).strip()
-def owner(name):
-    http=stage.web(ca)
-    info=stage.signup(http,name)
-    agent=stage.call(http,'/agents','POST',{'name':'Synthetic host','scopes':['requests','receipts','friends']})
-    token=stage.call(http,'/pair','POST',{'code':agent['pairingCode']})['token']
-    stage.call(http,'/me/incoming-agent','PUT',{'agentId':agent['id']})
-    return http,info,token
-def pair(label):
-    left,right=owner(label+' A'),owner(label+' B')
-    f=stage.call(left[0],'/friends','POST',{'shareCode':right[1]['shareCode']})['id']
-    stage.call(right[0],'/friends/'+f,'PUT',{'decision':'accepted','revision':1})
-    stage.call(right[0],'/friends/'+f+'/access','PUT',{'invite':True,'revision':1})
-    return left,right,f
-
-pairs=[pair('First'),pair('Second')]
+pairs=[stage.synthetic_friendship(ca,label) for label in ('First','Second')]
 rooms={}
 participants={}
 seen=[{} for _ in range(8)]

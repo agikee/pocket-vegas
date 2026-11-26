@@ -10,7 +10,7 @@ const pool=database('room');
 await verifyRole(pool,'room');
 const lifetime=new AbortController();
 process.once('SIGTERM',()=>lifetime.abort());
-const record=(event,data)=>console.log(JSON.stringify({event,...data}));
+const record=(event,data)=>console.log(JSON.stringify({event,at:Date.now(),...data}));
 async function loop(){
   while(!lifetime.signal.aborted){
     let room,phrase,calls=0;

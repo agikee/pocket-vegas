@@ -38,3 +38,17 @@ def scoped_request(client,terms,sender,receiver,check_retry=False):
                   {'id':participant['id'],'kind':'request','binding':secrets.token_urlsafe(32)},receiver)
     assert participant['id']==selected['id'] and participant['token']!=selected['token']
     return participant['id'],participant['token'],selected['token']
+
+def paired_owner(ca,name):
+    http=web(ca)
+    info=signup(http,name)
+    agent=call(http,'/agents','POST',{'name':'Synthetic host','scopes':['requests','receipts','friends']})
+    token=call(http,'/pair','POST',{'code':agent['pairingCode']})['token']
+    call(http,'/me/incoming-agent','PUT',{'agentId':agent['id']})
+    return http,info,token
+def synthetic_friendship(ca,label):
+    left,right=paired_owner(ca,label+' A'),paired_owner(ca,label+' B')
+    f=call(left[0],'/friends','POST',{'shareCode':right[1]['shareCode']})['id']
+    call(right[0],'/friends/'+f,'PUT',{'decision':'accepted','revision':1})
+    call(right[0],'/friends/'+f+'/access','PUT',{'invite':True,'revision':1})
+    return left,right,f
