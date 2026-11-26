@@ -179,11 +179,11 @@ export async function meetings(db, actor, method, path, body, timing) {
     }
     ensure(method==='POST',404,'not_found');
     fields(body,['envelope']);
-    bytes(body.envelope,61,1200);
+    bytes(body.envelope,61,3200);
     const job=await row(db,'UPDATE pv.room_jobs SET opening_sent=true WHERE request_id=$1 AND opening_key IS NOT NULL AND NOT opening_sent RETURNING opening_key',[id]);
     ensure(job,409,'room_closed');
     await db.query('SELECT pg_notify($1,$2)',['pv_dinner_'+id.replaceAll('-',''),body.envelope]);
-    return {received:true};
+    return {forwarded:true};
   }
   const target = /^\/meetings\/([^/]+)(?:\/(answer|book))?$/.exec(path);
   if (path === '/meetings' && method === 'GET') return projection(db, actor, null);

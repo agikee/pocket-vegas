@@ -25,6 +25,7 @@ export async function receiveOpening(db,job,signal,remaining) {
     clearTimeout(timer);
     signal.removeEventListener('abort',stop);
     db.removeListener('notification',message);
-    await db.query('UNLISTEN '+channel);
+    try{await db.query('SELECT pv.prepare_opening($1,$2,NULL)',[job.id,job.claim]);}
+    finally{await db.query('UNLISTEN '+channel);}
   }
 }

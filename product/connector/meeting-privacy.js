@@ -58,7 +58,7 @@ export function openSlot(envelope, secret, binding) {
 const openingAAD = id => Buffer.from(JSON.stringify(['pocketvegas.room-opening.v1', id, 'receiver']));
 export function sealOpening(text, peer, id) { return encrypt(text, peer, openingAAD(id)); }
 export function openOpening(box, secret, id) {
-  const text = decrypt(box, secret, openingAAD(id), 1200);
+  const text = decrypt(box, secret, openingAAD(id), 3200);
   if (typeof text !== 'string' || !text.trim() || Buffer.byteLength(text)>512) throw Error('Invalid room opening');
   return text;
 }

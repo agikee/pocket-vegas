@@ -10,7 +10,7 @@ LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path=pg_catalog AS $$
  UPDATE pv.room_jobs j SET opening_key=pub
  FROM pv.room_slots s WHERE j.request_id=room AND j.claim=capability
    AND s.request_id=room AND s.capability=capability AND s.backend=pg_backend_pid()
-   AND j.expects_opening AND j.opening_key IS NULL RETURNING true
+   AND j.expects_opening AND (pub IS NULL OR j.opening_key IS NULL) RETURNING true
 $$;
 REVOKE ALL ON FUNCTION pv.prepare_opening(uuid,uuid,text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION pv.prepare_opening(uuid,uuid,text) TO pv_room;

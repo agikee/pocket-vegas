@@ -9,7 +9,9 @@ import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {setTimeout as delay} from 'node:timers/promises';
 import {cluster,service,client,cleanup} from './harness.js';
-import {linkDevice} from '../connector/client.js';
+import {agentApi,linkDevice} from '../connector/client.js';
+import {createChatBinding,operatorChat} from '../connector/conversation.js';
+import {nativeChatNamespace} from '../connector/chat-identity.js';
 import {parseMeetingSentence} from '../connector/meetings.js';
 import {runNextRoom} from '../src/room/supervisor.js';
 import {decideDue} from '../src/worker.js';
@@ -74,6 +76,15 @@ test('two private rooms qualified',async t=>{
     await seat.command('meetings-configure',file);
   }
   await configure(john,false);await configure(peer,true);
+  const johnApi=await agentApi(john.file);
+  const notice=await a.call('/notice');
+  await db.query("UPDATE pv.owners SET consent_version='openai-decisions-1'");
+  for(const owner of [a,b]){
+    const identity=await owner.call('/me');
+    assert.equal(identity.consent.allowed,false);
+    await assert.rejects(johnApi('/meetings/route/'+friend.id),e=>e.status===409);
+    await owner.call('/consent','PUT',{revision:identity.consent.revision,version:notice.version,allowed:true});
+  }
   const thread=randomUUID();
   let codex;
   if(native){
@@ -141,6 +152,11 @@ test('two private rooms qualified',async t=>{
       assert.equal(agreed.localTime,new Intl.DateTimeFormat('en-US',{timeZone:zone,dateStyle:'full',timeStyle:'long'}).format(new Date(agreed.slot.start)));
       assert.ok(!JSON.stringify(rows).includes(marker));
     }
+    const sender=native?createChatBinding(johnApi,john.file,nativeChatNamespace(
+      JSON.parse(await readFile(john.file,'utf8')).token,'claude-code',thread)):await operatorChat(johnApi,john.file);
+    await assert.rejects(sender.run(result.id,'/meetings/'+result.id+'/opening'),e=>e.status===403);
+    await assert.rejects(sender.run(result.id,'/meetings/'+result.id+'/book','POST',{}),e=>e.status===409);
+    if(i)await assert.rejects(sender.run(result.id,'/receipts/'+ids[0]),e=>e.status===404);
     if(!i)assert.equal((await ask(text)).id,result.id,'Same chat recovers its previous decision');
   }
   if(native){
