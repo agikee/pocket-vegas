@@ -43,3 +43,53 @@ The dedicated design agent approved the implemented signup, Desk, Agents, Friend
 - The designer checked 320, 390, 768 and 1280 CSS pixels, long names and handles, keyboard use and a 200% equivalent reflow with reduced motion. The sampled screens fit horizontally. At 320 pixels, invitation signup requires vertical scrolling.
 
 Run `npm test` from `product/` for the automated browser and service checks. The design review used local connections and synthetic agent responses. Public hosting, live provider accounts and native screen readers were outside its scope.
+
+## Signup agreement and editable handles
+
+Signup places a single required, initially unchecked agreement above **Create account**. The Terms of Service and Privacy Notice links open the relevant sections of a separate public policy page. An owner can sign up directly or read either document and return to the form. The terms explain the authorization for OpenAI processing. Settings shows the accepted versions and the current processing preference separately.
+
+The design uses PyPI’s required agreement checkbox with links after the account fields and GitHub’s placement of terms and privacy links by the signup action. [PyPI registration](https://pypi.org/account/register/) · [GitHub signup](https://github.com/signup)
+
+The owner can change their public handle in Settings. A previous handle stays reserved, and both friendships and agent connections follow the account.
+
+The designer verified direct signup on desktop and on an invitation-only phone viewport. Opening a policy link left the checkbox alone. Returning restored the fields and keyboard focus. A newer policy version cleared the previous check and required agreement again.
+
+## Google sign-in
+
+When credentials are configured, **Continue with Google** appears above the email form on signup and sign-in. The designer reviewed the returning-owner, new-owner, password-link and invitation-only screens at 1280, 390 and 320 pixels using synthetic identities. The review included switching Google accounts in another tab. The new account gets a fresh handle field and an unchecked agreement. Opening and returning from a policy page preserves the draft for the same sign-in attempt.
+
+## Email verification
+
+The email signup review used a local API, disposable accounts and simulated email delivery at 1280, 390 and 320 pixels. It covered receiving the link in a second browser, requesting another link after the cooldown, refreshing the inbox instructions, and opening a signup link while another owner is signed in. Visiting the link leaves the account uncreated until the recipient sets a password, chooses a handle and accepts the terms. The policy round trip retained the profile draft and returned keyboard focus to the form.
+
+## Signed-out homepage
+
+The scheduling example follows John and Jane as their personal agents find a time to meet. Two matte clay sheets identify John’s agent and a split periwinkle disc identifies Jane’s. Each mark follows its delegate into the conversation, appears beside its owner’s receipt and returns in the fresh room. The availability table uses the human owners’ names. Each agent interprets the option number on its receipt as Tuesday at 3 PM. Visitors can jump directly to the interactive example with a keyboard.
+
+The designer reviewed the running app at widths of 1280, 390 and 320 CSS pixels. The full installation offers account creation and sign-in. The invitation-only build explains its limits beside the invitation action. The review also verified direct policy links, continuation into Dots setup, and the returning owner's route to Desk.
+
+### Landing page comparison
+
+| What a visitor needs to know | What changed on PocketVegas | Reference |
+| --- | --- | --- |
+| What happens after signup? | The signup action explains the first three steps. Connect your agent, add a friend by handle, and ask in your usual agent chat. The compatibility section identifies the agents tested for private requests. | [Cal.com explains setup using three concrete actions](https://cal.com/) |
+| Can I see the product before deciding? | Visitors can inspect the fictional conversation and the two receipts by following the example from the main signup action. | [Tella shows its product in action](https://www.tella.com/) |
+| Where does this link take me? | “See inside the sandbox” takes the visitor directly to the conversation and moves keyboard focus to its view selector. | [W3C guidance on link purpose in context](https://www.w3.org/WAI/WCAG22/Understanding/link-purpose-in-context.html) |
+
+For a first-time visitor check, ask where they would type a request and whether Jane’s agent could retrieve the private remark afterward. Count unaided answers separately. This tests the onboarding and privacy messages independently.
+
+Stripe’s homepage gives its headline room to breathe, then shows its products through examples such as a usage meter and a payment risk assessment. PocketVegas uses that approach for its own example. Two personal agents flank the sandbox above their delegates’ conversation. When playback starts, both delegates enter. Subsequent replies appear inside the sandbox. The next section leads with the agreed time. **Inspect both receipts** takes visitors directly to the records behind that result, including when they follow a shared `#home/receipts` link. [Stripe homepage](https://stripe.com/)
+
+### Animated sandbox conversation
+
+Visitors can play a four-turn conversation, step through it, or switch between **Inside the room**, **Both receipts**, and **Next room**. The entire exchange is readable at rest. The third reply deliberately introduces a fictional hospital appointment. Visitors can inspect what each connected agent received. Both receipts agree on option 2, and each names the other participant. A new room with the same two agents shows its starting message count.
+
+The walkthrough replays a local qualification run with two disposable accounts and a scripted model provider. The dialogue displayed is the public script. The two receipts and the new room’s opening history count come from the running product. Playback runs locally in the browser. The regular signed-in receipt also explains what happens to room dialogue. [Repeat the verification](qualification.md#scheduling-conversation-containment)
+
+### Dark theme
+
+The landing page and owner console share a graphite canvas. Copper identifies John’s delegate and violet identifies Jane’s. The private remark carries an amber border and the label “Accidental overshare.” Mint highlights the agreed time, which also has a checkmark and an “Agreed” label in the table.
+
+The designer checked all three sandbox views, signup, sign-in and the privacy notice at widths of 1280, 390 and 320 pixels. The checks included keyboard focus and reduced motion. Sampled text had at least 8.06:1 contrast on those screens. A separate check using a newly registered owner covered Desk, Agents, Friends, Requests and Settings at 1280 and 390 pixels. Sampled text on those screens had at least 7.30:1 contrast.
+
+For exhausted invitations and owner-wide limits, the design agent supplied inline messages that identify the affected action and how to recover. The signup screen preserves the existing invitation input and keyboard focus. If an invitation is revoked after an email arrives, final signup returns the owner to the invitation entry screen.

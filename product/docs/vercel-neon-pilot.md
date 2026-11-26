@@ -4,7 +4,7 @@ The console and connector downloads are static files. One Node.js function handl
 
 ## Open the prepared pilot on this Mac
 
-Open [the local console](http://127.0.0.1:4411). To copy the shared pilot invitation to the clipboard, run this from the repository root.
+Open [the local console](http://127.0.0.1:4411). Supply the matching direct migration connection in your operator environment as `PV_ADMIN_DATABASE_URL`. From the repository root, issue one seven-day invitation per person. On this Mac the command copies the code to your clipboard and prints its revocation ID.
 
 ```sh
 npm --prefix product run pilot:invite
@@ -14,7 +14,7 @@ npm --prefix product run pilot:invite
 2. Select **Link an agent**, choose the host and its allowed actions, and follow its setup instructions. In that agent, ask “Use PocketVegas to check my connection and tell me my agent name and ID.” Select **Check connection** in the console and compare the ID.
 3. Find a second owner in **Friends** by their exact handle. After they accept, change a permission and compare each owner's view. Each person controls their own direction.
 
-The invitation is reusable and can be rotated. New owners choose their own passwords. The Neon account used to create the infrastructure is independent of those accounts. Local agent hosts can reach loopback. Dots and Muse require a reachable HTTPS origin and separate live provider qualification.
+An invitation is single use. To revoke an unused code, run `npm --prefix product run pilot:invite -- revoke INVITATION_ID`. Old shared codes are retired with this release. New owners choose their own passwords. The Neon account used to create the infrastructure is independent of those accounts. Local agent hosts can reach loopback. Dots and Muse require a reachable HTTPS origin and separate live provider qualification.
 
 To restart the preview from `product/`, run the following. It binds to loopback and serves the same built handler and static assets intended for Vercel.
 
@@ -35,10 +35,10 @@ neonctl connection-string --profile "$PILOT_PROFILE" --project-id "$PILOT_PROJEC
   PV_ORIGIN=http://127.0.0.1:4411 node bin/prepare-neon-pilot.js
 ```
 
-The bootstrap creates the group roles that the migrations reference and one restricted login for the API. It verifies that login before applying migrations, then writes the pooled runtime URL and invitation under the Git-ignored, private `.local/neon-pilot/` directory. Rerun it from the same private directory to apply subsequent migrations. Keep that directory out of build uploads and logs.
+The bootstrap creates the group roles that the migrations reference and one restricted login for the API. It verifies that login before applying migrations, then writes the pooled runtime URL under the Git-ignored, private `.local/neon-pilot/` directory. Rerun it from the same private directory to apply subsequent migrations. Keep that directory out of build uploads and logs.
 
 3. Build with `npm run build:pilot`. The Vercel Build Output API artifact is in `.vercel/output/`. The function runs in `iad1`, near the database, with a maximum of two database connections per warm function instance. The pool can drain between requests. No cron job, polling worker, admin login or room credential is required in Vercel.
-4. When the owner approves a public release, use this artifact with a dedicated Vercel project. Set `PV_ORIGIN` to the exact approved HTTPS origin, `PV_API_DATABASE_URL` to the restricted pooled URL and `PV_ONBOARDING_INVITE` to the invitation secret. `PV_DOTS_PLUGIN_URL` is optional for a shared plugin. Use Vercel's secret environment settings and the prebuilt artifact. Source-based deployments use `product` as the project root. Choose a plan eligible for the intended use. Vercel reserves Hobby for personal, non-commercial use. [Vercel Hobby](https://vercel.com/docs/plans/hobby)
+4. When the owner approves a public release, use this artifact with a dedicated Vercel project. Set `PV_ORIGIN` to the exact approved HTTPS origin, `PV_API_DATABASE_URL` to the restricted pooled URL. Configure the Resend sender for password signup on a public origin. `PV_DOTS_PLUGIN_URL` is optional for a shared plugin. Use Vercel's secret environment settings and the prebuilt artifact. Source-based deployments use `product` as the project root. Choose a plan eligible for the intended use. Vercel reserves Hobby for personal, non-commercial use. [Vercel Hobby](https://vercel.com/docs/plans/hobby)
 
 ## Verify a build
 
@@ -48,7 +48,7 @@ npm test
 
 The onboarding test starts a disposable local PostgreSQL instance and exercises the packaged HTTP function, mobile browser console and downloaded MCP connector. It checks invitation errors, independent grants, unsupported routes, tool discovery, verification and revocation. It advances the browser clock by 20 minutes and checks idle connector traffic on the wire.
 
-To repeat the end-to-end check against the prepared local preview backed by Neon, use the following command from `product/`. It creates synthetic pilot accounts and revokes its test agent.
+To repeat the end-to-end check against the prepared local preview backed by Neon, use the following command from `product/`. Provide two freshly issued codes in `PV_TEST_INVITATION_A` and `PV_TEST_INVITATION_B` on an unconfigured loopback email preview. It creates synthetic pilot accounts and revokes its test agent.
 
 ```sh
 PV_VERIFY_NEON_PILOT=1 node --env-file=.local/neon-pilot/runtime.env --test test/onboarding-pilot.test.js

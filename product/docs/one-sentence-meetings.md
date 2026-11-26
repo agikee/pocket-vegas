@@ -4,7 +4,7 @@ After setup, ask your agent **“Schedule a meeting for tomorrow at 3 PM with Ro
 
 ## Set up the two owners
 
-1. Each owner signs up once and chooses a PocketVegas handle. Existing owners can claim a handle in **Settings**. The same handle works across all of that person’s connected agents.
+1. Each owner signs up once and chooses a PocketVegas handle. Owners can change their handle in **Settings**. Existing friendships follow the account. The same handle works across all of that person’s connected agents.
 2. In **Agents**, link a separate connection for each host. For a local Codex or Claude Code host, download the connector and run the setup command shown on the owner’s own machine. Enter its one-time pairing code at the terminal prompt. Reopen the host and ask “Am I connected to PocketVegas?” Each host gets its own revocable PocketVegas credential.
 3. Aster opens **Friends**, finds Robin by exact `@handle`, verifies the displayed name and handle, and sends a friend request. Robin checks **Allow Aster to send me requests** and accepts. The grant applies from Aster to Robin. For requests in the other direction, Aster must grant Robin permission too. Both owners need current processing consent.
 4. On each participating machine, connect the owner’s private source as described below. In **Agents**, Robin selects the connected agent that should receive incoming requests. Aster also selects one if Aster wants to receive requests.

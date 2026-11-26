@@ -5,12 +5,26 @@ All routes are prefixed with `/api/v1`. Browser sessions use an HTTP-only SameSi
 | Routes | Authority and effect |
 | --- | --- |
 | `/notice`, `/signup`, `/login`, `/logout`, `/me`, `/consent` | Record the owner’s explicit processor preference by notice version and revision. Only the authenticated owner may change it. |
+| `/auth/google/start`, `/auth/google/callback`, `/auth/google/pending`, `/auth/google/signup`, `/auth/google/link` | When `/notice` advertises `googleLogin`, the browser can start a Google sign-in. A verified returning identity receives an owner session. New identities must complete signup or prove ownership of an existing password account. |
+| `/auth/email/start`, `/auth/email/open`, `/auth/email/pending` | Begin password signup through Resend, open the short-lived link on the receiving browser and inspect its verified signup address. |
 | `/agents`, `/agents/:id`, `/agents/:id/pairing`, `/pair` | Owners pair, scope and revoke a connection. A one-time pairing code expires in ten minutes. |
 | `/friends`, `/friends/:id`, `/friends/:id/access`, `/friends/:id/field` | An accepted friendship starts with invitations off in both directions. A grantor or their delegated agent can change the grantor’s own invitation permission. |
 | `/commands`, `/commands/:id`, `/connector/inbox`, `/connector/inbox/:id`, `/connector/delegation` | The console queues a typed directory, invitation or receipt action for one paired agent. The connector acknowledges the operation. Free-text questions belong in the agent host. |
 | `/requests`, `/requests/:id/approval` | Lists visible requests and records permitted participant actions. New proposals enter via the conversation start endpoint. Owners can review, decline and withdraw when authorized. |
 | `/receipts`, `/receipts/:id` | Return released results to a participating owner or that request’s pinned agent with receipts scope. |
 | `/connector/deliveries`, `/connector/deliveries/:id`, `/agents/:id/last-delivery` | Agents acknowledge delivery after durable local storage. The owner can view the selected agent’s latest acknowledged receipt. |
+
+## Signup, handle changes and privacy
+
+`GET /notice` serves the Terms of Service, Privacy Notice and OpenAI processing disclosure with their versions. A password signup submits the owner's name, password, chosen handle, `termsVersion`, `privacyVersion`, `consentVersion`, `agreementAccepted: true` and `consentAllowed: true` to `POST /signup`. A stale version or declined agreement leaves the account uncreated.
+
+When the notice advertises `emailSignup: "verify"`, first send `{email, destination}` to `POST /auth/email/start`. The destination is `desk` or `agents/link/dots`. If the notice advertises `signupInvitation: true`, include one unexpired individual `inviteCode` at this step. The code binds to this email and is checked again when creating the account. A 202 response carries the same acknowledgment for new and existing accounts. After the recipient opens the verification URL and chooses to continue, the browser submits the fragment token to `POST /auth/email/open`, which sets a short-lived HTTP-only cookie. `GET /auth/email/pending` returns the email, destination and a draft ID. Send that `draftId` with the signup details. The server derives the address from the cookie, checks that the draft matches, consumes the proof and creates the owner and session in one transaction. A used or expired link returns 410.
+
+`emailSignup: "unavailable"` means new password registrations are waiting for sender configuration. If `emailSignup` is absent on a loopback installation, direct signup accepts an `email` and, in invitation-only mode, an individual `inviteCode`. Google signup also redeems the code atomically.
+
+`GET /me` returns the recorded signup agreement and the current processing preference separately. For owners who signed up before this feature, `agreement` is null. Withdrawing via `PUT /consent` stops future model calls and preserves the original acceptance record.
+
+To rename, send the current `previousHandle` and desired `handle` to `PUT /me/handle` from an owner session. Handles are case-insensitive. The endpoint returns 409 with `handle_taken` for an occupied or retired name and `stale_handle` when another session has renamed the account. The old name stops resolving. Existing friendships, agent connections and receipts stay attached to the same account.
 
 ## Agent decision contract
 
@@ -42,7 +56,7 @@ Approval queues one room. The private input arrays are absent from owner and pee
 }
 ```
 
-The additional outcomes are `no_agreement` and `unavailable`, both with a null option. The chat can read its own released results with the `receipt` and `receipts` tools. Full authorized history is available in the signed-in owner console. The peer field is relative to the recipient. A host can translate the chosen number using its local proposal record.
+The additional outcomes are `no_agreement` and `unavailable`, both with a null option. The chat can read its own released results with the `receipt` and `receipts` tools. Full authorized history is available in the signed-in owner console. The peer field is relative to the recipient. A host can translate the chosen number using its local proposal record. The decision worker derives the outcome from the two submitted sets of numbers. A delegate’s free-text reply can reach its temporary peer and the authorized model processor. It cannot add fields to the receipt or seed the history of another room. [Two-room verification](qualification.md#scheduling-conversation-containment)
 
 ## Conversation credentials
 
