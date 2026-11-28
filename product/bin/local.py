@@ -64,7 +64,10 @@ with (state/'services.lock').open('a') as lock:
         if role=='api':settings.update(['PV_BIND','PV_ORIGIN','PV_PORT','PV_DOTS_PLUGIN_URL','PV_GOOGLE_CLIENT_ID','PV_GOOGLE_CLIENT_SECRET',
                                         'PV_RESEND_API_KEY','PV_EMAIL_FROM','PV_REQUIRE_EMAIL_VERIFICATION','PV_EMAIL_DAILY_LIMIT','PV_REQUIRE_SIGNUP_INVITE','PV_OPERATOR_HEALTH_TOKEN'])
         else:settings.add('PV_WORKER_CONCURRENCY')
-        if role=='room':settings.add('PV_OPENAI_API_KEY')
+        if role in ('api','room'):settings.add('PV_MODEL_PROVIDER')
+        if role=='room':
+            selected_key={'openai':'PV_OPENAI_API_KEY','anthropic':'PV_ANTHROPIC_API_KEY'}.get(env.get('PV_MODEL_PROVIDER','openai'))
+            if selected_key:settings.add(selected_key)
         child_env={k:v for k,v in env.items() if not k.startswith('PV_') or k in settings}
         with (state/(role+'.log')).open('a') as log:
             child=subprocess.Popen(args,env=child_env,stdin=subprocess.DEVNULL,stdout=log,stderr=log,start_new_session=True)

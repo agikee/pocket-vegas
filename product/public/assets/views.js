@@ -79,7 +79,7 @@ export function policyPage(notice,{returnTo='',signedIn=false}={}){
     '<p>'+h(notice.termsText)+'</p></section>'+
     '<section aria-labelledby="policy-privacy"><h2 id="policy-privacy" tabindex="-1">Privacy Notice</h2>'+
     notice.privacyParagraphs.map(paragraph=>'<p>'+h(paragraph)+'</p>').join('')+
-    '<h3>OpenAI processing</h3><p>'+h(notice.text)+'</p>'+note+
+    '<h3>'+h(notice.processor||'External model')+' processing</h3><p>'+h(notice.text)+'</p>'+note+
     '</section>'+
     '<p class="policy-versions">Terms version '+h(notice.termsVersion)+' · Privacy version '+h(notice.privacyVersion)+'</p>'+
     '<div class="policy-actions">'+link(action,destination)+'</div></article>';

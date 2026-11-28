@@ -135,7 +135,8 @@ test('abrupt process death reclaims the live private guest and a restarted decis
 
 test('Responses request contract and in-flight owner withdrawal at the outbound transport',async t=>{
  const {request,createServer}=await import('node:http'),{once}=await import('node:events');
- const {openAI}=await import('../src/room/openai.js');
+ const {createGateway}=await import('../src/room/gateway.js');
+ const {selectModelProvider}=await import('../src/model-provider.js');
  const x=await enrolled(t,{intakeSeconds:120,decisionSeconds:5,releaseSeconds:6});
  const {id}=await x.propose();await x.approve(id);
  let calls=0;const received=[];
@@ -154,7 +155,7 @@ test('Responses request contract and in-flight owner withdrawal at the outbound 
    assert.equal(options.headers.Authorization,'Bearer synthetic-transport-test');
    return request('http://127.0.0.1:'+fixture.address().port+'/v1/responses',options,respond);
  };
- await runNextRoom(x.pools.room,{provider:(input,options)=>openAI(input,options,transport,'synthetic-transport-test')});
+ await runNextRoom(x.pools.room,{provider:createGateway(selectModelProvider('openai'),transport,'synthetic-transport-test')});
  assert.equal(calls,1,'Revocation while awaiting the first HTTP reply prevents a second dispatch');
  const [body]=received;assert.equal(body.model,'gpt-6.1-terra');assert.deepEqual(body.reasoning,{effort:'none'});
  assert.equal(body.store,false);assert.deepEqual(JSON.parse(body.input[1].content).position,{optionCount:3,accepted:[2,3]});assert.ok(!('tools' in body));

@@ -30,7 +30,7 @@ assert.ok([first,second].every(s=>typeof s==='string'&&/^pv-pilot-[a-z0-9-]+$/.t
   'Supply the names of two distinct dedicated pv-pilot-* guests');
 assert.ok(process.env.PV_STAGE_CA,'Supply the staging public CA file');
 execFileSync('limactl',['shell','pv-product-stage','--','sh','-ceu',
-  'cd ~/pv-product && docker compose -f deploy/compose.yaml exec -T room node -e "process.exit(process.env.PV_OPENAI_API_KEY ? 1 : 0)"']);
+  'cd ~/pv-product && docker compose -f deploy/compose.yaml exec -T room node -e "process.exit(process.env.PV_OPENAI_API_KEY||process.env.PV_ANTHROPIC_API_KEY ? 1 : 0)"']);
 
 // Verify the actual endpoint, including its IP SAN, before pinning just that
 // leaf public key in the disposable Chromium process. System trust is untouched.

@@ -1,7 +1,7 @@
 // The supervisor owns this contract. Guests request a turn and cannot supply
 // provider URLs, prompts, credentials, model parameters or output schemas.
 export const roomPolicy=Object.freeze({
-  version:1, noticeVersion:'openai-decisions-2', model:'gpt-6.1-terra',
+  version:1,
   seats:2, turns:4, maxReplyChars:2400, minDispatchMs:250, lifetimeMs:65000,
   receiptFields:Object.freeze(['id','friend','proposal','option','outcome'])
 });

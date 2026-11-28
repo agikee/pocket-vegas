@@ -24,5 +24,5 @@ for role,password in passwords.items():
     settings={'PV_'+role.upper()+'_DATABASE_URL':'postgres://'+login+':'+password+'@db/pocketvegas'}
     if role=='api':settings.update(PV_ORIGIN='https://127.0.0.1:4443',PV_BIND='0.0.0.0',PV_PORT='4410')
     store(role,settings)
-store('model',{'PV_OPENAI_API_KEY':os.getenv('PV_OPENAI_API_KEY','')})
+store('model',{k:os.getenv(k,'') for k in ('PV_OPENAI_API_KEY','PV_ANTHROPIC_API_KEY')})
 print('Created independent staging credentials in .local/staging')

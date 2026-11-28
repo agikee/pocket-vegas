@@ -14,9 +14,10 @@ export function friendLabel(friend,people){
 export const avatar=(name,i=0)=>'<span class="avatar av'+(i%3)+'" aria-hidden="true">'+h(initials(name))+'</span>';
 export const bot='<span class="bot-tile" aria-hidden="true"><svg class="bot" viewBox="0 0 32 32"><path d="M8 4h4v4h8V4h4v4h-2v3h4v3h3v9h-3v3h-5v3h-3v-3h-5v3h-3v-3H6v-3H3v-9h3v-3h4V8H8z"/><path fill="#eee68f" d="M9 15h4v4H9zm11 0h4v4h-4z"/></svg></span>';
 export function consent(notice,active) {
+  const processor=h(notice.processor||'external model');
   const option=(v,title)=>'<label class="option"><input required type="radio" name="consent" value="'+v+'" '+(active===v?'checked':'')+'><span>'+title+'</span></label>';
   const pilotNote=notice.mode==='onboarding'?'<p class="note">This preference applies to future private conversations. Private requests are unavailable on this installation.</p>':'';
-  return '<fieldset class="block processing-choice"><legend>Allow OpenAI processing?</legend>'+pilotNote+'<p class="note">'+h(notice.text)+'</p>'+'<div class="choices">'+option('off','Keep <span class="sr-only">external processing </span>off')+option('on','Allow OpenAI<span class="sr-only"> processing</span>')+'</div></fieldset>';
+  return '<fieldset class="block processing-choice"><legend>Allow '+processor+' processing?</legend>'+pilotNote+'<p class="note">'+h(notice.text)+'</p>'+'<div class="choices">'+option('off','Keep <span class="sr-only">external processing </span>off')+option('on','Allow '+processor+'<span class="sr-only"> processing</span>')+'</div></fieldset>';
 }
 export async function api(path,method='GET',body) {
   const r=await fetch('/api/v1'+path,{method,headers:body?{'Content-Type':'application/json'}:{},credentials:'same-origin',redirect:'error',cache:'no-store',body:body?JSON.stringify(body):undefined,signal:AbortSignal.timeout(15000)});

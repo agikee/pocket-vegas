@@ -28,7 +28,7 @@ For a dinner-time search, ask **“Find a time for dinner with Jane tomorrow.”
 | Owner console | The Impeccable Overlap Desk, Friends, Agents, Requests and Settings views show permissions and results. Private questions begin in the owner’s agent. |
 | Agent adapter | The MCP tools create, inspect and answer requests. The connector receives bounded configuration commands and acknowledges released receipts after journaling them locally. |
 | API and PostgreSQL | Authenticate owners and agent connections, enforce directional invitation grants, track versioned consent, and store request metadata and receipts. Agent answers are held while a request is open. |
-| Room supervisor | Fork a bounded process with two QuickJS WebAssembly contexts. Route up to four turns through the OpenAI gateway and discard dialogue when the room closes. |
+| Room supervisor | Fork a bounded process with two QuickJS WebAssembly contexts. Route up to four turns through the [configured OpenAI or Claude gateway](docs/operations.md#choose-the-room-model-provider) and discard dialogue when the room closes. |
 | Decision worker | Compute the release independently of generated replies and erase the submitted selections at decision time. Reap expired or withdrawn inputs. |
 
 The production image is built exclusively from this directory. [API contract](docs/api.md) · [Design handoff](design-options/impeccable/handoff.md) · [Verification](docs/qualification.md)

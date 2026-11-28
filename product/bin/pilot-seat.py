@@ -65,7 +65,7 @@ exec env -i HOME="$profile" USER="$(id -un)" TERM=xterm-256color LANG=C.UTF-8 HI
                 raise RuntimeError('Staging is unavailable.')
         subprocess.run(['limactl', 'shell', 'pv-product-stage', '--', 'sh', '-ceu',
                         'cd ~/pv-product && docker compose -f deploy/compose.yaml exec -T room '
-                        'node -e "if(process.env.PV_OPENAI_API_KEY)process.exit(1)"'], check=True)
+                        'node -e "if(process.env.PV_OPENAI_API_KEY||process.env.PV_ANTHROPIC_API_KEY)process.exit(1)"'], check=True)
         with urlopen(ORIGIN + CONNECTOR, context=ctx, timeout=10) as response:
             if response.geturl() != ORIGIN + CONNECTOR:
                 raise RuntimeError('Unexpected installer URL.')

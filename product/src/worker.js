@@ -3,6 +3,8 @@ import { once } from 'node:events';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { database,row,verifyRole } from './db.js';
+import { modelProvider } from './model-provider.js';
+import { createGateway } from './room/gateway.js';
 import { runNextRoom } from './room/supervisor.js';
 
 export async function decide(pool){return !!(await row(pool,'SELECT pv.decide() AS id')).id;}
@@ -34,7 +36,8 @@ if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){
     }
     return rows.length;
   }
-  const work=role==='decision'?decisionBatch:async()=>Number(await runNextRoom(pool,{signal:lifetime.signal,onMetrics}));
+  const provider=role==='room'?createGateway():undefined;
+  const work=role==='decision'?decisionBatch:async()=>Number(await runNextRoom(pool,{provider,signal:lifetime.signal,onMetrics}));
   const concurrency=Number(process.env.PV_WORKER_CONCURRENCY||4);
   if(!Number.isInteger(concurrency)||concurrency<1||concurrency>64)throw Error('Invalid worker concurrency');
   async function loop(index){
@@ -60,7 +63,7 @@ if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){
     }
   }
   console.log('PocketVegas '+role+' worker ready');
-  if(role==='room'&&!process.env.PV_OPENAI_API_KEY){
+  if(role==='room'&&!process.env[modelProvider.keyEnv]?.trim()){
     console.log('Room processing disabled until a model key is configured and the worker is restarted');
     await once(lifetime.signal,'abort');
   }else{

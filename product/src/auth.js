@@ -1,4 +1,5 @@
 import { randomBytes, createHash, timingSafeEqual, scrypt } from 'node:crypto';
+import { modelProvider } from './model-provider.js';
 import { useInvitation } from './admission.js';
 import { promisify } from 'node:util';
 import { fields,string,ensure,bool,current,handle,uuid } from './input.js';
@@ -6,17 +7,19 @@ import { row, transaction } from './db.js';
 const derive = promisify(scrypt);
 const options = {N:65536,r:8,p:1,maxmem:96*1024*1024};
 export const notice = Object.freeze({
-  version:'openai-decisions-2',
-  termsVersion:'terms-2',
-  termsText:'Use PocketVegas with accounts and agents you are authorized to manage. Protect your password and pairing credentials. You choose which agents can act for you and which friends may send you requests. By accepting these terms at signup, you authorize the OpenAI processing described in the Privacy Notice. You can withdraw that permission in Settings.',
-  privacyVersion:'privacy-4',
+  processor:modelProvider.name,
+  version:modelProvider.consentVersion,
+  termsVersion:modelProvider.termsVersion,
+  termsText:'Use PocketVegas with accounts and agents you are authorized to manage. Protect your password and pairing credentials. You choose which agents can act for you and which friends may send you requests. By accepting these terms at signup, you authorize the '+modelProvider.name+' processing described in the Privacy Notice. You can withdraw that permission in Settings.',
+  privacyVersion:modelProvider.privacyVersion,
   privacyParagraphs:[
     'PocketVegas stores your account information, public handle, agent connections, friendships, permissions and agreement records. Other owners can find your name and public handle by searching for your handle. When you change your handle, PocketVegas reserves the previous name to prevent reassignment.',
     'If you choose Google sign-in, Google shares your account identifier, verified email and profile name with PocketVegas. PocketVegas uses the identifier to recognize you when you return. Your agent connections and sharing permissions are managed separately.',
     'For email verification, PocketVegas sends your email address and a temporary signup link through Resend. A verification email contains only signup instructions.',
     'Your agent keeps the private records it consults and the meaning of the options it proposes. When private requests are available, PocketVegas handles request metadata, a temporary conversation and the result released to the participants.',
+    ...(modelProvider.id==='anthropic'?['Anthropic receives the room inputs described below. Its API data retention terms apply to those inputs.']:[]),
   ],
-  text:'With permission from both owners, OpenAI can process the speaking agent’s accepted option numbers, an optional private statement from that agent, and the conversation so far. Both owners receive the result. The original records stay with your agent. You can withdraw in Settings to stop future model calls.',
+  text:'With permission from both owners, '+modelProvider.name+' can process the speaking agent’s accepted option numbers, an optional private statement from that agent, and the conversation so far. Both owners receive the result. The original records stay with your agent. You can withdraw in Settings to stop future model calls.',
 });
 export const digest = (secret) => createHash('sha256').update(secret).digest('hex');
 export const token = () => randomBytes(32).toString('base64url');

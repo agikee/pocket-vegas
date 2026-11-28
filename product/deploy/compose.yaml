@@ -38,6 +38,8 @@ services:
       db: {condition: service_healthy}
   api:
     <<: *product
+    environment:
+      PV_MODEL_PROVIDER: ${PV_MODEL_PROVIDER-openai}
     env_file: ../.local/staging/api.env
     command: ["node","src/server.js"]
     networks: [data,front]
@@ -48,6 +50,8 @@ services:
       retries: 30
   room:
     <<: *product
+    environment:
+      PV_MODEL_PROVIDER: ${PV_MODEL_PROVIDER-openai}
     env_file: [../.local/staging/room.env, ../.local/staging/model.env]
     command: ["node","src/worker.js","room"]
     networks: [data,egress]

@@ -39,6 +39,7 @@ for(const size of [8,24]){
     const release=new Map((await x.pools.admin.query('SELECT id,release_at FROM pv.requests')).rows.map(r=>[r.id,+r.release_at]));
     const env={...x.db.env,PV_WORKER_CONCURRENCY:'1'};
     delete env.PV_OPENAI_API_KEY;
+    delete env.PV_ANTHROPIC_API_KEY;
     function child(path,args){
       const proc=fork(new URL(path,import.meta.url),args,{env,stdio:['ignore','ignore','ignore','ipc']});
       cleanup(t,async()=>{if(proc.exitCode===null&&!proc.signalCode){const exit=once(proc,'exit');proc.kill();await exit;}});

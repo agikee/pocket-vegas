@@ -5,7 +5,7 @@ import { database,verifyRole } from '/app/src/db.js';
 import { runNextRoom } from '/app/src/room/supervisor.js';
 import { roomPolicy } from '/app/src/room/policy.js';
 
-if(process.env.PV_OPENAI_API_KEY||process.env.PV_SYNTHETIC_SOAK!=='1')throw Error('Private synthetic worker required');
+if(process.env.PV_OPENAI_API_KEY||process.env.PV_ANTHROPIC_API_KEY||process.env.PV_SYNTHETIC_SOAK!=='1')throw Error('Private synthetic worker required');
 const pool=database('room');
 await verifyRole(pool,'room');
 const lifetime=new AbortController();

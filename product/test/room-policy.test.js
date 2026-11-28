@@ -8,6 +8,7 @@ import { client } from './harness.js';
 import { outboundInput,acceptsMessage,roomPolicy as policy } from '../src/room/policy.js';
 import { newMeetingKey,openOpening,sealOpening } from '../connector/meeting-privacy.js';
 import { randomUUID } from 'node:crypto';
+import { modelProvider } from '../src/model-provider.js';
 import { runNextRoom } from '../src/room/supervisor.js';
 
 test('a private opening is bound to one room and invisible to the other speaker until spoken',()=>{
@@ -70,7 +71,7 @@ test('capability dies with its database session and cannot be used by another se
   const input='SELECT option_count FROM pv.room_inputs($1,$2,$3)';
   try{
     job=(await lease.query('SELECT * FROM pv.claim_room_v1()')).rows[0];
-    const params=[id,job.claim,policy.noticeVersion];
+    const params=[id,job.claim,modelProvider.consentVersion];
     assert.equal((await lease.query(input,params)).rowCount,1);
     const health=(await lease.query('SELECT * FROM pv.room_health()')).rows[0];
     assert.deepEqual(health,{capacity:4,active:1,waiting:'0',oldest_wait_ms:0});
@@ -78,9 +79,9 @@ test('capability dies with its database session and cannot be used by another se
     assert.equal((await x.pools.room.query(input,params)).rowCount,0);
   }finally{lease.release(true);}
   assert.equal(await runNextRoom(x.pools.room),false);
-  assert.equal((await x.pools.room.query(input,[id,job.claim,policy.noticeVersion])).rowCount,0);
+  assert.equal((await x.pools.room.query(input,[id,job.claim,modelProvider.consentVersion])).rowCount,0);
   assert.equal((await x.pools.admin.query('SELECT count(*)::int AS n FROM pv.room_slots WHERE backend IS NOT NULL')).rows[0].n,0);
-  await assert.rejects(x.pools.room.query('SELECT * FROM pv.authorized_room_inputs($1,$2,$3)',[id,job.claim,policy.noticeVersion]),{code:'42501'});
+  await assert.rejects(x.pools.room.query('SELECT * FROM pv.authorized_room_inputs($1,$2,$3)',[id,job.claim,modelProvider.consentVersion]),{code:'42501'});
 });
 
 test('cutoff reclaims the guest and its slot even if the provider never completes',async t=>{
@@ -94,7 +95,7 @@ test('cutoff reclaims the guest and its slot even if the provider never complete
     }});
   assert.equal(metrics.reason,'deadline');
   assert.throws(()=>process.kill(pid,0),{code:'ESRCH'});
-  assert.equal((await x.pools.room.query('SELECT * FROM pv.room_inputs($1,$2,$3)',[id,claim,policy.noticeVersion])).rowCount,0);
+  assert.equal((await x.pools.room.query('SELECT * FROM pv.room_inputs($1,$2,$3)',[id,claim,modelProvider.consentVersion])).rowCount,0);
   assert.equal((await x.pools.admin.query('SELECT * FROM pv.room_slots WHERE backend IS NOT NULL')).rowCount,0);
 });
 

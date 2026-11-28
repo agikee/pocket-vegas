@@ -21,7 +21,7 @@ chmod a+r "$run/test/soak-room.js"
 sed 's/4443/4444/g' deploy/Caddyfile > "$run/deploy/Caddyfile"
 sed 's/4443/4444/g' deploy/compose.yaml > "$run/deploy/compose.yaml"
 cd "$run"
-env -u PV_OPENAI_API_KEY python3 bin/stage-env.py
+env -u PV_OPENAI_API_KEY -u PV_ANTHROPIC_API_KEY python3 bin/stage-env.py
 sed -i '/^PV_ORIGIN=/s/:4443$/:4444/' .local/staging/api.env
 cat > deploy/soak.yaml <<'YAML'
 services:

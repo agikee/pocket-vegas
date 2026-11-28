@@ -5,7 +5,7 @@ import {database,verifyRole} from '/app/src/db.js';
 import {runNextRoom} from '/app/src/room/supervisor.js';
 
 const [agreed,declined,marker]=process.argv.slice(2);
-assert.ok(!process.env.PV_OPENAI_API_KEY);
+assert.ok(!(process.env.PV_OPENAI_API_KEY||process.env.PV_ANTHROPIC_API_KEY));
 for(const id of [agreed,declined])assert.match(id,/^[0-9a-f-]{36}$/);
 assert.match(marker,/^room-[a-f0-9-]{36}$/);
 const pool=database('room'),pending=new Set([agreed,declined]);

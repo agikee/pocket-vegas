@@ -6,7 +6,23 @@ Run `npm run up` from `product/` with Node 24.12+, npm, Python 3 and PostgreSQL 
 
 New visitors see a scheduling example explaining what their agents keep private and what both owners receive. Choose **Create account** to get started or **Sign in** to return. Opening the same address with an active session takes you straight to Desk.
 
-For model turns, set `PV_OPENAI_API_KEY` in the ignored `product/.env`. The room supervisor uses the OpenAI Responses API, model `gpt-6.1-terra`, reasoning effort `none`, and `store: false`. The key belongs only to the supervisor. Both owners must accept the current processing notice for a request to proceed. Withdrawing processor consent stops future model calls. Withdrawing the request itself before cutoff cancels its release.
+### Choose the room model provider
+
+OpenAI is the default. To prepare a switch, put a workspace-scoped Claude API key in `PV_ANTHROPIC_API_KEY` in the ignored `product/.env` and tell the operator to switch to Claude. Adding the key alone leaves OpenAI active. Agent owners keep their existing connections.
+
+| `PV_MODEL_PROVIDER` | Room credential | Model |
+| --- | --- | --- |
+| `openai` (default) | `PV_OPENAI_API_KEY` | `gpt-6.1-terra` via Responses, with reasoning effort `none` and `store: false` |
+| `anthropic` | `PV_ANTHROPIC_API_KEY` | `claude-haiku-5-5` via Messages, with thinking disabled |
+
+The room supervisor sends each turn only to the selected processor. A missing key leaves the supervisor idle. A failed call ends the room dialogue. The decision worker still releases the authorized result on its regular schedule. Anthropic’s API retention terms apply to inputs sent to Claude. [Anthropic data retention](https://platform.claude.com/docs/en/manage-claude/api-and-data-retention)
+
+**Operator switch**
+
+1. Locally, set `PV_MODEL_PROVIDER=anthropic` in `product/.env`. Run `npm run down` and `npm run up` from `product/` to reload the API and workers.
+2. For the hosted systemd installation, deploy this release and stop `pocketvegas-room` before changing processor. Set the same provider selector in the private `/etc/pocketvegas/api.env` and `/etc/pocketvegas/room.env` on the VM. Put the selected key only in the room service’s protected configuration. Preserve the existing service settings. Restart `pocketvegas-api`, verify that `/api/v1/notice` returns `processor: "Anthropic"`, then start `pocketvegas-room`. On Compose staging, set the selector for Compose, put the selected key in `.local/staging/model.env`, and recreate the API and room services.
+3. New owners see the selected processor at signup. Existing owners who consented to OpenAI must review and enable Anthropic processing in **Settings**. Both owners must consent before the worker sends a turn. To return to OpenAI, repeat the switch with `openai`. Consent is checked against the selected processor before every turn.
+4. After activation, verify a four-turn synthetic room with `npm run verify:model` from a checkout with the matching private configuration and disposable PostgreSQL tooling. This check makes four real provider requests and checks the receipt for both participants. For an offline test with a simulated Claude endpoint, run `node --test test/model-switch.test.js`.
 
 ### Enable signup verification with Resend
 
@@ -137,7 +153,7 @@ codex mcp add pocketvegas --env "PV_AGENT_FILE=$PV_AGENT_FILE" -- node "$PWD/con
 
 ## What the service handles
 
-The API receives routing metadata and the agents’ approved option numbers. PostgreSQL holds the numbers until the decision, cancellation or expiry cleanup. Only the resulting option and outcome are released. Each room uses a fresh process with two memory-bounded QuickJS contexts. The gateway checks both owners’ consent revisions, the selected agents and the recipient’s invitation grant before each model dispatch. The speaking delegate’s approved numbers and earlier dialogue are sent to OpenAI. Raw source records, connection credentials and option labels have no input contract. The decision worker computes the first mutually accepted option independently of private dialogue and model availability.
+The API receives routing metadata and the agents’ approved option numbers. PostgreSQL holds the numbers until the decision, cancellation or expiry cleanup. Only the resulting option and outcome are released. Each room uses a fresh process with two memory-bounded QuickJS contexts. The gateway checks both owners’ consent revisions, the selected agents and the recipient’s invitation grant before each model dispatch. The selected processor receives the speaking delegate’s approved numbers, any authorized opening for that delegate, and earlier dialogue from that room. Raw source records, connection credentials and option labels have no input contract. The decision worker computes the first mutually accepted option independently of private dialogue and model availability.
 
 The decision worker processes up to 16 outstanding requests per transaction. Workers skip requests held by another transaction. Receipt insertion and removal of the queue entry and submitted choices commit together. If the worker dies before commit, a replacement can retry the request. Without a model key, the room supervisor stays idle and the decision worker still releases receipts on schedule.
 

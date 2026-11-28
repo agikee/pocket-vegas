@@ -21,7 +21,7 @@ def account(name):
     call(client,'/me/incoming-agent','PUT',{'agentId':pair['id']})
     return client,owner,token
 
-service('exec','-T','room','node','-e','process.exit(process.env.PV_OPENAI_API_KEY ? 1 : 0)')
+service('exec','-T','room','node','-e','process.exit(process.env.PV_OPENAI_API_KEY||process.env.PV_ANTHROPIC_API_KEY ? 1 : 0)')
 a,left,first=account('Burst sender')
 b,right,second=account('Burst recipient')
 outsider,_,other_token=account('Burst observer')

@@ -2,9 +2,9 @@ import { fork } from 'node:child_process';
 import { on,once } from 'node:events';
 import { join } from 'node:path';
 import { productRoot,row } from '../db.js';
-import { notice } from '../auth.js';
+import { modelProvider } from '../model-provider.js';
 import { receiveOpening } from './opening.js';
-import { openAI } from './openai.js';
+import { createGateway } from './gateway.js';
 import { roomPolicy as policy,acceptsMessage,outboundInput } from './policy.js';
 
 const entry=join(productRoot,'src/room/guest.js');
@@ -26,7 +26,7 @@ export function launchGuest(){
     stdio:['ignore','ignore','ignore','ipc']});
 }
 
-const authorized=(db,job)=>row(db,'SELECT * FROM pv.room_inputs($1,$2,$3)',[job.id,job.claim,policy.noticeVersion]);
+const authorized=(db,job)=>row(db,'SELECT * FROM pv.room_inputs($1,$2,$3)',[job.id,job.claim,modelProvider.consentVersion]);
 
 // The transport receives the same abort signal. The supervisor also bounds its
 // own wait so a stalled completion cannot keep a guest or slot alive.
@@ -41,7 +41,7 @@ function untilAbort(promise,signal){
 
 // One checked-out DB session owns the slot until its guest exits. Every provider
 // call is serial in that slot. The authorization locks span transport dispatch.
-export async function runNextRoom(pool,{provider=openAI,signal,onMetrics,onClaim,onSpawn}={}){
+export async function runNextRoom(pool,{provider=createGateway(),signal,onMetrics,onClaim,onSpawn}={}){
   const db=await pool.connect();
   const cancel=new AbortController();
   let reason='guest_error',broken=false;
@@ -60,7 +60,7 @@ export async function runNextRoom(pool,{provider=openAI,signal,onMetrics,onClaim
     job=await row(db,'SELECT * FROM pv.claim_room_v2()');
     if(!job)return false;
     onClaim?.(job.id);
-    if(job.policy!==policy.version||policy.noticeVersion!==notice.version){stop('policy');return true;}
+    if(job.policy!==policy.version){stop('policy');return true;}
     const auth=await authorized(db,job);
     if(!auth){stop('authority');return true;}
     const remaining=+new Date(auth.cutoff)-Date.now();

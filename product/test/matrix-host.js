@@ -20,7 +20,7 @@ export async function download(root) {
     '--',
     'sh',
     '-ceu',
-    'cd ~/pv-product && docker compose -f deploy/compose.yaml exec -T room node -e "if(process.env.PV_OPENAI_API_KEY)process.exit(1)" && cat .local/staging/qualification/product-ca.crt'
+    'cd ~/pv-product && docker compose -f deploy/compose.yaml exec -T room node -e "if(process.env.PV_OPENAI_API_KEY||process.env.PV_ANTHROPIC_API_KEY)process.exit(1)" && cat .local/staging/qualification/product-ca.crt'
   ]);
   const fingerprint = (b) => createHash('sha256').update(b).digest('hex');
   assert.equal(fingerprint(await readFile(process.env.NODE_EXTRA_CA_CERTS)), fingerprint(cert));

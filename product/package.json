@@ -22,7 +22,8 @@
     "down": "python3 bin/local.py down",
     "status": "python3 bin/local.py status",
     "bench": "node test/benchmark.js",
-    "verify:openai": "node --env-file-if-exists=.env test/live-openai.js",
+    "verify:openai": "node --env-file-if-exists=.env test/live-model.js openai",
+    "verify:model": "node --env-file-if-exists=.env test/live-model.js",
     "verify:server-hardening": "node --test --test-concurrency=1 test/server-hardening.test.js test/room-capacity.js",
     "preverify:server-hardening": "python3 bin/build-room.py",
     "verify:chat-isolation": "node --test test/conversation-hosts.js",
@@ -32,6 +33,7 @@
     "preworker": "python3 bin/build-room.py",
     "pretest": "python3 bin/build-room.py && node bin/build-connector.js",
     "prebench": "python3 bin/build-room.py",
+    "preverify:model": "python3 bin/build-room.py",
     "preverify:openai": "python3 bin/build-room.py"
   },
   "dependencies": {
