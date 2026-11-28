@@ -15,7 +15,7 @@ export const notice = Object.freeze({
   privacyParagraphs:[
     'PocketVegas stores your account information, public handle, agent connections, friendships, permissions and agreement records. Other owners can find your name and public handle by searching for your handle. When you change your handle, PocketVegas reserves the previous name to prevent reassignment.',
     'If you choose Google sign-in, Google shares your account identifier, verified email and profile name with PocketVegas. PocketVegas uses the identifier to recognize you when you return. Your agent connections and sharing permissions are managed separately.',
-    'For email verification, PocketVegas sends your email address and a temporary signup link through Resend. A verification email contains only signup instructions.',
+    'PocketVegas uses Resend to deliver the email links you request for signup, password recovery and account deletion. Deleting your account removes its connections, friendships and shared requests and receipts from PocketVegas. Reserved handles prevent impersonation. Existing backups expire on their normal schedule.',
     'Your agent keeps the private records it consults and the meaning of the options it proposes. When private requests are available, PocketVegas handles request metadata, a temporary conversation and the result released to the participants.',
     ...(modelProvider.id==='anthropic'?['Anthropic receives the room inputs described below. Its API data retention terms apply to those inputs.']:[]),
   ],
@@ -64,6 +64,12 @@ export async function createOwner(db,{name,claimed},email,passwordHash,googleSub
   await db.query('INSERT INTO pv.consent_events(owner_id,revision,version,allowed) VALUES($1,1,$2,true)',[owner.id,notice.version]);
   return owner;
 }
+export async function encodePassword(password) {
+  ensure(typeof password==='string' && password.length>=12,400,'password_too_short');
+  const salt=randomBytes(16).toString('hex');
+  return 's1:'+salt+':'+(await hashPassword(password,salt)).toString('hex');
+}
+export const clearSessionCookie=origin=>cookie(origin,'',0);
 export async function checkPassword(owner,password) {
   const [,salt,expected]=(owner?.password_hash || fallbackHash).split(':');
   const check=await hashPassword(password,salt);
@@ -82,9 +88,7 @@ export async function entry(pool,path,b,remote,origin,proof=null,inviteHash=null
   await throttle(pool,'email:'+email,30);
   if(signup){
     const details=signupDetails(b);
-    ensure(typeof b.password==='string'&&b.password.length>=12,400,'password_too_short');
-    const salt=randomBytes(16).toString('hex');
-    const encoded='s1:'+salt+':'+(await hashPassword(b.password,salt)).toString('hex');
+    const encoded=await encodePassword(b.password);
     return transaction(pool,async db=>{
       if(proof)await proof.consume(db);
       if(inviteHash)await useInvitation(db,inviteHash,email,true);
@@ -94,7 +98,11 @@ export async function entry(pool,path,b,remote,origin,proof=null,inviteHash=null
   }
   const owner=await row(pool,'SELECT * FROM pv.owners WHERE email=$1',[email]);
   await checkPassword(owner,b.password);
-  return transaction(pool,db=>ownerSession(db,owner,origin));
+  return transaction(pool,async db=>{
+    const current=await row(db,'SELECT * FROM pv.owners WHERE id=$1 AND password_hash=$2 FOR SHARE',[owner.id,owner.password_hash]);
+    ensure(current,401,'invalid_credentials');
+    return ownerSession(db,current,origin);
+  });
 }
 export async function identify(db,req,origin,exclusive=false) {
   if(req.headers.authorization!==undefined) {

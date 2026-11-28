@@ -1,3 +1,4 @@
+import {waitUntil} from '@vercel/functions';
 import pg from 'pg';
 import { attachDatabasePool } from '@vercel/functions/db-connections';
 import { isIP } from 'node:net';
@@ -26,7 +27,7 @@ const db = {
 };
 export default function serve(req, res) {
   handler ??= createHandler({
-    mode: 'onboarding', origin: process.env.PV_ORIGIN, pool: db,
+    mode: 'onboarding', defer:waitUntil, origin: process.env.PV_ORIGIN, pool: db,
     dotsPluginUrl: process.env.PV_DOTS_PLUGIN_URL,
     clientAddress(request) {
       const address = request.headers['x-vercel-forwarded-for'];

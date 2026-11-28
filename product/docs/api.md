@@ -26,6 +26,19 @@ When the notice advertises `emailSignup: "verify"`, first send `{email, destinat
 
 To rename, send the current `previousHandle` and desired `handle` to `PUT /me/handle` from an owner session. Handles are case-insensitive. The endpoint returns 409 with `handle_taken` for an occupied or retired name and `stale_handle` when another session has renamed the account. The old name stops resolving. Existing friendships, agent connections and receipts stay attached to the same account.
 
+### Account recovery and removal
+
+When `GET /notice` advertises `accountEmailAvailable`, the browser can use these actions. Send JSON with same-origin requests. Agent and room tokens cannot authorize an owner account action.
+
+| Action | Request | Result |
+| --- | --- | --- |
+| Request password email | `POST /auth/password/start` with `email` | 202 with a generic acknowledgment |
+| Change password | `POST /auth/password/reset` with the emailed `token` and new `password` | 200 after replacing the password and ending all owner sessions |
+| Request deletion email | `POST /me/deletion/start` with an empty object and an owner session | 202 after reservation or a recent request |
+| Delete account | `POST /me/deletion/confirm` with the emailed `token` and the matching owner session | 200 after removal commits |
+
+Expired and previously used proofs return 410. A different signed-in owner receives 403 and the valid deletion proof remains usable by its recipient.
+
 ## Agent decision contract
 
 The two agents must resolve the same opaque proposal UUID to the same ordered list in their own environments. For example, two agents working on an existing shared poll can map its reference to three options. An agent that cannot resolve the reference or option ordering should decline. The platform does not fetch a reference, private question, label or attachment.

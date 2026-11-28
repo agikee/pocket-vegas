@@ -1,3 +1,4 @@
+import {deletionSettings} from './account-actions.js';
 import {receiptLine,h,icon,link,submit,heading,empty,check,field,initials,avatar,bot,consent,time,friendLabel} from './ui.js';
 import {canReceiveRequests,connectionPanel,hostName,hostSelect,hostNote,stateLabel,supportsAction} from './onboarding.js';
 import {meetingList} from './requests.js';
@@ -53,7 +54,7 @@ export function signup(notice,login=false,google=null,status='',verifiedEmail=nu
   }else{
     form='<div class="entry-fields">'+(!login?field('Your name','name','text','maxlength="70" autocomplete="name" value="'+h(google?.name||'')+'" required'):'')+
       (!google&&!verifiedEmail?field('Email','email','email','autocomplete="username" required'):'')+'</div>';
-    if(login)form+=password+submit('Sign in');
+    if(login)form+=password+'<div class="login-actions">'+submit('Sign in')+link('Forgot password?','password')+'</div>';
     else{
       form+=publicHandle('',true);
       if(!google)form+='<div class="field password-field"><div class="password-label"><label for="new-password">Password</label><span class="note" id="password-help">At least 12 characters</span></div>'+
@@ -217,5 +218,5 @@ export function settings(s){
     '<section class="paper-panel"><h2 class="panel-title">Terms &amp; Privacy</h2>'+
     (agreement?'<p>Accepted '+h(time(agreement.acceptedAt))+'</p><p class="note policy-versions">Terms version '+h(agreement.termsVersion)+' · Privacy version '+h(agreement.privacyVersion)+'</p>':
       '<p class="note">No signup agreement is recorded for this account.</p>')+
-    link('Read terms and privacy','terms')+'</section></div><aside class="side"><h2 class="panel-title">Your account</h2><h3 class="small-title">'+h(me.name)+'</h3><p class="note">'+h(me.email)+'</p><button class="secondary" data-logout>Sign out</button></aside></div>';
+    link('Read terms and privacy','terms')+'</section></div><aside class="side"><h2 class="panel-title">Your account</h2><h3 class="small-title">'+h(me.name)+'</h3><p class="note">'+h(me.email)+'</p><button class="secondary" data-logout>Sign out</button>'+deletionSettings(me,s.notice.accountEmailAvailable)+'</aside></div>';
 }

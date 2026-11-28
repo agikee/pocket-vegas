@@ -97,3 +97,11 @@ For exhausted invitations and owner-wide limits, the design agent supplied inlin
 ## Dinner decisions and renewed processing consent
 
 On November 26, the designer inspected the production Settings and Requests views at 1440 × 900 and 390 × 844 with synthetic owner responses. A stale preference prompted a new choice, with neither required radio selected. Saving an explicit approval then displayed the active preference. John’s outgoing row and Jane’s incoming row both showed **Time agreed** and directed the owner to their agent for the local time. Both widths fit without horizontal scrolling. The agent qualification separately checked authorization, the two actual receipts and each host’s local-time answer.
+
+## Self-service account recovery and deletion
+
+The signed-out sign-in form links to **Forgot password?**. The request acknowledgment works for an unknown address as well as a password account. A reset link opens a new-password form and submitting that form changes the password. The email token lives in tab memory after PocketVegas removes it from the address bar. Refreshing the form directs the owner back to their email.
+
+**Settings → Your account → Delete account** sends a review link. The signed-in confirmation names the account, explains that shared requests and receipts disappear for both participants in PocketVegas, and offers **Keep my account** before **Permanently delete account**. Someone opening the email while signed out can authenticate in a separate tab and return, including after a Google redirect. A different account can switch identities without consuming the link.
+
+The design review inspected the rendered reset and deletion states at 320 and 1280 CSS pixels in Ego Lite using synthetic data. At phone width the confirmation controls stack, the email wraps, and both choices fit the viewport. The browser regression passed keyboard submission, short-password validation, stale-link rejection, wrong-account protection, sign-in on a separate tab, cancellation and deletion. It used two synthetic verified owners, a disposable database and an in-memory email transport. Run it from `product/` with `node --test test/account-actions-browser.test.js`.

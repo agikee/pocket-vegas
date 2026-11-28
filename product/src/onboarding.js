@@ -2,6 +2,7 @@ import { ensure } from './input.js';
 
 const routes = new Set(['/ops/signup-health', '/notice', '/health', '/signup', '/login', '/logout', '/pair', '/me',
   '/auth/google/start','/auth/google/pending','/auth/google/signup','/auth/google/link',
+  '/auth/password/start','/auth/password/reset','/me/deletion/start','/me/deletion/confirm',
   '/auth/email/start','/auth/email/open','/auth/email/pending',
   '/me/handle', '/consent', '/connector/status', '/connector/delegation', '/people/lookup',
   '/friends', '/friends/resolve', '/agents']);

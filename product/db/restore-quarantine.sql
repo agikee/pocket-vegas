@@ -11,6 +11,7 @@ BEGIN
 END $$;
 DELETE FROM pv.sessions;
 DELETE FROM pv.signup_email_links;
+DELETE FROM pv.account_action_links;
 UPDATE pv.signup_invitations SET revoked_at=now() WHERE revoked_at IS NULL;
 DELETE FROM pv.google_auth_flows;
 DELETE FROM pv.hosted_grants;
@@ -38,6 +39,7 @@ BEGIN
     SELECT FROM pv.sessions
     UNION ALL SELECT FROM pv.hosted_grants
     UNION ALL SELECT FROM pv.google_auth_flows
+    UNION ALL SELECT FROM pv.account_action_links
     UNION ALL SELECT FROM pv.signup_email_links
     UNION ALL SELECT FROM pv.signup_invitations WHERE revoked_at IS NULL
     UNION ALL SELECT FROM pv.agents WHERE revoked_at IS NULL

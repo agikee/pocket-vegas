@@ -118,6 +118,7 @@ test('restore after disconnect and withdrawal invalidates old authority and reta
   await client(x.api.origin,peer.token).call('/requests/'+pending.id+'/approval','PUT',{decision:'approve',revision:1,accepted:[2]});
   const run=(tool,args)=>x.db.run(tool,['-h',join(x.db.dir,'socket'),'-p',x.db.env.PV_DB_PORT,'-U','pv_admin',...args]);
   const dump=join(x.db.dir,'backup.dump'),clone='pv_restore_'+randomUUID().replaceAll('-','');
+  await x.pools.admin.query("INSERT INTO pv.account_action_links(owner_id,purpose,digest,audience) VALUES($1,'password',$2,'restore-test'),($1,'deletion',$3,'restore-test')",[x.ownerA.id,randomUUID(),randomUUID()]);
   run('pg_dump',['-Fc','--schema=pv','-f',dump,'pocketvegas']);
   const current=(await x.a.call('/agents')).find(agent=>agent.id===extra.id);
   await x.a.call('/agents/'+extra.id,'DELETE',{revision:current.revision});
@@ -136,6 +137,7 @@ test('restore after disconnect and withdrawal invalidates old authority and reta
   await assert.rejects(room.query('SELECT 1'),{code:'42501'});
   clonePsql('-c','DROP RULE keep_test_session ON pv.sessions');
   quarantine();
+  assert.equal(clonePsql('-Atc','SELECT count(*) FROM pv.account_action_links').toString().trim(),'0');
   run('psql',['-d','postgres','-c','GRANT CONNECT ON DATABASE '+clone+' TO pv_api,pv_room,pv_decision']);
   const api=await service(t,restored('api'));
   assert.equal((await client(api.origin,token).raw('/connector/status')).status,401);

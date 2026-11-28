@@ -1,3 +1,4 @@
+import { accountAction } from './account-actions.js';
 import { signupHealth } from './signup-health.js';
 import { checkInvitation,invitationDigest } from './admission.js';
 import { checkPilotRoute, checkPilotBody, prunePilotLogins } from './onboarding.js';
@@ -33,7 +34,7 @@ async function asset(path,res) {
   try {bytes=await readFile(resolve(productRoot,'public',file));} catch {throw new Problem(404,'not_found');}
   res.writeHead(200,{'Content-Type':types[extname(file)]});res.end(bytes);
 }
-export function createHandler({pool,origin,extra,timing,dotsPluginUrl,fetchDotsMetadata,google,email,mode='full',operatorToken=process.env.PV_OPERATOR_HEALTH_TOKEN,requireInvite=process.env.PV_REQUIRE_SIGNUP_INVITE==='true',clientAddress=req=>req.socket.remoteAddress}) {
+export function createHandler({pool,origin,extra,timing,dotsPluginUrl,fetchDotsMetadata,google,email,defer=promise=>{void promise;},mode='full',operatorToken=process.env.PV_OPERATOR_HEALTH_TOKEN,requireInvite=process.env.PV_REQUIRE_SIGNUP_INVITE==='true',clientAddress=req=>req.socket.remoteAddress}) {
   ensure(['full','onboarding'].includes(mode),500,'invalid_mode');
   const pilot=mode==='onboarding';
   const invitationRequired=pilot||requireInvite;
@@ -83,8 +84,10 @@ export function createHandler({pool,origin,extra,timing,dotsPluginUrl,fetchDotsM
         return {data:await agentRoute(db,who,method,path,b,timing)};
       });
       else if(path==='/ops/signup-health'&&method==='GET')result=await signupHealth(pool,verification,operatorToken,req.headers.authorization);
-      else if(path==='/notice'&&method==='GET') result={data:{...notice,...(pilot?{mode}:{}),...(signIn?{googleLogin:true}:{}),
+      else if(path==='/notice'&&method==='GET') result={data:{...notice,accountEmailAvailable:!!verification?.send,...(pilot?{mode}:{}),...(signIn?{googleLogin:true}:{}),
         ...(invitationRequired?{signupInvitation:true}:{}),...(verification?{emailSignup:verification.send?'verify':'unavailable'}:{})}};
+      else if(['/auth/password/start','/auth/password/reset','/me/deletion/start','/me/deletion/confirm'].includes(path))
+        result=await accountAction(pool,verification,origin,path,req,b,clientAddress(req),defer);
       else if(path.startsWith('/auth/email/')){
         ensure(!req.headers.authorization,403,'owner_required');
         result=await emailRoute(pool,verification,path,req,b,clientAddress(req),inviteHash);

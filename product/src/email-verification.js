@@ -18,6 +18,13 @@ export function emailVerification(origin,mode,invitationRequired,settings) {
   return {origin,send:resendMailer({apiKey,from,transport}),limit,audience,invitationRequired,
     linkToken:nonce=>createHmac('sha256',apiKey).update('signup:'+audience+':'+nonce).digest('base64url')};
 }
+export function reserveEmail(db,limit) {
+  return row(db,`INSERT INTO pv.auth_limits(bucket,hits,resets_at)
+      VALUES($1,1,((now() AT TIME ZONE 'UTC')::date+1)::timestamp AT TIME ZONE 'UTC')
+      ON CONFLICT(bucket) DO UPDATE SET hits=CASE WHEN auth_limits.resets_at<=now() THEN 1 ELSE auth_limits.hits+1 END,
+      resets_at=excluded.resets_at WHERE auth_limits.resets_at<=now() OR auth_limits.hits<$2 RETURNING hits`,
+      [digest('signup-email-daily'),limit]);
+}
 function cookieSecret(req,origin){
   const prefix=cookieName(origin)+'=';
   return (req.headers.cookie||'').split(';').map(c=>c.trim()).find(c=>c.startsWith(prefix))?.slice(prefix.length);
@@ -55,11 +62,7 @@ async function start(pool,config,body,remote,inviteHash){
       if(digest(secret)===pending.digest)return {secret,hash:pending.digest,previousAttempt:true};
     }
     // One database-backed daily allowance across API instances, including ambiguous delivery attempts.
-    const allowance=await row(db,`INSERT INTO pv.auth_limits(bucket,hits,resets_at)
-      VALUES($1,1,((now() AT TIME ZONE 'UTC')::date+1)::timestamp AT TIME ZONE 'UTC')
-      ON CONFLICT(bucket) DO UPDATE SET hits=CASE WHEN auth_limits.resets_at<=now() THEN 1 ELSE auth_limits.hits+1 END,
-      resets_at=excluded.resets_at WHERE auth_limits.resets_at<=now() OR auth_limits.hits<$2 RETURNING hits`,
-      [digest('signup-email-daily'),config.limit]);
+    const allowance=await reserveEmail(db,config.limit);
     ensure(allowance,429,'email_capacity');
     const nonce=randomUUID(),secret=config.linkToken(nonce),hash=digest(secret);
     await db.query('INSERT INTO pv.signup_email_links(digest,email,audience,destination,invite_digest,retry_nonce) VALUES($1,$2,$3,$4,$5,$6)',

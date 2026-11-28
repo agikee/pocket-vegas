@@ -447,3 +447,17 @@ code,.share-code{overflow-wrap:anywhere}.actions-inline{display:flex;gap:10px;fl
 .google-identity,.auth-status{margin-bottom:16px;color:var(--copy);overflow-wrap:anywhere}
 .google-identity strong{display:block;color:var(--text)}
 .entry-form button[data-google-start].text-button{display:block}
+
+.login-actions,.account-action .form-foot{display:flex;align-items:center;flex-wrap:wrap;gap:10px 20px;margin-top:18px}
+.account-action{max-width:58ch;overflow-wrap:anywhere}
+.account-action>p+p,.account-action>form,.account-action>a,.account-action form>button{margin-top:14px}
+.account-identity{display:flex;align-items:center;flex-wrap:wrap;gap:0 12px;margin-bottom:14px}
+.account-identity .text-button{min-height:40px;text-decoration:underline;text-underline-offset:3px}
+.account-action .form-foot{justify-content:flex-start}
+@media(max-width:460px){.account-action .form-foot>.secondary{flex:1 1 auto}}
+.account-removal{border-top:1px solid var(--rule);margin-top:24px;padding-top:14px}
+.account-removal summary{cursor:pointer;font-weight:620}
+.account-removal p{margin-top:10px}
+.account-removal summary:focus-visible{outline:3px solid var(--focus);outline-offset:4px}
+.secondary.destructive{color:var(--error);border-color:var(--error)}
+.secondary.destructive:hover:not(:disabled){background:var(--error-surface)}

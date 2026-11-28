@@ -1,4 +1,5 @@
 import './sandbox-example.js';
+import {captureAccountLink,clearAccountLink,accountActionPage,submitAccountAction} from './account-actions.js';
 import {receiptLine,api,h,icon,link,field,submit,announce,modal,initials,message,empty} from './ui.js';
 import {signup,emailStep,policyPage,policyAvailable,desk,friendsPage,friendDetail,agentsPage,settings,permissions,personMatch} from './views.js';
 import {cloudUnavailable,connectionPanel,dotsPreview,hostName,hostNote,hostSubmitLabel,pairingBody,stateLabel,supportsAction} from './onboarding.js';
@@ -25,7 +26,7 @@ function forgetSignup(){
  const form=document.querySelector('[data-op="signup"]');
  if(form)form.reset();
 }
-window.addEventListener('pagehide',()=>{forgetSignup();verificationToken=null;emailRequest=null;});
+window.addEventListener('pagehide',()=>{forgetSignup();clearAccountLink();verificationToken=null;emailRequest=null;});
 window.addEventListener('pageshow',event=>{if(event.persisted)void render();});
 const pilot=()=>state.notice?.mode==='onboarding';
 let updatesStarted=false;
@@ -62,6 +63,7 @@ async function loadDecisions(previous={}){
 async function render(focus=false){
  const stamp=++generation,main=$('main');main.setAttribute('aria-busy','true');
  if(location.hash==='#signup/terms')history.replaceState(null,'','#terms');
+ captureAccountLink();
  const [destination,section,fragmentToken]=route();
  verificationToken=destination==='signup'&&section==='verify'&&/^[\w-]{43}$/.test(fragmentToken||'')?fragmentToken:null;
  if(destination!=='signup'||section!=='check')emailRequest=null;
@@ -83,7 +85,8 @@ async function render(focus=false){
   let next={me,notice};
   if(me)forgetSignup();
   const openingSignupLink=view==='signup'&&section==='verify'&&!!verificationToken;
-  if(me&&view!=='terms'&&!openingSignupLink){
+  const accountAction=view==='password'||(view==='account'&&['delete','deletion-email','deleted','expired'].includes(section));
+  if(me&&view!=='terms'&&!openingSignupLink&&!accountAction){
    const needsDecisions=!onboarding&&['desk','requests','signup','login'].includes(view);
    const [agents,friends,decisions]=await Promise.all([api('/agents'),api('/friends'),needsDecisions?loadDecisions():{meetings:[],requests:[],receipts:[]}]);
    next={...next,agents,friends,...decisions};
@@ -104,6 +107,9 @@ async function render(focus=false){
      $('landing-chat-hosts').textContent='You can link Codex or Claude Code here to check your connection and manage the permissions you choose.';
    }
    restoredFocus=landingSectionTarget(section);
+  }else if(accountAction){
+   if(!me&&view==='account'&&section==='delete')$('entry-link').hidden=true;
+   main.innerHTML=accountActionPage(view,section,next);
   }else if(me&&openingSignupLink){
    main.innerHTML=emailStep('switch',me.email);
   }else if(view==='terms'){
@@ -164,7 +170,10 @@ async function render(focus=false){
      main.innerHTML=agentsPage(state,view==='agent'?id:null,linking,host==='dots'?'dots':'codex');
      if(linking)updateHostForm(main.querySelector('[data-op="agent"]'));
    }
-   else if(view==='settings')main.innerHTML=settings(state);
+   else if(view==='settings'){
+    main.innerHTML=settings(state);
+    if(id==='account'){const detail=$('account-removal');detail.open=true;restoredFocus=detail.querySelector('summary');}
+   }
    else if(view==='requests')main.innerHTML=requestsPage(state,id==='agent');
    else main.innerHTML=empty('Page unavailable','Return to your desk.',link('Open desk','desk'));
   }
@@ -185,6 +194,11 @@ async function render(focus=false){
 }
 function report(e,form){
  if(e.message==='invalid_invitation'&&form?.dataset.emailDraft){forgetSignup();go('signup/invitation-needed');return;}
+ const accountOp=/^(password|deletion)-/.test(form?.dataset.op||'');
+ if(accountOp&&!form.isConnected)return;
+ if(accountOp&&e.message==='email_link_expired'){
+   clearAccountLink();go(form.dataset.op==='password-reset'?'password/expired':'account/expired');return;
+ }
  if(e.message==='email_link_expired'){
    forgetSignup();verificationToken=null;history.replaceState(null,'','#signup/expired');void render(true);return;
  }
@@ -196,7 +210,8 @@ function report(e,form){
  }
  if(e.message==='google_expired'){go('login/google-expired');return;}
  if(e.message==='google_link_conflict'){go('login/google-conflict');return;}
- const text=form?.dataset.op==='google-link'&&e.message==='invalid_credentials'?'That PocketVegas password did not match.':message(e);
+ const accountErrors={unauthenticated:'Sign in to the account that received the deletion email.',email_unavailable:'Account email is temporarily unavailable. Try again later.',email_capacity:'The daily email limit has been reached. Try again tomorrow.',email_delivery_failed:'Email delivery is temporarily unavailable. Try again later.',deletion_account_mismatch:'This link belongs to a different account. Switch to the account that received the email.'};
+ const text=accountOp&&accountErrors[e.message]?accountErrors[e.message]:form?.dataset.op==='google-link'&&e.message==='invalid_credentials'?'That PocketVegas password did not match.':message(e);
  announce(text);
  if(['login','google-link'].includes(form?.dataset.op)&&e.message==='invalid_credentials'){
    form.elements.password.value='';form.elements.password.focus();
@@ -344,6 +359,7 @@ document.addEventListener('submit',async event=>{
  const button=event.submitter;if(button)button.disabled=true;
  const d=new FormData(form),op=form.dataset.op;const val=k=>String(d.get(k)??'');
  try{
+  if(/^(password|deletion)-/.test(op)){await submitAccountAction(form,go,render);return;}
   if(op==='email-start'||op==='email-resend'){
    const body=op==='email-resend'?emailRequest?.body:{email:val('email').trim(),destination:openDotsAfterLogin?'agents/link/dots':'desk',
      ...(form.elements.inviteCode?{inviteCode:val('inviteCode').trim()}:{})};
