@@ -23,7 +23,7 @@ The original decision qualification below used two independently authenticated o
 
 The decision queue benchmark measured local database calls on synthetic data. It excludes HTTP traffic, model inference, worker polling intervals and the configured release window. The in-place upgrade preserved all historical receipts and queued all outstanding decisions. Regression coverage includes concurrent workers, transaction rollback, withdrawal, future cutoffs and receipt visibility.
 
-Run the checks from the product directory with `npm test`, `npm run verify:setup`, `npm run verify:codex`, and `npm run bench`. The live gateway smoke test uses `npm run verify:model` with the selected processor’s service key and two consenting synthetic accounts.
+Run the checks from the product directory with `npm test`, `npm run verify:setup`, `npm run verify:codex`, and `npm run bench`. The live gateway smoke test uses `PV_CHECK_MAX_USD=0.25 npm run verify:model` with the selected processor’s service key and two consenting synthetic accounts.
 
 ## Conversation isolation on a paired agent
 
@@ -270,3 +270,17 @@ The private Linux release check uses `PV_PRODUCT_IMAGE=<candidate> sh test/stage
 On November 26, 2026, a clean checkout of revision `ab2a0cbf1b03` passed all 65 product tests and the separate native-host dinner check on macOS. The same revision passed all eight private Linux dinner, admission, recovery and capacity checks. A second run inside the same network-isolated ARM64 runner used Claude Code 2.1.322 for John and Codex CLI 0.167.0 for Jane. Its dinner scenario and all six room-policy checks passed. John submitted the original sentence through his registered MCP tool. Jane’s registered Codex chat retrieved the matching local time, while a fresh Codex chat returned an empty list. The test also upgraded the previous Claude hook configuration on the existing pairing.
 
 The private staging API, decision worker and room worker were pinned to the same tested image. All 135 staging owner IDs and 279 receipt IDs matched the pre-upgrade snapshot. The local and private HTTPS endpoints served the same connector (SHA-256 `3e32dfd6d22acfc34a1b0fff601169d0d9e9f1a917679262768d20111e86e547`). The private runner used synthetic source records and scripted model turns. External inference and first-time human use remain unmeasured.
+
+## Hosted privacy qualification, November 27, 2026
+
+Two synthetic verified owners paired agents through the public HTTPS service and approved a dinner-time room. The receiving agent submitted an encrypted fictional medical appointment statement. A quiet observation window on the GCP origin attributed one completed room and four OpenAI turns to this request. Queue wait was 46 ms. The full check, including setup, scheduled receipt release and the follow-up access checks, took 70.2 seconds. Both owners and both scoped agents read the same outcome and chosen option. Two fresh scoped sessions saw empty receipt lists, and each was denied access to the prior receipt. The second public request was withdrawn before approval. The test used a $0.25 per-run allowance; the bound was $0.196, and invoiced spend was not measured. The first attempt stopped at intake before any room was approved; the intake check was corrected before the billable run. All temporary pairings were revoked.
+
+A separate disposable database and worker on the same VM exercised the installed runtime with a simulated provider. In three consecutive rooms with the same agents, the peer heard the synthetic private remark, the next room's initial dialogue was empty, and neither the database dump nor PostgreSQL log contained the markers or remarks. Public traffic did not use this test worker.
+
+| Private example | Only the owning agents interpret the released choice as |
+| --- | --- |
+| Step-free access during recovery from surgery | Juniper |
+| A private oncology appointment at 2 PM | Thursday at 4 PM |
+| Reduced work hours and a $140 limit | Harbor Inn |
+
+The release gate runs these fixtures without provider credentials. Public receipts contain the authorized metadata and selected option number. No production transcript was inspected. [Run the release checks](operations.md#release-privacy-checks)

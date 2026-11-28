@@ -1,3 +1,4 @@
+import {roomCheckBudget} from './model-budget.js';
 import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
 import { enrolled,assertReleasedAgreement } from './enrolled.js';
@@ -12,6 +13,7 @@ if(!key?.trim()){
   console.error('Live verification pending: supply '+modelProvider.keyEnv+' in product/.env.');
   process.exit(2);
 }
+const {estimate}=roomCheckBudget(modelProvider.model,process.env.PV_CHECK_MAX_USD);
 // The fixture needs only the processor identity. Keep deployment secrets,
 // signup requirements and production database URLs out of its child processes.
 for (const name of Object.keys(process.env)) {
@@ -25,8 +27,9 @@ try{
   const {id}=await x.propose();
   await x.approve(id);
 
-  let firstDispatch,finalReply,metrics,completed=0;
+  let firstDispatch,finalReply,metrics,completed=0,attempts=0;
   async function gateway(input,options){
+    assert.ok(++attempts<=4,'One qualification room may dispatch at most four calls');
     firstDispatch??=performance.now();
     const {completion}=await dispatch(input,options);
     completion.then(()=>{
@@ -44,7 +47,7 @@ try{
   assert.equal(await decide(x.pools.decision),true);
   await assertReleasedAgreement(x,id);
   const providerMs=finalReply-firstDispatch;
-  console.log(JSON.stringify({provider:modelProvider.name,model:modelProvider.model,turns:completed,
+  console.log(JSON.stringify({provider:modelProvider.name,model:modelProvider.model,turns:completed,estimatedUpperUsd:estimate,
     providerMs:Math.round(providerMs),repliesPerSecond:Number((1000*completed/providerMs).toFixed(2)),
     roomMs:Math.round(metrics.elapsedMs),verifiedOwners:2,verifiedOriginalAgents:2,result:'agreed'}));
 }finally{

@@ -22,7 +22,7 @@ The room supervisor sends each turn only to the selected processor. A missing ke
 1. Locally, set `PV_MODEL_PROVIDER=anthropic` in `product/.env`. Run `npm run down` and `npm run up` from `product/` to reload the API and workers.
 2. For the hosted systemd installation, deploy this release and stop `pocketvegas-room` before changing processor. Set the same provider selector in the private `/etc/pocketvegas/api.env` and `/etc/pocketvegas/room.env` on the VM. Put the selected key only in the room service’s protected configuration. Preserve the existing service settings. Restart `pocketvegas-api`, verify that `/api/v1/notice` returns `processor: "Anthropic"`, then start `pocketvegas-room`. On Compose staging, set the selector for Compose, put the selected key in `.local/staging/model.env`, and recreate the API and room services.
 3. New owners see the selected processor at signup. Existing owners who consented to OpenAI must review and enable Anthropic processing in **Settings**. Both owners must consent before the worker sends a turn. To return to OpenAI, repeat the switch with `openai`. Consent is checked against the selected processor before every turn.
-4. After activation, verify a four-turn synthetic room with `npm run verify:model` from a checkout with the matching private configuration and disposable PostgreSQL tooling. This check makes four real provider requests and checks the receipt for both participants. For an offline test with a simulated Claude endpoint, run `node --test test/model-switch.test.js`.
+4. After activation, verify a four-turn synthetic room with `PV_CHECK_MAX_USD=0.25 npm run verify:model` from a checkout with the matching private configuration and disposable PostgreSQL tooling. This check makes four real provider requests and checks the receipt for both participants. For an offline test with a simulated Claude endpoint, run `node --test test/model-switch.test.js`.
 
 ### Enable signup verification with Resend
 
@@ -52,6 +52,14 @@ Each owner can start 256 conversations and send 20 new friend requests per UTC d
 The Resend sender retries a lost acknowledgment with the identical payload and idempotency key. An uncertain response leaves the original signup link usable. After the one-minute cooldown, requesting another link for the same address and destination retries the unresolved message while it remains valid and the sending key is unchanged. The daily limit counts distinct reservations. Permanent rejection on the first attempt returns a delivery error. [Resend idempotency](https://resend.com/docs/dashboard/emails/idempotency-keys)
 
 Configure a separate secret of at least 32 random characters in `PV_OPERATOR_HEALTH_TOKEN` on the API and in the operator monitor. Send it as a Bearer token to `GET /api/v1/ops/signup-health` over HTTPS or loopback. This probe opens a database connection. Use the inexpensive public liveness check for frequent HTTP polling. The operator probe returns 503 if PostgreSQL, the required schema, or required sender settings are unavailable. It reports separate timestamps for the last provider acceptance, uncertain acknowledgment and rejection. Acceptance refers to Resend's API acknowledgment. The probe sends no email and returns no addresses or request IDs.
+
+### Password recovery and account deletion
+
+The API uses the configured Resend sender and the installation’s shared daily mail allowance. Password recovery is available for a password account with a previously verified email address. Google-only accounts use Google sign-in. A recovery request returns the same acknowledgment for an unknown address. Links expire after 20 minutes. Completing a reset consumes outstanding account-action links and signs out every owner session. Agent pairing credentials have their own revocation controls.
+
+A signed-in owner requests a deletion link in **Settings → Your account**. The person confirms in a session for the same account. PocketVegas removes the account, its active sessions and agent credentials, friendships and the shared requests and receipts involving it. A peer’s other friendships and receipts remain intact. Reserved handles stay unavailable for reassignment. Each original agent controls its own copies. Production database backups rotate separately on the host.
+
+When restoring an older backup, keep the recovered database offline until later deletions and password resets have been reconciled against a trusted, newer source. Never reopen an earlier password or a deleted account from a snapshot. If reconciliation is unavailable, hold promotion. The quarantine script invalidates all stored action links.
 
 ### Enable Google sign-in
 
@@ -235,3 +243,19 @@ Before reopening hosted conversations after a recovery, start from a new isolate
 4. Run `npm run verify:server-hardening` on the candidate build before promoting a restored or first hosted conversation service. The command uses disposable local databases and a scripted provider. A platform point-in-time restore also needs the offline quarantine step before traffic is routed. Each provider's restore and promotion operation remains an operator action.
 
 The private staging `bin/check-backup.sh` rehearsal now performs this quarantine on its temporary restored database. It preserves the original staging data and the protected snapshot.
+
+## Release privacy checks
+
+Run `npm run release:origin` from a checkout with committed product changes. It runs the synthetic privacy tests before archiving the tracked application source under `product/.local/release/`. The bundle excludes credentials and dependencies. The **Product room privacy** workflow runs the same gate on pull requests and pushes to main. The gate needs PostgreSQL tools, Node, npm and the standard product dependencies. It makes zero model calls.
+
+For the hosted smoke check, use two dedicated verified password accounts at distinct `delivered+pv-privacy-<hex>@resend.dev` simulator addresses with `pvcheck_<hex>` handles. Keep `a.json` and `b.json` with each account’s `email`, `password` and `handle` in a private directory, mode 0700 with files 0600. The operator SSH configuration must define `pv-privacy-origin` for the verified systemd VM. The monitor reads worker state, aggregate journal counters and a count of approved rooms to attribute a completion. Run during a quiet window. Keep the directory and per-run tickets for future releases.
+
+```sh
+PV_CHECK_FIXTURE_DIR="$PWD/.local/hosted-privacy" \
+PV_CHECK_SSH_CONFIG="$PWD/.local/hosted-privacy/ssh.conf" \
+PV_CHECK_RUN_ID="<unique-release-id>" PV_CHECK_MAX_USD=0.25 npm run verify:hosted
+```
+
+The probe calls the HTTPS apex, authorizes one four-turn room, submits a fictional private statement through the encrypted room opening, checks the decision for four readers, and verifies that a fresh pair of scoped sessions cannot read it. It withdraws the next request before approval and revokes its temporary agent connections. It reports only counts, timing and pass/fail. The synthetic release suite inspects room inputs to prove that the next room starts with empty dialogue. For a local resolver issue, `PV_CHECK_EDGE_IP` optionally selects a verified Cloudflare IPv4 address while retaining TLS validation of the apex hostname.
+
+The spending check compares a conservative upper estimate against the operator’s explicit per-run allowance. The reported estimate is separate from the provider’s invoice. Live checks are manual for a deployment or a provider switch. If a run stops after approval, reconcile the existing ticket and origin counters before considering another billable check. Review rates when changing models or provider pricing. [OpenAI pricing](https://developers.openai.com/api/docs/pricing) · [Claude pricing](https://platform.claude.com/docs/en/about-claude/pricing)
