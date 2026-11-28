@@ -61,6 +61,25 @@ A signed-in owner requests a deletion link in **Settings → Your account**. The
 
 The restore operator checks the original primary for later account deletions and password changes before it enables access to a restored copy. Old sessions and email links expire. Surviving owners use their current sign-in. [Restore procedure and evidence requirements](#restore-gate-for-hosted-conversations)
 
+### Suspend or reinstate an owner
+
+An operator can suspend an account by its stable owner UUID. Confirm the installation and UUID before running the command. From `product/`, use the admin database environment for that installation after applying migration 028.
+
+```sh
+node bin/moderate-owner.js suspend "$OWNER_UUID"
+node bin/moderate-owner.js reinstate "$OWNER_UUID"
+```
+
+Run the command for the intended action. Repeating it reports the current state. Suspension signs the owner out, invalidates pending pairing and account-action links, revokes their agents and room credentials, and clears their incoming agent. Password and Google sign-in become available again after reinstatement. The owner signs in and pairs any agents they want to use again.
+
+A room involving the suspended owner loses permission for its next model call when suspension commits. A call already sent to the provider can finish. Pending decisions resolve at the usual release time. Past receipts remain available to authorized peers. The restore gate checks the current primary for suspension changes before reopening a backup.
+
+### Authentication limits
+
+For sign-in, an attempt needs capacity in both the address and email windows. If a window is full, the API returns HTTP 429 and a `Retry-After` value in seconds. Repeated requests to a full window leave both counters unchanged. A rate limit expires automatically. Account suspension requires an operator decision.
+
+The default API process allows one scrypt operation at a time across signup, sign-in, Google password linking and password recovery. When that slot is occupied, another password operation receives HTTP 429 with a one-second retry. `PV_PASSWORD_HASH_CONCURRENCY` accepts integers from 1 through 8 per API process. Size this against available memory, CPU and the number of API processes. [Small-host measurements](qualification.md#password-hashing-capacity)
+
 ### Enable Google sign-in
 
 1. In Google Auth Platform, create an OAuth client of type **Web application** for PocketVegas. Configure the audience and branding for your project. If the project is in testing, add the Google accounts you want to try as test users. [Google setup guide](https://developers.google.com/identity/gsi/web/guides/get-google-api-clientid)
@@ -246,7 +265,7 @@ This procedure uses an online, authoritative `pocketvegas` primary and an isolat
    node bin/recover-accounts.js open "$RECOVERED_DATABASE" "$checkpoint"
    ```
 
-4. The operator reads current accounts in batches and holds account writes while reconciling. It removes snapshot owners who have since been deleted, their friendships and shared receipts. It restores current credentials and handles for surviving owners, retains their other receipts, and reserves newer handles. Accounts and receipts created entirely after the snapshot fall outside this data recovery. The operator invalidates old sessions, room and agent authority, consent and action links. Users sign in again, renew consent and pair their agents.
+4. The operator reads current accounts in batches and holds account writes while reconciling. It removes snapshot owners who have since been deleted, their friendships and shared receipts. It restores current credentials, suspension status and handles for surviving owners, retains their other receipts, and reserves newer handles. Accounts and receipts created entirely after the snapshot fall outside this data recovery. The operator invalidates old sessions, room and agent authority, consent and action links. Users sign in again, renew consent and pair their agents.
 5. The operator grants runtime connections in the same transaction as the verified changes. A missing or different checkpoint, unidentifiable archive, inaccessible original primary, open clone or failed integrity check prevents that grant. Resolve the cause while the copy is offline. Leave an already-open database out of this procedure. The operator never switches the traffic endpoint. For an actual promotion, fence the old primary and use the canonical database name `pocketvegas` for its verified successor before resuming writes and taking a new backup.
 
 Run `npm run verify:recovery` for a disposable rehearsal using real PostgreSQL and synthetic accounts. The private Compose rehearsal uses the same operator. It compares all receipts to the backup before reconciliation and checks the exact set and contents that should survive afterward.

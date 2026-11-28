@@ -10,8 +10,10 @@ export async function signupHealth(pool,verification,configuredToken,authorizati
   try{
     await pool.query('SELECT 1');
     checks.database=true;
-    const {rows:[result]}=await pool.query('SELECT * FROM pv.signup_operator_health()');
-    checks.schema=result.current_schema;
+    const {rows:[result]}=await pool.query(`SELECT h.*,
+      to_regprocedure('pv.take_auth_attempt(text[],integer[])') IS NOT NULL AS auth_limits_ready
+      FROM pv.signup_operator_health() h`);
+    checks.schema=result.current_schema&&result.auth_limits_ready;
     delivery={lastAccepted:result.last_accepted,lastUncertain:result.last_uncertain,lastRejected:result.last_rejected};
   }catch{ /* Older schemas and unavailable databases are reported without SQL or credentials. */ }
   const ready=checks.database&&checks.schema&&checks.sender!=='missing';

@@ -43,8 +43,7 @@ async function start(pool,config,body,remote,inviteHash){
   const email=string(body.email,3,254).toLowerCase();
   ensure(/^[^\s@<>,;:"\\]+@[^\s@<>,;:"\\]+\.[^\s@<>,;:"\\]+$/.test(email));
   choice(body.destination,['desk','agents/link/dots']);
-  await throttle(pool,'email-start-ip:'+remote,15);
-  await throttle(pool,'email-start-address:'+email,5);
+  await throttle(pool,['email-start-ip:'+remote,15],['email-start-address:'+email,5]);
   const reserved=await transaction(pool,async db=>{
     await db.query('DELETE FROM pv.signup_email_links WHERE digest IN (SELECT digest FROM pv.signup_email_links WHERE expires_at<=now() ORDER BY expires_at LIMIT 64)');
     await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',['signup-email:'+email]);

@@ -85,6 +85,21 @@ test('confirmed deletion removes shared and in-flight work, revokes both kinds o
   assert.equal((await admin.query('SELECT 1 FROM pv.room_slots WHERE backend IS NOT NULL')).rowCount,0);
 });
 
+test('suspension expires an existing reset link and acknowledges future requests without sending mail',async t=>{
+  const x=await setup(t),guest=client(x.api.origin);
+  const request=()=>guest.raw('/auth/password/start','POST',{email:x.ownerA.email});
+  const expected={status:202,data:{requested:true}};
+  assert.deepEqual(await request(),expected);
+  assert.equal(x.mail.length,1);
+  await x.pools.admin.query('SELECT pv.set_owner_suspension($1,true)',[x.ownerA.id]);
+  assert.deepEqual(await request(),expected);
+  assert.equal(x.mail.length,1);
+  const reset=()=>guest.raw('/auth/password/reset','POST',{token:x.mail[0].token,password:randomUUID()});
+  assert.equal((await reset()).status,410);
+  await x.pools.admin.query('SELECT pv.set_owner_suspension($1,false)',[x.ownerA.id]);
+  assert.equal((await reset()).status,410);
+});
+
 test('rejected confirmation mail can be retried and deletion shares the signup mail budget',async t=>{
   const x=await setup(t);
   x.reject(true);assert.equal((await x.a.raw('/me/deletion/start','POST',{})).status,503);

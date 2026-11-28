@@ -74,6 +74,9 @@ export async function googleCallback(provider,pool,req,res,url,origin){
     }
     const pending=await insertFlow(db,origin,flow.entry,flow.destination,identity);
     return {target:'signup/google',cookies:pending.cookie};
+  }).catch(error=>{
+    if(error.status===401 && error.message==='invalid_credentials')return {target:flow.entry+'/google-failed',cookies:clear};
+    throw error;
   });
   redirect(res,result.target,result.cookies);
 }
@@ -82,7 +85,7 @@ export async function googleEntry(provider,pool,req,origin,path,body,remote,invi
   if(path==='/auth/google/start'&&req.method==='POST'){
     fields(body,['entry','destination']);
     choice(body.entry,['login','signup']);choice(body.destination,['desk','agents/link/dots']);
-    await throttle(pool,'google-start:'+remote,120);
+    await throttle(pool,['google-start:'+remote,120]);
     await pool.query('DELETE FROM pv.google_auth_flows WHERE digest IN (SELECT digest FROM pv.google_auth_flows WHERE expires_at<=now() ORDER BY expires_at LIMIT 64)');
     const flow=await insertFlow(pool,origin,body.entry,body.destination);
     return {data:{url:provider.authorize(origin,flow.secret)},headers:{'Set-Cookie':flow.cookie}};
@@ -104,7 +107,7 @@ export async function googleEntry(provider,pool,req,origin,path,body,remote,invi
   let details;
   if(path==='/auth/google/link'){
     fields(body,['password','draftId']);
-    await throttle(pool,'ip:'+remote,120);await throttle(pool,'email:'+pending.email,30);
+    await throttle(pool,['ip:'+remote,120],['email:'+pending.email,30]);
     await checkPassword(owner,body.password);
   }else{
     fields(body,['name','handle','termsVersion','privacyVersion','agreementAccepted','consentVersion','consentAllowed','draftId']);

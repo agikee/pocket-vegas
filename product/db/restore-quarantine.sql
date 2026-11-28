@@ -17,10 +17,10 @@ BEGIN
  END LOOP;
 END $$;
 UPDATE pv.owners o SET password_hash=c.password_hash,google_subject=c.google_subject,
- password_email_verified_at=c.verified_at,handle=c.handle
+ password_email_verified_at=c.verified_at,suspended_at=c.suspended_at,handle=c.handle
  FROM pg_temp.expected_owners c WHERE o.id=c.id AND
- (o.password_hash,o.google_subject,o.password_email_verified_at,o.handle) IS DISTINCT FROM
- (c.password_hash,c.google_subject,c.verified_at,c.handle);
+ (o.password_hash,o.google_subject,o.password_email_verified_at,o.suspended_at,o.handle) IS DISTINCT FROM
+ (c.password_hash,c.google_subject,c.verified_at,c.suspended_at,c.handle);
 INSERT INTO pv.reserved_handles SELECT handle FROM pg_temp.current_handles ON CONFLICT DO NOTHING;
 DELETE FROM pv.sessions;
 DELETE FROM pv.signup_email_links;
@@ -74,8 +74,8 @@ DO $$
 BEGIN
  IF EXISTS (SELECT FROM pv.owners o FULL JOIN pg_temp.expected_owners c USING (id)
    WHERE o.id IS NULL OR c.id IS NULL OR
-   (o.password_hash,o.google_subject,o.password_email_verified_at,o.handle) IS DISTINCT FROM
-   (c.password_hash,c.google_subject,c.verified_at,c.handle))
+   (o.password_hash,o.google_subject,o.password_email_verified_at,o.suspended_at,o.handle) IS DISTINCT FROM
+   (c.password_hash,c.google_subject,c.verified_at,c.suspended_at,c.handle))
  OR EXISTS (SELECT handle FROM pg_temp.current_handles EXCEPT SELECT handle FROM pv.reserved_handles)
  OR EXISTS (TABLE pg_temp.expected_receipts EXCEPT TABLE pv.receipts)
  OR EXISTS (TABLE pv.receipts EXCEPT TABLE pg_temp.expected_receipts)

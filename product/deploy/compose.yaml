@@ -39,6 +39,7 @@ services:
   api:
     <<: *product
     environment:
+      PV_PASSWORD_HASH_CONCURRENCY: ${PV_PASSWORD_HASH_CONCURRENCY:-1}
       PV_MODEL_PROVIDER: ${PV_MODEL_PROVIDER-openai}
     env_file: ../.local/staging/api.env
     command: ["node","src/server.js"]

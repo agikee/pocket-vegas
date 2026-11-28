@@ -292,3 +292,16 @@ The local rehearsal took a PostgreSQL backup containing two shared receipts. One
 The same fixture refused to open the clone with a missing checkpoint, an inaccessible primary, either of two older checkpoints, missing backup identity or an incorrect primary database identity. A separate check left a session in the recovered copy during quarantine and verified that runtime connections stayed disabled. These two regressions run in the origin packaging gate.
 
 The Compose backup command also restored a disposable PostgreSQL 17 database on a local Linux VM. It verified one retained receipt and started a separate API listener with its restricted login. The source retained both synthetic owners. The rehearsal used the candidate source over the locally cached runtime with a matching dependency lockfile. [Recovery instructions](operations.md#restore-gate-for-hosted-conversations)
+
+## Password hashing capacity
+
+A disposable Linux ARM64 API container ran with a one-CPU quota, 256 MiB of memory and swap disabled. PostgreSQL 17 ran separately on the same local VM. In each configuration, five synthetic accounts each made five bursts of four simultaneous HTTP password sign-ins. The table covers all 100 sign-ins per configuration. Latency percentiles cover successful sign-ins. The remaining requests received HTTP 429 with the password capacity error.
+
+| Concurrent scrypt operations | Successful sign-ins | Busy responses | Median latency | p95 latency | Peak API process RSS |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1 | 25 | 75 | 96 ms | 106 ms | 151 MiB |
+| 2 | 50 | 50 | 196 ms | 208 ms | 216 MiB |
+
+The small-host default of one keeps 65 MiB more peak process memory available in this fixture. Each password operation continues to use the existing scrypt parameters (N=65,536, r=8, p=1). The benchmark measures a burst against the API process. Whole-host memory and public traffic latency require separate measurement.
+
+The abuse-control release tests exercise concurrent authentication windows, operator privileges, reinstatement, and recovery from a backup taken before suspension. With a simulated model provider, suspending either participant after the first dispatch stopped the next turn, freed the room slot and returned the scheduled unavailable results. [Operator commands](operations.md#suspend-or-reinstate-an-owner)

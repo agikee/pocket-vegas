@@ -11,6 +11,7 @@
 !bin/
 !bin/migrate.js
 !bin/recover-accounts.js
+!bin/moderate-owner.js
 !bin/build-connector.js
 !deploy/
 !deploy/Dockerfile

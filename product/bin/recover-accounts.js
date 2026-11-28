@@ -63,13 +63,14 @@ async function run() {
         'SELECT current_database() AS db,lineage FROM pv.recovery_origin WHERE source_cluster=$1', [origin.cluster]);
       if (restored?.db !== clone || restored.lineage !== origin.lineage) throw Error('Restore has no matching backup lineage.');
       await target.query(`CREATE TEMP TABLE current_owners (id uuid PRIMARY KEY,email_digest text NOT NULL,
-        password_hash text,google_subject text,verified_at timestamptz,handle text NOT NULL) ON COMMIT DROP;
+        password_hash text,google_subject text,verified_at timestamptz,suspended_at timestamptz,handle text NOT NULL) ON COMMIT DROP;
         CREATE TEMP TABLE current_handles(handle text PRIMARY KEY) ON COMMIT DROP`);
     }
 
     await transfer(source, target, hash, 'current_owners', `SELECT id,encode(sha256(convert_to(email,'UTF8')),'hex') AS email_digest,
       password_hash,google_subject,to_char(password_email_verified_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS verified_at,
-      handle FROM pv.owners ORDER BY id`, 'id uuid,email_digest text,password_hash text,google_subject text,verified_at timestamptz,handle text');
+      to_char(suspended_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS suspended_at,
+      handle FROM pv.owners ORDER BY id`, 'id uuid,email_digest text,password_hash text,google_subject text,verified_at timestamptz,suspended_at timestamptz,handle text');
     await transfer(source, target, hash, 'current_handles', 'SELECT handle FROM pv.reserved_handles ORDER BY handle COLLATE "C"', 'handle text');
     const actual = hash.digest('hex');
     if (!target) {

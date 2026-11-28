@@ -122,6 +122,13 @@ test('Google redirects are single use, browser-bound and reject invalid identiti
   await db.pool('admin').query("UPDATE pv.google_auth_flows SET expires_at=now()-interval '1 minute'");
   assert.equal((await visit(cb,expired.cookie)).headers.get('location'),'/#login/google-expired');
   const admin=db.pool('admin');assert.equal((await admin.query('SELECT count(*)::int n FROM pv.sessions')).rows[0].n,0);
+  const owner=await client(api.origin).signup('Google suspension fixture');
+  await admin.query("UPDATE pv.owners SET google_subject='first-subject' WHERE id=$1",[owner.id]);
+  const flow=await start(),callback=google.allow(flow.url,{email:owner.email});
+  await admin.query('SELECT pv.set_owner_suspension($1,true)',[owner.id]);
+  const suspended=await visit(callback,flow.cookie);
+  assert.equal(suspended.headers.get('location'),'/#login/google-failed');
+  assert.equal((await admin.query('SELECT 1 FROM pv.sessions WHERE owner_id=$1',[owner.id])).rowCount,0);
   const disabled=await service(t,db.pool('api'),null,{google:{}});
   assert.equal((await client(disabled.origin).call('/notice')).googleLogin,undefined);
   assert.equal((await client(disabled.origin).raw('/auth/google/start','POST',{entry:'login',destination:'desk'})).status,404);

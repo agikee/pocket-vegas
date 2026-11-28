@@ -52,10 +52,9 @@ export async function accountAction(pool,config,origin,path,req,body,remote,defe
     fields(body,['email']);
     const email=string(body.email,3,254).toLowerCase();
     ensure(/^[^\s@<>,;:"\\]+@[^\s@<>,;:"\\]+\.[^\s@<>,;:"\\]+$/.test(email));
-    await throttle(pool,'reset-ip:'+remote,30);
-    await throttle(pool,'reset-email:'+email,5);
+    await throttle(pool,['reset-ip:'+remote,30],['reset-email:'+email,5]);
     const mail=await transaction(pool,async db=>{
-      const owner=await row(db,`SELECT id,email FROM pv.owners WHERE email=$1 AND password_hash IS NOT NULL
+      const owner=await row(db,`SELECT id,email FROM pv.owners WHERE email=$1 AND suspended_at IS NULL AND password_hash IS NOT NULL
         AND (password_email_verified_at IS NOT NULL OR google_subject IS NOT NULL) FOR UPDATE`,[email]);
       return owner?reserve(db,owner,'password',config):null;
     });
@@ -65,7 +64,7 @@ export async function accountAction(pool,config,origin,path,req,body,remote,defe
   }
   if(path==='/auth/password/reset'){
     fields(body,['token','password']);
-    await throttle(pool,'reset-confirm:'+remote,60);
+    await throttle(pool,['reset-confirm:'+remote,60]);
     await transaction(pool,async db=>{
       const id=await lookup(db,config,'password',body.token);
       // Serialize all reset links for one owner before allocating memory for scrypt.
@@ -84,7 +83,7 @@ export async function accountAction(pool,config,origin,path,req,body,remote,defe
       const actor=await identify(db,req,origin);ownerOnly(actor);
       const owner=await row(db,'SELECT id,email FROM pv.owners WHERE id=$1 FOR UPDATE',[actor.owner]);
       ensure(owner,401,'unauthenticated');
-      await throttle(db,'deletion-start:'+actor.owner,5);
+      await throttle(db,['deletion-start:'+actor.owner,5]);
       return reserve(db,owner,'deletion',config);
     });
     if(mail)ensure(await deliver(pool,config,mail)!=='rejected',503,'email_delivery_failed');

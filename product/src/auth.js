@@ -2,7 +2,7 @@ import { randomBytes, createHash, timingSafeEqual, scrypt } from 'node:crypto';
 import { modelProvider } from './model-provider.js';
 import { useInvitation } from './admission.js';
 import { promisify } from 'node:util';
-import { fields,string,ensure,bool,current,handle,uuid } from './input.js';
+import { fields,string,ensure,Problem,bool,current,handle,uuid } from './input.js';
 import { row, transaction } from './db.js';
 const derive = promisify(scrypt);
 const options = {N:65536,r:8,p:1,maxmem:96*1024*1024};
@@ -26,18 +26,25 @@ export const token = () => randomBytes(32).toString('base64url');
 const cookieName = origin => origin.startsWith('https:') ? '__Host-pv' : 'pv_dev';
 const cookie = (origin,value,age) => cookieName(origin)+'='+value+'; Path=/; HttpOnly; SameSite=Strict; Max-Age='+age+(origin.startsWith('https:')?'; Secure':'');
 const fallbackHash = 's1:'+ '00'.repeat(16) + ':' + '00'.repeat(32);
+const hashLimit = Number(process.env.PV_PASSWORD_HASH_CONCURRENCY ?? 1);
+if (!Number.isInteger(hashLimit) || hashLimit < 1 || hashLimit > 8) {
+  throw new Error('PV_PASSWORD_HASH_CONCURRENCY must be an integer from 1 to 8');
+}
 let pendingHashes = 0;
 async function hashPassword(password,salt) {
   ensure(typeof password === 'string' && password.length >= 1 && Buffer.byteLength(password) <= 512);
-  ensure(pendingHashes < 8,429,'busy');
+  ensure(pendingHashes < hashLimit,429,'busy');
   pendingHashes++;
   try { return await derive(password,Buffer.from(salt,'hex'),32,options); } finally { pendingHashes--; }
 }
-export async function throttle(pool,bucket,max) {
-  const r=await row(pool,`INSERT INTO pv.auth_limits(bucket,hits,resets_at) VALUES($1,1,now()+interval '10 minutes')
-    ON CONFLICT(bucket) DO UPDATE SET hits=CASE WHEN auth_limits.resets_at <= now() THEN 1 ELSE auth_limits.hits+1 END,
-    resets_at=CASE WHEN auth_limits.resets_at <= now() THEN now()+interval '10 minutes' ELSE auth_limits.resets_at END RETURNING hits`,[digest(bucket)]);
-  ensure(r.hits<=max,429,'try_again_later');
+export async function throttle(pool,...limits) {
+  const {delay}=await row(pool,'SELECT pv.take_auth_attempt($1,$2) AS delay',
+    [limits.map(([key])=>digest(key)),limits.map(([,max])=>max)]);
+  if(delay>0){
+    const error=new Problem(429,'try_again_later');
+    error.retryAfter=delay;
+    throw error;
+  }
 }
 export function publicOwner(o) {
   return {id:o.id,name:o.display_name,email:o.email,shareCode:o.share_code,handle:o.handle,
@@ -77,26 +84,27 @@ export async function checkPassword(owner,password) {
 }
 export async function ownerSession(db,owner,origin) {
   const secret=token();
-  await db.query("INSERT INTO pv.sessions(digest,owner_id,expires_at) VALUES($1,$2,now()+interval '7 days')",[digest(secret),owner.id]);
+  const result=await db.query(`INSERT INTO pv.sessions(digest,owner_id,expires_at)
+    SELECT $1,id,now()+interval '7 days' FROM pv.owners WHERE id=$2 AND suspended_at IS NULL FOR SHARE`,[digest(secret),owner.id]);
+  ensure(result.rowCount,401,'invalid_credentials');
   return {data:publicOwner(owner),headers:{'Set-Cookie':cookie(origin,secret,7*86400)}};
 }
 export async function entry(pool,path,b,remote,origin,proof=null,inviteHash=null) {
   const signup=path==='/signup';
   fields(b,signup?['name',proof?'draftId':'email','password','handle','termsVersion','privacyVersion','agreementAccepted','consentVersion','consentAllowed']:['email','password']);
   const email=proof?.email??string(b.email,3,254).toLowerCase(); ensure(/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email));
-  await throttle(pool,'ip:'+remote,120);
-  await throttle(pool,'email:'+email,30);
+  await throttle(pool,['ip:'+remote,120],['email:'+email,30]);
   if(signup){
     const details=signupDetails(b);
-    const encoded=await encodePassword(b.password);
     return transaction(pool,async db=>{
       if(proof)await proof.consume(db);
       if(inviteHash)await useInvitation(db,inviteHash,email,true);
+      const encoded=await encodePassword(b.password);
       const owner=await createOwner(db,details,email,encoded,null,!!proof);
       return ownerSession(db,owner,origin);
     });
   }
-  const owner=await row(pool,'SELECT * FROM pv.owners WHERE email=$1',[email]);
+  const owner=await row(pool,'SELECT * FROM pv.owners WHERE email=$1 AND suspended_at IS NULL',[email]);
   await checkPassword(owner,b.password);
   return transaction(pool,async db=>{
     const current=await row(db,'SELECT * FROM pv.owners WHERE id=$1 AND password_hash=$2 FOR SHARE',[owner.id,owner.password_hash]);
@@ -116,7 +124,11 @@ export async function identify(db,req,origin,exclusive=false) {
   const secret=(req.headers.cookie||'').split(';').map(s=>s.trim()).find(s=>s.startsWith(name))?.slice(name.length);
   ensure(secret && /^[\w-]{43}$/.test(secret),401,'unauthenticated');
   const h=digest(secret);
-  await db.query(exclusive ? 'SELECT pg_advisory_xact_lock(hashtextextended($1,0))' : 'SELECT pg_advisory_xact_lock_shared(hashtextextended($1,0))',[h]);
+  // The operator holds the exclusive owner lock throughout suspension. Recheck the
+  // cookie in a fresh statement after acquiring both locks, including after a wait.
+  const lock=exclusive?'pg_advisory_xact_lock':'pg_advisory_xact_lock_shared';
+  await db.query(`SELECT pg_advisory_xact_lock_shared(hashtextextended(owner_id::text,28)),
+    ${lock}(hashtextextended(digest,0)) FROM pv.sessions WHERE digest=$1`,[h]);
   const s=await row(db,'SELECT owner_id FROM pv.sessions WHERE digest=$1 AND expires_at>clock_timestamp()',[h]);
   ensure(s,401,'unauthenticated'); return {owner:s.owner_id,session:h};
 }
