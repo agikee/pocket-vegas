@@ -43,7 +43,11 @@ export async function service(t,pool,extra,options={}) {
   const start=async()=>{const app=createApp({pool,origin,extra,...options});app.listen(port,'127.0.0.1');await once(app,'listening');return app;};
   let app=await start();
   cleanup(t,()=>new Promise(r=>app.close(r)));
-  return {origin,restart:async()=>{await new Promise(r=>app.close(r));app=await start();}};
+  return {origin,restart:async()=>{
+    // A browser can leave a speculative connection open without ever sending a request.
+    await new Promise(resolve=>{app.close(resolve);app.closeAllConnections();});
+    app=await start();
+  }};
 }
 export function client(origin,bearer) {
   let cookie='';

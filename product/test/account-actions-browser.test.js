@@ -48,6 +48,7 @@ test('a password reset and a deletion require a deliberate submit and keep the e
   }
   await desktop.goto(api.origin+'/#login');
   await desktop.getByRole('link',{name:'Forgot password?'}).click();
+  await desktop.getByRole('heading',{name:'Reset your password'}).waitFor();
   await desktop.getByLabel('Email',{exact:true}).fill(first.address);
   await desktop.getByRole('button',{name:'Email me a reset link'}).click();
   await desktop.getByRole('heading',{name:'Check your email'}).waitFor();
