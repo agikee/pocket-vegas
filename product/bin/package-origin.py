@@ -15,6 +15,7 @@ def revision():
 
 tree = revision()
 subprocess.run(['npm', 'run', 'verify:privacy'], cwd=root, check=True)
+subprocess.run(['npm', 'run', 'verify:recovery'], cwd=root, check=True)
 if revision() != tree:
     raise SystemExit('Product source changed during qualification. Repeat the release check.')
 directory = root/'.local'/'release'
@@ -22,7 +23,7 @@ directory.mkdir(parents=True, exist_ok=True)
 target = directory/(tree+'.tar.gz')
 with NamedTemporaryFile(dir=directory,delete=False) as out:
     try:
-        subprocess.run(['git','archive','--format=tar.gz',tree,'bin/migrate.js','connector','db','public','src',
+        subprocess.run(['git','archive','--format=tar.gz',tree,'bin/migrate.js','bin/recover-accounts.js','connector','db','public','src',
                         'package.json','package-lock.json'],cwd=root.parent,stdout=out,check=True)
         out.flush()
         os.replace(out.name,target)

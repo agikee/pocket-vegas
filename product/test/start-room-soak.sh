@@ -11,8 +11,7 @@ esac
 mkdir -p "$src/.local"
 run=$(mktemp -d "$src/.local/room-soak-XXXXXXXX")
 project=$(basename "$run" | tr '[:upper:]' '[:lower:]')
-mkdir -p "$run/deploy" "$run/bin" "$run/test" "$run/db"
-cp db/restore-quarantine.sql "$run/db/"
+mkdir -p "$run/deploy" "$run/bin" "$run/test"
 cp deploy/db-init.sh "$run/deploy/"
 chmod 755 "$run/deploy/db-init.sh"
 cp bin/stage-env.py "$run/bin/"

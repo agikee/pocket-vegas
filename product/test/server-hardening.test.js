@@ -1,8 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID,randomBytes} from 'node:crypto';
-import {join} from 'node:path';
-import pg from 'pg';
+import {restoreFixture} from './restore-fixture.js';
 import {cleanup,cluster,service,client} from './harness.js';
 import {issueInvitation} from '../src/admission.js';
 import {runNextRoom} from '../src/room/supervisor.js';
@@ -116,21 +115,15 @@ test('restore after disconnect and withdrawal invalidates old authority and reta
   });
   const peer=await x.agentB.api.call('/connector/conversations/receive','POST',{kind:'request',id:pending.id,binding:binding()});
   await client(x.api.origin,peer.token).call('/requests/'+pending.id+'/approval','PUT',{decision:'approve',revision:1,accepted:[2]});
-  const run=(tool,args)=>x.db.run(tool,['-h',join(x.db.dir,'socket'),'-p',x.db.env.PV_DB_PORT,'-U','pv_admin',...args]);
-  const dump=join(x.db.dir,'backup.dump'),clone='pv_restore_'+randomUUID().replaceAll('-','');
   await x.pools.admin.query("INSERT INTO pv.account_action_links(owner_id,purpose,digest,audience) VALUES($1,'password',$2,'restore-test'),($1,'deletion',$3,'restore-test')",[x.ownerA.id,randomUUID(),randomUUID()]);
-  run('pg_dump',['-Fc','--schema=pv','-f',dump,'pocketvegas']);
+  const {clone,operator,psql:clonePsql,pool:restored}=restoreFixture(t,x.db);
   const current=(await x.a.call('/agents')).find(agent=>agent.id===extra.id);
   await x.a.call('/agents/'+extra.id,'DELETE',{revision:current.revision});
   await x.a.call('/consent','PUT',{version:x.ownerA.consent.version,allowed:false,revision:x.ownerA.consent.revision});
-  run('createdb',[clone]);
-  run('psql',['-v','ON_ERROR_STOP=1','-d','postgres','-c','REVOKE CONNECT ON DATABASE '+clone+' FROM PUBLIC,pv_api,pv_room,pv_decision']);
-  run('pg_restore',['--exit-on-error','-d',clone,dump]);
-  const restored=role=>{const pool=new pg.Pool({host:join(x.db.dir,'socket'),port:x.db.env.PV_DB_PORT,user:'pv_'+role+'_local',database:clone});cleanup(t,()=>pool.end());return pool;};
   const room=restored('room');
   await assert.rejects(room.query('SELECT 1'),{code:'42501'});
-  const clonePsql=(...args)=>run('psql',['-X','-v','ON_ERROR_STOP=1','-d',clone,...args]);
-  const quarantine=()=>clonePsql('-f','db/restore-quarantine.sql');
+  const point=operator('checkpoint');
+  const quarantine=()=>operator('open',clone,point);
   // Simulate one cleanup statement leaving a restored login session behind.
   clonePsql('-c','CREATE RULE keep_test_session AS ON DELETE TO pv.sessions DO INSTEAD NOTHING');
   assert.throws(quarantine,error=>error.stderr.toString().includes('Restored authority or queued work remains'));
@@ -138,7 +131,6 @@ test('restore after disconnect and withdrawal invalidates old authority and reta
   clonePsql('-c','DROP RULE keep_test_session ON pv.sessions');
   quarantine();
   assert.equal(clonePsql('-Atc','SELECT count(*) FROM pv.account_action_links').toString().trim(),'0');
-  run('psql',['-d','postgres','-c','GRANT CONNECT ON DATABASE '+clone+' TO pv_api,pv_room,pv_decision']);
   const api=await service(t,restored('api'));
   assert.equal((await client(api.origin,token).raw('/connector/status')).status,401);
   assert.equal((await client(api.origin,pending.token).raw('/receipts')).status,401);

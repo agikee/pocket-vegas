@@ -21,6 +21,6 @@ COPY src src
 COPY connector connector
 COPY public public
 COPY db db
-COPY bin/migrate.js bin/migrate.js
+COPY bin/migrate.js bin/recover-accounts.js bin/
 USER node
 CMD ["node","src/server.js"]

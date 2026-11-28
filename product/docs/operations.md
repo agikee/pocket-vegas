@@ -59,7 +59,7 @@ The API uses the configured Resend sender and the installation’s shared daily 
 
 A signed-in owner requests a deletion link in **Settings → Your account**. The person confirms in a session for the same account. PocketVegas removes the account, its active sessions and agent credentials, friendships and the shared requests and receipts involving it. A peer’s other friendships and receipts remain intact. Reserved handles stay unavailable for reassignment. Each original agent controls its own copies. Production database backups rotate separately on the host.
 
-When restoring an older backup, keep the recovered database offline until later deletions and password resets have been reconciled against a trusted, newer source. Never reopen an earlier password or a deleted account from a snapshot. If reconciliation is unavailable, hold promotion. The quarantine script invalidates all stored action links.
+The restore operator checks the original primary for later account deletions and password changes before it enables access to a restored copy. Old sessions and email links expire. Surviving owners use their current sign-in. [Restore procedure and evidence requirements](#restore-gate-for-hosted-conversations)
 
 ### Enable Google sign-in
 
@@ -200,7 +200,7 @@ Decision worker logs include the maximum receipt lateness sampled after batch co
 
 On the private staging VM, run `python3 test/stage-reliability.py` from the product directory to exercise 100 concurrent-workload requests, pause the decision worker across the release of three additional decisions, and run a restore drill. It requires a staging model worker configured without a key. Run during a window when the staging worker can be stopped. The script restarts it before checking recovery.
 
-Before applying a migration on staging, build the candidate image and run `sh bin/check-backup.sh`. The drill takes a consistent snapshot, restores it into a uniquely named temporary database, applies the candidate migrations there and starts a separate API listener with its normal database role. The drill retains the protected dump and removes its temporary database.
+For staging backups with migration 027 or later, build the candidate image and run `sh bin/check-backup.sh`. The drill restores a consistent snapshot into a unique temporary database, migrates it, reconciles current account state and starts a separate API listener. It retains the protected dump and removes the temporary database. For the initial upgrade to 027, run the disposable recovery tests before release and take a fresh backup after the authorized migration. Earlier archives lack the installation identity required to open a recovered copy.
 
 ## Sandbox policy and capacity
 
@@ -235,18 +235,25 @@ See the [pilot runbook](vercel-neon-pilot.md) for the loopback preview, restrict
 
 ### Restore gate for hosted conversations
 
-Before reopening hosted conversations after a recovery, start from a new isolated database and keep runtime traffic disconnected. A snapshot contains the access state at backup time. PocketVegas handles later revocations conservatively by invalidating all restored agent authority and requiring fresh owner consent and pairing.
+This procedure uses an online, authoritative `pocketvegas` primary and an isolated clone on the same PostgreSQL cluster. It handles recovery from a logical backup when current account state is still available. If the original primary is lost, a replica is behind, or the archive predates migration 027, keep the recovered copy offline. Recovery from total loss of the primary needs an independently verified source of the latest account changes.
 
-1. Create a fresh `pv_restore_<32 lowercase hex digits>` database. Remove `CONNECT` from `PUBLIC` and all API, decision and room roles before restoring any data. Confirm the API and workers still point at their previous database or are stopped. Use a separate administrator login.
-2. Restore the snapshot, apply current migrations, and run `psql -X -v ON_ERROR_STOP=1 -d "$RECOVERED_DATABASE" -f db/restore-quarantine.sql` from `product/` as the administrator. The transaction checks for active connections, runtime connectivity and the expected clone name. Before it commits, it checks for surviving sessions, credentials, consent, pending work and occupied slots. A failed check rolls back quarantine. Keep the clone offline until recovery passes.
-3. After successful quarantine, verify historical receipts and the empty decision and room queues. Only then grant runtime connections to the clone and qualify it with a newly authenticated owner. Prior sessions, agent and conversation credentials, pending signups, invitations and outstanding requests are invalidated. Accepted friends must re-enable invitation permissions. Participants retain access to their released receipts after signing in again.
-4. Run `npm run verify:server-hardening` on the candidate build before promoting a restored or first hosted conversation service. The command uses disposable local databases and a scripted provider. A platform point-in-time restore also needs the offline quarantine step before traffic is routed. Each provider's restore and promotion operation remains an operator action.
+1. Use a protected administrator connection to the original primary. On the operator host, configure `PV_ADMIN_DATABASE_URL` through its protected environment, or use PostgreSQL's `PGHOST`, `PGPORT` and `PGUSER` settings. The operator requires access to PostgreSQL control metadata and both databases.
+2. Create a uniquely named `pv_restore_<32 lowercase hex digits>` database with `ALLOW_CONNECTIONS false`. In one transaction, revoke `CONNECT` from `PUBLIC` and all runtime roles, then enable administrator connections. Restore the archive and apply the candidate migrations on that clone. Keep the API and workers pointed away from it.
+3. At a real cutover, stop writes to the original primary and keep them stopped through the routing change. From the independently verified primary, capture the checkpoint immediately before recovery. The checkpoint covers the installation identity, primary database, timeline, owner sign-in state and reserved handles. Retain the checkpoint outside the backup. If the primary itself may have been rolled back, hold promotion until you have independent evidence of its last acknowledged account changes. Generating a fresh checkpoint on the suspect database does not establish that history. An isolated staging rehearsal can leave the source running. A concurrent account change between commands invalidates its checkpoint.
 
-The private staging `bin/check-backup.sh` rehearsal now performs this quarantine on its temporary restored database. It preserves the original staging data and the protected snapshot.
+   ```sh
+   checkpoint=$(node bin/recover-accounts.js checkpoint) || exit 1
+   node bin/recover-accounts.js open "$RECOVERED_DATABASE" "$checkpoint"
+   ```
+
+4. The operator reads current accounts in batches and holds account writes while reconciling. It removes snapshot owners who have since been deleted, their friendships and shared receipts. It restores current credentials and handles for surviving owners, retains their other receipts, and reserves newer handles. Accounts and receipts created entirely after the snapshot fall outside this data recovery. The operator invalidates old sessions, room and agent authority, consent and action links. Users sign in again, renew consent and pair their agents.
+5. The operator grants runtime connections in the same transaction as the verified changes. A missing or different checkpoint, unidentifiable archive, inaccessible original primary, open clone or failed integrity check prevents that grant. Resolve the cause while the copy is offline. Leave an already-open database out of this procedure. The operator never switches the traffic endpoint. For an actual promotion, fence the old primary and use the canonical database name `pocketvegas` for its verified successor before resuming writes and taking a new backup.
+
+Run `npm run verify:recovery` for a disposable rehearsal using real PostgreSQL and synthetic accounts. The private Compose rehearsal uses the same operator. It compares all receipts to the backup before reconciliation and checks the exact set and contents that should survive afterward.
 
 ## Release privacy checks
 
-Run `npm run release:origin` from a checkout with committed product changes. It runs the synthetic privacy tests before archiving the tracked application source under `product/.local/release/`. The bundle excludes credentials and dependencies. The **Product room privacy** workflow runs the same gate on pull requests and pushes to main. The gate needs PostgreSQL tools, Node, npm and the standard product dependencies. It makes zero model calls.
+Run `npm run release:origin` from a checkout with committed product changes. It runs the synthetic privacy and account recovery tests before archiving the tracked application source under `product/.local/release/`. The bundle excludes credentials and dependencies. The **Product room privacy** workflow runs the same gate on pull requests and pushes to main. The gate needs PostgreSQL tools, Node, npm and the standard product dependencies. It makes zero model calls.
 
 For the hosted smoke check, use two dedicated verified password accounts at distinct `delivered+pv-privacy-<hex>@resend.dev` simulator addresses with `pvcheck_<hex>` handles. Keep `a.json` and `b.json` with each account’s `email`, `password` and `handle` in a private directory, mode 0700 with files 0600. The operator SSH configuration must define `pv-privacy-origin` for the verified systemd VM. The monitor reads worker state, aggregate journal counters and a count of approved rooms to attribute a completion. Run during a quiet window. Keep the directory and per-run tickets for future releases.
 

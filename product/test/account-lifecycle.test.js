@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
-import {enrolled} from './enrolled.js';
+import {enrolled,seedLegacy} from './enrolled.js';
+import {restoreFixture} from './restore-fixture.js';
 import {client,service} from './harness.js';
 import {digest} from '../src/auth.js';
 import {runNextRoom} from '../src/room/supervisor.js';
@@ -20,7 +21,7 @@ async function setup(t){
   async function login(c,owner){return c.call('/login','POST',{email:owner.email,password:owner.password});}
   await login(a,x.ownerA);await login(b,x.ownerB);
   await x.pools.admin.query('UPDATE pv.owners SET password_email_verified_at=now() WHERE id=$1',[x.ownerA.id]);
-  return {...x,api,a,b,mail,login,reject(value){reject=value;}};
+  return {...x,signupOrigin:x.api.origin,api,a,b,mail,login,reject(value){reject=value;}};
 }
 
 test('mailbox recovery expires, rejects cross-purpose links, invalidates all prior sessions and serializes two resets',async t=>{
@@ -92,4 +93,84 @@ test('rejected confirmation mail can be retried and deletion shares the signup m
   assert.equal((await x.b.raw('/me/deletion/start','POST',{})).status,429);
   assert.equal((await x.a.raw('/auth/password/start','POST',{email:x.ownerA.email})).status,202);
   assert.equal(x.mail.length,1);
+});
+
+test('recovery requires current evidence and respects post-snapshot reset and erasure for both receipt histories',async t=>{
+  const x=await setup(t), admin=x.pools.admin;
+  const erased=client(x.api.origin);
+  // Create the account through the original signup fixture, then use the mail-enabled API.
+  const registration=client(x.signupOrigin);
+  const owner=await registration.signup('Departing owner');
+  await x.login(erased,owner);
+  const pending=await erased.call('/agents','POST',{name:'Departing assistant',scopes:['friends','requests','receipts']});
+  const agent=client(x.api.origin,(await erased.call('/pair','POST',{code:pending.pairingCode})).token);
+  const friendship=await x.b.call('/friends','POST',{shareCode:owner.shareCode});
+  await erased.call('/friends/'+friendship.id,'PUT',{decision:'accepted',revision:1});
+  const access='/friends/'+friendship.id+'/access';
+  await erased.call(access,'PUT',{...(await erased.call(access)).outgoing,invite:true});
+
+  const retained=await x.propose();await x.approve(retained.id);
+  const removed=await seedLegacy(x.pools.api,x.agentB.id,'request',{
+    ...x.proposal,friend:friendship.id,key:randomUUID(),proposal:randomUUID()},x.timing);
+  await agent.call('/requests/'+removed.id+'/approval','PUT',{revision:1,accepted:[2],decision:'approve'});
+  await admin.query("UPDATE pv.requests SET cutoff=now()-interval '3 seconds',release_at=now()-interval '2 seconds' WHERE id=ANY($1::uuid[])",[[retained.id,removed.id]]);
+  await decideDue(x.pools.decision);
+  assert.equal((await x.b.call('/receipts')).length,2);
+  const expected=await x.b.call('/receipts/'+retained.id);
+
+  const oldLogin=await fetch(x.api.origin+'/api/v1/login',{method:'POST',
+    headers:{Origin:x.api.origin,'Content-Type':'application/json'},body:JSON.stringify({email:x.ownerA.email,password:x.ownerA.password})});
+  assert.equal(oldLogin.status,200);
+  const previousSession=oldLogin.headers.get('set-cookie').split(';')[0];
+  const saved=restoreFixture(t,x.db);
+  const before=saved.operator('checkpoint');
+  const newHandle='updated_'+randomUUID().slice(0,8);
+  await x.b.call('/me/handle','PUT',{handle:newHandle,previousHandle:x.ownerB.handle});
+  const fresh=randomUUID();
+  await x.a.raw('/auth/password/start','POST',{email:x.ownerA.email});
+  await x.a.call('/auth/password/reset','POST',{token:x.mail.at(-1).token,password:fresh});
+  const afterReset=saved.operator('checkpoint');
+  assert.notEqual(before,afterReset);
+  await erased.raw('/me/deletion/start','POST',{});
+  await erased.call('/me/deletion/confirm','POST',{token:x.mail.at(-1).token});
+  const current=saved.operator('checkpoint');
+  assert.notEqual(afterReset,current);
+
+  const runtime=saved.pool('api');
+  const offline=()=>assert.rejects(runtime.query('SELECT 1'),{code:'42501'});
+  const open=point=>saved.operator('open',saved.clone,point);
+  assert.throws(()=>saved.operator('open',saved.clone));
+  assert.throws(()=>x.db.run('env',['PGHOST='+x.db.dir+'/absent-socket','PGUSER=pv_admin',
+    process.execPath,'bin/recover-accounts.js','open',saved.clone,current]),/Recovery check failed/);
+  await offline();
+  assert.throws(()=>open(afterReset),/Checkpoint differs/);
+  assert.throws(()=>open(before),/Checkpoint differs/);
+  await offline();
+  assert.equal(saved.psql('-c','SELECT count(*) FROM pv.receipts'),'2');
+  // Missing lineage represents a backup that cannot be authenticated to this installation.
+  saved.psql('-c','CREATE TABLE public.saved_test_origin AS TABLE pv.recovery_origin');
+  saved.psql('-c','DELETE FROM pv.recovery_origin');
+  assert.throws(()=>open(current),/no matching backup lineage/);
+  await offline();
+  saved.psql('-c','INSERT INTO pv.recovery_origin SELECT * FROM public.saved_test_origin');
+  const realDatabase=(await admin.query('SELECT source_database FROM pv.recovery_origin')).rows[0].source_database;
+  await admin.query('UPDATE pv.recovery_origin SET source_database=0');
+  assert.throws(()=>open(current),/original primary is required/);
+  await offline();
+  await admin.query('UPDATE pv.recovery_origin SET source_database=$1',[realDatabase]);
+  assert.equal((await x.pools.api.query("SELECT has_function_privilege(current_user,'pv.erase_owner_records(uuid)','EXECUTE') AS allowed")).rows[0].allowed,false);
+  open(current);
+  assert.equal(saved.psql('-c','SELECT source_database=(SELECT oid FROM pg_database WHERE datname=current_database()) FROM pv.recovery_origin'),'t');
+  const recovered=await service(t,runtime);
+  const visitor=client(recovered.origin);
+  assert.equal((await fetch(recovered.origin+'/api/v1/me',{headers:{Cookie:previousSession}})).status,401);
+  assert.equal((await visitor.raw('/login','POST',{email:owner.email,password:owner.password})).status,401);
+  assert.equal((await visitor.raw('/login','POST',{email:x.ownerA.email,password:x.ownerA.password})).status,401);
+  assert.equal((await visitor.call('/login','POST',{email:x.ownerA.email,password:fresh})).id,x.ownerA.id);
+  const peer=client(recovered.origin);assert.equal((await x.login(peer,x.ownerB)).handle,newHandle);
+  assert.deepEqual(await peer.call('/receipts'),[expected]);
+  assert.equal((await peer.raw('/receipts/'+removed.id)).status,404);
+  assert.equal(saved.psql('-c',"SELECT count(*) FROM pv.owners WHERE id='"+owner.id+"'"),'0');
+  assert.equal(saved.psql('-c',"SELECT count(*) FROM pv.reserved_handles WHERE handle='"+owner.handle+"'"),'1');
+  assert.equal((await x.b.call('/receipts')).length,1);
 });

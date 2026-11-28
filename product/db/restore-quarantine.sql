@@ -1,14 +1,27 @@
--- Operator-only. Run on an offline recovered copy after applying migrations.
-BEGIN;
+-- Executed inside the recovery operator’s transaction after checking the live evidence.
+SELECT pv.assert_restore_isolated();
+-- These temporary rows come only from the checked current primary in the operator session.
+CREATE TEMP TABLE expected_receipts ON COMMIT DROP AS
+ SELECT r.* FROM pv.receipts r JOIN pv.requests q ON q.id=r.id JOIN pv.friendships f ON f.id=q.friend
+ JOIN pg_temp.current_owners a ON a.id=f.sender JOIN pg_temp.current_owners b ON b.id=f.recipient;
+CREATE TEMP TABLE expected_owners ON COMMIT DROP AS
+ SELECT c.* FROM pg_temp.current_owners c JOIN pv.owners o USING (id);
 DO $$
+DECLARE missing uuid;
 BEGIN
-  IF current_database() !~ '^pv_restore_[0-9a-f]{32}$'
-     OR EXISTS (SELECT FROM pg_stat_activity WHERE datname=current_database() AND pid<>pg_backend_pid())
-     OR EXISTS (SELECT FROM pg_roles WHERE (rolname IN ('pv_api','pv_room','pv_decision') OR
-       (rolcanlogin AND NOT rolsuper AND (pg_has_role(oid,'pv_api','MEMBER') OR pg_has_role(oid,'pv_room','MEMBER')
-         OR pg_has_role(oid,'pv_decision','MEMBER')))) AND has_database_privilege(oid,current_database(),'CONNECT'))
-  THEN RAISE EXCEPTION 'Expected an isolated restore database with runtime connections disabled'; END IF;
+ IF EXISTS (SELECT FROM pv.owners o JOIN pg_temp.expected_owners c USING (id)
+            WHERE encode(sha256(convert_to(o.email,'UTF8')),'hex')<>c.email_digest)
+ THEN RAISE EXCEPTION 'Account identity mismatch'; END IF;
+ FOR missing IN SELECT id FROM pv.owners EXCEPT SELECT id FROM pg_temp.expected_owners LOOP
+   PERFORM pv.erase_owner_records(missing);
+ END LOOP;
 END $$;
+UPDATE pv.owners o SET password_hash=c.password_hash,google_subject=c.google_subject,
+ password_email_verified_at=c.verified_at,handle=c.handle
+ FROM pg_temp.expected_owners c WHERE o.id=c.id AND
+ (o.password_hash,o.google_subject,o.password_email_verified_at,o.handle) IS DISTINCT FROM
+ (c.password_hash,c.google_subject,c.verified_at,c.handle);
+INSERT INTO pv.reserved_handles SELECT handle FROM pg_temp.current_handles ON CONFLICT DO NOTHING;
 DELETE FROM pv.sessions;
 DELETE FROM pv.signup_email_links;
 DELETE FROM pv.account_action_links;
@@ -57,4 +70,14 @@ BEGIN
     UNION ALL SELECT FROM pv.commands WHERE finished_at IS NULL
   ) THEN RAISE EXCEPTION 'Restored authority or queued work remains after quarantine'; END IF;
 END $$;
-COMMIT;
+DO $$
+BEGIN
+ IF EXISTS (SELECT FROM pv.owners o FULL JOIN pg_temp.expected_owners c USING (id)
+   WHERE o.id IS NULL OR c.id IS NULL OR
+   (o.password_hash,o.google_subject,o.password_email_verified_at,o.handle) IS DISTINCT FROM
+   (c.password_hash,c.google_subject,c.verified_at,c.handle))
+ OR EXISTS (SELECT handle FROM pg_temp.current_handles EXCEPT SELECT handle FROM pv.reserved_handles)
+ OR EXISTS (TABLE pg_temp.expected_receipts EXCEPT TABLE pv.receipts)
+ OR EXISTS (TABLE pv.receipts EXCEPT TABLE pg_temp.expected_receipts)
+ THEN RAISE EXCEPTION 'Recovered account state or receipts differ from expected state'; END IF;
+END $$;

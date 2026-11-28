@@ -40,27 +40,32 @@ with subprocess.Popen([*psql,'-d','pocketvegas'],stdin=subprocess.PIPE,stdout=su
                             '-Fc','pocketvegas'],stdout=stream,check=True)
     finally:
         tx.stdin.close()
-subprocess.run([*db,'createdb','-U','pv_admin',clone],check=True)
+sql('postgres',f'CREATE DATABASE {clone} ALLOW_CONNECTIONS false')
 try:
-    sql('postgres',f'REVOKE CONNECT ON DATABASE {clone} FROM PUBLIC,pv_api,pv_room,pv_decision')
+    sql('postgres',f'REVOKE CONNECT ON DATABASE {clone} FROM PUBLIC,pv_api,pv_room,pv_decision; '
+        f'ALTER DATABASE {clone} ALLOW_CONNECTIONS true')
     with backup.open('rb') as stream:
         subprocess.run([*db,'pg_restore','--exit-on-error','-U','pv_admin','-d',clone],stdin=stream,check=True)
-    assert sql(clone,fingerprint)==manifest
+    if sql(clone,fingerprint)!=manifest:
+        raise RuntimeError('The restored receipt set differs from the protected snapshot')
     redirect = """const url=new URL(process.env[variable]);
       if(!/^pv_restore_[0-9a-f]{32}$/.test(process.env.DRILL_DB))throw Error('Invalid drill database');
       url.pathname='/'+process.env.DRILL_DB;process.env[variable]=url.href;"""
     container('migrate',"const variable='PV_ADMIN_DATABASE_URL';"+redirect+"await import('./bin/migrate.js');")
-    assert sql(clone,fingerprint)==manifest
+    if sql(clone,fingerprint)!=manifest:
+        raise RuntimeError('The restored receipt set differs from the protected snapshot')
     mismatch=sql(clone,"""WITH expected AS (SELECT id FROM pv.requests r WHERE status='approved'
       AND NOT EXISTS(SELECT 1 FROM pv.receipts t WHERE t.id=r.id))
       SELECT count(*) FROM expected FULL JOIN pv.decision_jobs j ON j.request_id=id WHERE id IS NULL OR request_id IS NULL""")
-    assert mismatch=='0'
-    assert sql(clone,"SELECT has_table_privilege('decision_login','pv.agents','select') OR has_table_privilege('api_login','pv.decision_jobs','select')")=='f'
-    quarantine=Path('db/restore-quarantine.sql').read_text()
-    subprocess.run([*psql,'-d',clone],input=quarantine,text=True,check=True)
-    if sql(clone,fingerprint)!=manifest:
-        raise RuntimeError('Receipt contents changed during quarantine')
-    sql('postgres',f'GRANT CONNECT ON DATABASE {clone} TO pv_api,pv_room,pv_decision')
+    if mismatch!='0':
+        raise RuntimeError('Restored decision queue does not match open requests')
+    if sql(clone,"SELECT has_table_privilege('decision_login','pv.agents','select') OR has_table_privilege('api_login','pv.decision_jobs','select')")!='f':
+        raise RuntimeError('Restored service roles have unexpected privileges')
+    # Pin the current original primary, independently of the restored snapshot.
+    operator = [*compose, 'run', '--rm', '-T', '--no-deps', 'migrate', 'node', 'bin/recover-accounts.js']
+    checkpoint = subprocess.check_output([*operator, 'checkpoint'], text=True).strip()
+    subprocess.run([*operator, 'open', clone, checkpoint], check=True)
+    remaining = sql(clone,'SELECT count(*) FROM pv.receipts')
     # Start a real loopback HTTP listener using the restored database and the API login.
     # Optional stdin contains only credentials for the synthetic qualification actors.
     container('api',"const variable='PV_API_DATABASE_URL';"+redirect+"""
@@ -83,6 +88,6 @@ try:
         }
       } finally {await new Promise(resolve=>app.close(resolve));await pool.end();}
     """,probe)
-    print('Restored service, matched '+manifest.split('/')[0]+' historical receipts and verified queue and role boundaries.',flush=True)
+    print('Restored service with '+remaining+' retained receipts after account reconciliation; verified queue and role boundaries.',flush=True)
 finally:
     subprocess.run([*db,'dropdb','-U','pv_admin',clone],check=True)

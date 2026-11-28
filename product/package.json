@@ -25,6 +25,7 @@
     "verify:openai": "node --env-file-if-exists=.env test/live-model.js openai",
     "preverify:privacy": "python3 bin/build-room.py && node bin/build-connector.js",
     "verify:privacy": "node --test --test-concurrency=1 test/privacy-examples.test.js test/sandbox-containment.test.js test/dinner.test.js test/model-switch.test.js",
+    "verify:recovery": "node --test --test-concurrency=1 --test-name-pattern='recovery requires current evidence|restore after disconnect' test/account-lifecycle.test.js test/server-hardening.test.js",
     "release:origin": "python3 bin/package-origin.py",
     "verify:hosted": "node test/hosted-privacy.js",
     "verify:model": "node --env-file-if-exists=.env test/live-model.js",

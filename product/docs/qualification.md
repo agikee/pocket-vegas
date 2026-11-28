@@ -284,3 +284,11 @@ A separate disposable database and worker on the same VM exercised the installed
 | Reduced work hours and a $140 limit | Harbor Inn |
 
 The release gate runs these fixtures without provider credentials. Public receipts contain the authorized metadata and selected option number. No production transcript was inspected. [Run the release checks](operations.md#release-privacy-checks)
+
+## Account recovery from a logical backup
+
+The local rehearsal took a PostgreSQL backup containing two shared receipts. One owner then reset their password and a different owner confirmed deletion through the account API. After recovery, the surviving peer could read the unrelated receipt. The deleted account and its shared receipt were absent. The replacement password worked, the previous password and saved session failed, and the peer retained their updated handle.
+
+The same fixture refused to open the clone with a missing checkpoint, an inaccessible primary, either of two older checkpoints, missing backup identity or an incorrect primary database identity. A separate check left a session in the recovered copy during quarantine and verified that runtime connections stayed disabled. These two regressions run in the origin packaging gate.
+
+The Compose backup command also restored a disposable PostgreSQL 17 database on a local Linux VM. It verified one retained receipt and started a separate API listener with its restricted login. The source retained both synthetic owners. The rehearsal used the candidate source over the locally cached runtime with a matching dependency lockfile. [Recovery instructions](operations.md#restore-gate-for-hosted-conversations)
