@@ -66,11 +66,16 @@ export async function accountAction(pool,config,origin,path,req,body,remote,defe
   if(path==='/auth/password/reset'){
     fields(body,['token','password']);
     await throttle(pool,'reset-confirm:'+remote,60);
-    await lookup(pool,config,'password',body.token);
-    const encoded=await encodePassword(body.password);
-    const result=await row(pool,'SELECT pv.reset_confirmed_password($1,$2,$3) AS reset',
-      [digest(body.token),config.audience,encoded]);
-    if(!result.reset)expired();
+    await transaction(pool,async db=>{
+      const id=await lookup(db,config,'password',body.token);
+      // Serialize all reset links for one owner before allocating memory for scrypt.
+      await db.query('SELECT id FROM pv.owners WHERE id=$1 FOR UPDATE',[id]);
+      await lookup(db,config,'password',body.token);
+      const encoded=await encodePassword(body.password);
+      const result=await row(db,'SELECT pv.reset_confirmed_password($1,$2,$3) AS reset',
+        [digest(body.token),config.audience,encoded]);
+      if(!result.reset)expired();
+    });
     return {data:{reset:true},headers:{'Set-Cookie':clearSessionCookie(origin)}};
   }
   if(path==='/me/deletion/start'){
