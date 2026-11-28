@@ -80,6 +80,36 @@ For sign-in, an attempt needs capacity in both the address and email windows. If
 
 The default API process allows one scrypt operation at a time across signup, sign-in, Google password linking and password recovery. When that slot is occupied, another password operation receives HTTP 429 with a one-second retry. `PV_PASSWORD_HASH_CONCURRENCY` accepts integers from 1 through 8 per API process. Size this against available memory, CPU and the number of API processes. [Small-host measurements](qualification.md#password-hashing-capacity)
 
+### Rate limits behind Cloudflare Tunnel
+
+The direct TCP listener keys address limits to the connecting socket. When `cloudflared` forwards to that listener over loopback, visitors share a quota. On the systemd installation, give the tunnel its own Unix socket. On that listener the API uses one validated `CF-Connecting-IP` value from Cloudflare. Equivalent IPv6 spellings and IPv4-mapped addresses share a counter. Two people with one public IP share the IP quota and have separate email quotas. Missing or ambiguous visitor addresses return HTTP 503 before the request reaches the database. [Cloudflare visitor headers](https://developers.cloudflare.com/fundamentals/reference/http-headers/#cf-connecting-ip)
+
+For an approved rollout on the existing origin:
+
+1. Record the current tunnel service URL and API release. Confirm the API uses `PV_BIND=127.0.0.1` or `::1` and systemd starts Node directly (or through an `exec` wrapper). Identify the operating-system account that runs `cloudflared`. In Cloudflare, confirm the apex preserves visitor IP headers and goes directly to the tunnel. A same-zone Worker can change the reported address. Keep Pseudo IPv4 off or in **Add Header** mode to retain the original IPv6 address. [Cloudflare header behavior](https://developers.cloudflare.com/fundamentals/reference/http-headers/#cf-connecting-ip)
+2. Install the release’s `deploy/pocketvegas-tunnel.socket` in `/etc/systemd/system/`. For a connector running as a dedicated user, set `SocketUser` to that user under `[Socket]` in a unit drop-in. The supplied socket is root-owned with mode `0600` for a root-run connector. Keep its path under root-managed `/run`.
+3. Add the following drop-in to `pocketvegas-api.service`. Run `systemctl daemon-reload`, enable and start `pocketvegas-tunnel.socket`, and restart the API. The process serves the inherited listener and its usual loopback TCP port. Systemd retains the socket during API restarts.
+
+   ```ini
+   [Unit]
+   Requires=pocketvegas-tunnel.socket
+   After=pocketvegas-tunnel.socket
+
+   [Service]
+   Sockets=pocketvegas-tunnel.socket
+   ```
+
+4. As the connector account, verify both requests below. Expect HTTP 200 for the synthetic visitor and HTTP 503 when the connector supplies no address. Both checks read public metadata and consume no login quota.
+
+   ```sh
+   curl -s -o /dev/null -w '%{http_code}\n' --unix-socket /run/pocketvegas-cloudflared.sock \
+     -H 'Host: pocketvegas.dev' -H 'CF-Connecting-IP: 192.0.2.1' http://localhost/api/v1/notice
+   curl -s -o /dev/null -w '%{http_code}\n' --unix-socket /run/pocketvegas-cloudflared.sock \
+     -H 'Host: pocketvegas.dev' http://localhost/api/v1/notice
+   ```
+
+5. In the existing tunnel, change only the apex's origin service to `unix:/run/pocketvegas-cloudflared.sock`. Preserve the hostname and origin Host header. For a locally managed tunnel, run `cloudflared tunnel --config <path> ingress validate` and check the matching rule before reloading. For a remotely managed tunnel, update the published application route. Check public `/api/v1/notice` and `/api/v1/health` and verify sign-in from two independent networks. To roll back routing, point the apex service to its recorded loopback URL. The direct listener stays available throughout. [Cloudflare Unix socket routing](https://developers.cloudflare.com/tunnel/concepts/routing/)
+
 ### Enable Google sign-in
 
 1. In Google Auth Platform, create an OAuth client of type **Web application** for PocketVegas. Configure the audience and branding for your project. If the project is in testing, add the Google accounts you want to try as test users. [Google setup guide](https://developers.google.com/identity/gsi/web/guides/get-google-api-clientid)

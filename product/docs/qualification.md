@@ -305,3 +305,9 @@ A disposable Linux ARM64 API container ran with a one-CPU quota, 256 MiB of memo
 The small-host default of one keeps 65 MiB more peak process memory available in this fixture. Each password operation continues to use the existing scrypt parameters (N=65,536, r=8, p=1). The benchmark measures a burst against the API process. Whole-host memory and public traffic latency require separate measurement.
 
 The abuse-control release tests exercise concurrent authentication windows, operator privileges, reinstatement, and recovery from a backup taken before suspension. With a simulated model provider, suspending either participant after the first dispatch stopped the next turn, freed the room slot and returned the scheduled unavailable results. [Operator commands](operations.md#suspend-or-reinstate-an-owner)
+
+## Tunnel visitor rate limits
+
+Disposable PostgreSQL and HTTP fixtures verified distinct visitor address quotas, shared-address quotas, and the same email limit across addresses. Invalid tunnel metadata returned 503 before any counter changed. A direct TCP login used the peer address. A concurrent burst on the warm onboarding handler reclaimed expired counters in one batch.
+
+On a private ARM64 Linux VM, systemd activated the API on a mode-0600 Unix socket. An unrelated OS user received a permission error connecting to that socket. Restarting the API changed its process ID and preserved the socket inode and both visitors’ quota behavior. The installed `cloudflared` CLI validated a local rule and matched the apex login URL to the expected Unix socket. Public edge traffic remains a separate rollout check. [Deployment procedure](operations.md#rate-limits-behind-cloudflare-tunnel)

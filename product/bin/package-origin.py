@@ -23,7 +23,7 @@ directory.mkdir(parents=True, exist_ok=True)
 target = directory/(tree+'.tar.gz')
 with NamedTemporaryFile(dir=directory,delete=False) as out:
     try:
-        subprocess.run(['git','archive','--format=tar.gz',tree,'bin/migrate.js','bin/recover-accounts.js','bin/moderate-owner.js','connector','db','public','src',
+        subprocess.run(['git','archive','--format=tar.gz',tree,'bin/migrate.js','bin/recover-accounts.js','bin/moderate-owner.js','connector','db','public','src','deploy/pocketvegas-tunnel.socket',
                         'package.json','package-lock.json'],cwd=root.parent,stdout=out,check=True)
         out.flush()
         os.replace(out.name,target)

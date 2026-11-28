@@ -1,0 +1,11 @@
+[Unit]
+Description=Private Cloudflare Tunnel listener for PocketVegas
+
+[Socket]
+ListenStream=/run/pocketvegas-cloudflared.sock
+SocketMode=0600
+FileDescriptorName=pocketvegas-cloudflared
+Service=pocketvegas-api.service
+
+[Install]
+WantedBy=sockets.target

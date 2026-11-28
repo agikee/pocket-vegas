@@ -8,6 +8,8 @@ import { agentRoute } from './agent-routes.js';
 import { checkRoomRoute,conversationControl,hasRoomBearer,roomActor } from './conversations.js';
 import { decisionChanges } from './decision-changes.js';
 import { createServer } from 'node:http';
+import { once } from 'node:events';
+import { hasTunnelSocket,listenTunnel,tunnelClientAddress } from './tunnel.js';
 import { readFile } from 'node:fs/promises';
 import { resolve, extname } from 'node:path';
 import { database,productRoot,transaction,verifyRole } from './db.js';
@@ -47,13 +49,14 @@ export function createHandler({pool,origin,extra,timing,dotsPluginUrl,fetchDotsM
   function withSetup(agent){
     return agent.host==='dots'&&pluginLink?{...agent,pluginUrl:pluginLink}:agent;
   }
-  let previousReadiness;
+  let previousReadiness, nextLoginPrune=0;
   ensure(site.origin===origin && (site.protocol==='https:' || site.protocol==='http:'&&['localhost','127.0.0.1','[::1]'].includes(site.hostname)),500,'invalid_public_origin');
   return async(req,res)=>{
     res.setHeader('Cache-Control','no-store');res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Referrer-Policy','no-referrer');
     res.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'");
     try {
       ensure(req.headers.host===site.host,400,'invalid_host');
+      const remote=clientAddress(req);
       const url=new URL(req.url,origin);
       const scoped=hasRoomBearer(req);
       if(req.method==='GET'&&url.pathname==='/api/v1/auth/google/callback'&&!req.headers.authorization)
@@ -87,14 +90,14 @@ export function createHandler({pool,origin,extra,timing,dotsPluginUrl,fetchDotsM
       else if(path==='/notice'&&method==='GET') result={data:{...notice,accountEmailAvailable:!!verification?.send,...(pilot?{mode}:{}),...(signIn?{googleLogin:true}:{}),
         ...(invitationRequired?{signupInvitation:true}:{}),...(verification?{emailSignup:verification.send?'verify':'unavailable'}:{})}};
       else if(['/auth/password/start','/auth/password/reset','/me/deletion/start','/me/deletion/confirm'].includes(path))
-        result=await accountAction(pool,verification,origin,path,req,b,clientAddress(req),defer);
+        result=await accountAction(pool,verification,origin,path,req,b,remote,defer);
       else if(path.startsWith('/auth/email/')){
         ensure(!req.headers.authorization,403,'owner_required');
-        result=await emailRoute(pool,verification,path,req,b,clientAddress(req),inviteHash);
+        result=await emailRoute(pool,verification,path,req,b,remote,inviteHash);
       }
       else if(path.startsWith('/auth/google/')){
         ensure(!req.headers.authorization,403,'owner_required');
-        result=await googleEntry(signIn,pool,req,origin,path,b,clientAddress(req),inviteHash);
+        result=await googleEntry(signIn,pool,req,origin,path,b,remote,inviteHash);
       }
       else if(pilot && path==='/health' && method==='GET')result={data:{mode,ready:true,check:'http'}};
       else if(path==='/health'&&method==='GET'){const health=await pool.query('SELECT pv.receipts_ready() AS ready');
@@ -106,11 +109,18 @@ export function createHandler({pool,origin,extra,timing,dotsPluginUrl,fetchDotsM
         }
         result={status:ready?200:503,data:{ready}};}
       else if(['/signup','/login'].includes(path)&&method==='POST') {
-        if(pilot)await prunePilotLogins(pool);
+        if(pilot && performance.now()>=nextLoginPrune){
+          // Expiry is checked on every read. Only one request in this warm
+          // handler needs to reclaim a batch, even under concurrent retries.
+          nextLoginPrune=Infinity;
+          try{await prunePilotLogins(pool);}
+          catch{console.warn('Expired login cleanup deferred');}
+          finally{nextLoginPrune=performance.now()+10000;}
+        }
         const verifiedSignup=path==='/signup'&&verification;
         ensure(!req.headers.authorization,403,'owner_required');
         const proof=verifiedSignup?await signupProof(pool,verification,req,b?.draftId):null;
-        result=await entry(pool,path,b,clientAddress(req),origin,proof,inviteHash);
+        result=await entry(pool,path,b,remote,origin,proof,inviteHash);
         if(proof){
           result.headers['Set-Cookie']=[result.headers['Set-Cookie'],emailCookie(origin,'')];
           result.data.destination=proof.destination;
@@ -155,7 +165,20 @@ export function createApp(options){
 if(import.meta.main){
   const pool=database();await verifyRole(pool,'api');
   const port=Number(process.env.PV_PORT||4410);const origin=process.env.PV_ORIGIN||'http://127.0.0.1:'+port;
-  const app=createApp({pool,origin,dotsPluginUrl:process.env.PV_DOTS_PLUGIN_URL,mode:process.env.PV_MODE});app.listen(port,process.env.PV_BIND||'127.0.0.1',()=>console.log('PocketVegas console '+origin));
-  const stop=()=>{app.close(()=>void pool.end());};
+  const options={pool,origin,dotsPluginUrl:process.env.PV_DOTS_PLUGIN_URL,mode:process.env.PV_MODE};
+  const bind=process.env.PV_BIND||'127.0.0.1';
+  const app=createApp(options);
+  const listeners=[app];
+  if(hasTunnelSocket()){
+    if(!['127.0.0.1','::1'].includes(bind))throw new Error('Tunnel mode requires a loopback TCP bind');
+    const tunnel=createApp({...options,clientAddress:tunnelClientAddress});
+    await listenTunnel(tunnel);
+    listeners.push(tunnel);
+  }
+  app.listen(port,bind);
+  await once(app,'listening');
+  console.log('PocketVegas console '+origin);
+  let shutdown;
+  const stop=()=>shutdown??=Promise.all(listeners.map(server=>new Promise(done=>server.close(done)))).then(()=>pool.end());
   process.once('SIGINT',stop);process.once('SIGTERM',stop);
 }
