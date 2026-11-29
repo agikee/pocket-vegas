@@ -15,8 +15,7 @@ mkdir -p "$run/deploy" "$run/bin" "$run/test"
 cp deploy/db-init.sh "$run/deploy/"
 chmod 755 "$run/deploy/db-init.sh"
 cp bin/stage-env.py "$run/bin/"
-cp test/soak-room.js "test/$suite" test/stage_client.py "$run/test/"
-chmod a+r "$run/test/soak-room.js"
+cp "test/$suite" test/stage_client.py "$run/test/"
 sed 's/4443/4444/g' deploy/Caddyfile > "$run/deploy/Caddyfile"
 sed 's/4443/4444/g' deploy/compose.yaml > "$run/deploy/compose.yaml"
 cd "$run"
@@ -28,13 +27,10 @@ services:
     networks: !override [data]
     environment:
       PV_SYNTHETIC_SOAK: "1"
-    volumes:
-      - ../test/soak-room.js:/app/soak-room.js:ro
-    command: ["node","/app/soak-room.js"]
+    command: ["/usr/local/bin/pv-room","room","--practice-only"]
 YAML
 export COMPOSE_PROJECT_NAME="$project"
 export COMPOSE_FILE="$run/deploy/compose.yaml:$run/deploy/soak.yaml"
-# Unique private staging project and volumes. Retain evidence on disk.
 trap 'docker compose down >&2' EXIT
 docker compose up --no-build -d --wait --scale room=2
 sh "$src/test/guest-boundary.sh"
@@ -42,5 +38,4 @@ mkdir -p .local/staging/qualification
 docker compose exec -T tls cat /data/caddy/pki/authorities/local/root.crt > .local/staging/qualification/product-ca.crt
 python3 -u "test/$suite" | tee qualification.log
 test -s result.json
-# Restore the eligible receipts from this run while its disposable database is available.
 python3 "$src/bin/restore-drill.py"

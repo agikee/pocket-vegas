@@ -1,0 +1,36 @@
+[package]
+name = "pv-connector"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "pocketvegas"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+base64.workspace = true
+chrono.workspace = true
+chrono-tz.workspace = true
+hex.workspace = true
+hmac.workspace = true
+pv-core.workspace = true
+rand.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+url.workspace = true
+uuid.workspace = true
+zeroize.workspace = true
+zip.workspace = true
+
+[dev-dependencies]
+axum.workspace = true
+pv-admin = { path = "../pv-admin" }
+pv-api = { path = "../pv-api" }
+pv-db = { path = "../pv-db" }
+pv-room = { path = "../pv-room" }

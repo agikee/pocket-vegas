@@ -65,7 +65,7 @@ def admit(pair_index,count):
     participants[job]=(pair_index,time.time(),(sender,receiver),count)
     return job,(pair_index,count,proposal)
 def guests():
-    return sum(sum(line.rstrip().endswith(' /app/src/room/guest.js')
+    return sum(sum('pv-room-guest' in line
                    for line in docker('top',worker,'-eo','pid,args',text=True).splitlines()) for worker in workers)
 
 workers=docker('compose','ps','-q','room',text=True).split()
@@ -101,7 +101,7 @@ with ThreadPoolExecutor(max_workers=6) as pool:
         peak_guests=max(peak_guests,active)
         assert load<=4 and active<=4
         if not restarted and now-start>=170 and load>=2:
-            chosen=next((w for w in workers if '/app/src/room/guest.js' in docker('top',w,'-eo','pid,args',text=True)),None)
+            chosen=next((w for w in workers if 'pv-room-guest' in docker('top',w,'-eo','pid,args',text=True)),None)
             if chosen:
                 docker('kill','--signal','KILL',chosen);docker('start',chosen)
                 restarted=True

@@ -2,7 +2,7 @@
 
 ## Production
 
-Start in the [production workspace](product/README.md) for the product requirements, architecture and build order. The owner selected [Overlap by Impeccable](product/design-options/impeccable/handoff.md) for the production console. Implementation starts with the shared API contract and database.
+Start in the [production workspace](product/README.md) for the product requirements, architecture and build order. The owner selected [Overlap by Impeccable](product/design/handoff.md) for the production console. Implementation starts with the shared API contract and database.
 
 ## Proof of concept
 

@@ -1,6 +1,6 @@
 # PocketVegas API
 
-All routes are prefixed with `/api/v1`. Browser sessions use an HTTP-only SameSite cookie. Mutations require a matching application origin. The trusted connector pairs once per agent. Its decision tools use a separate, short-lived bearer for each participant in each conversation. Mutations accept JSON. A stale revision returns 409. Unsupported fields on decision requests, answers and console commands return 400.
+All routes are prefixed with `/api/v1` and served by the Rust `pv-api` binary (preserving the exact JSON, cookie, OAuth2/PKCE, MCP, and X25519/HKDF/AES-GCM wire formats alongside migrations `001`–`031`). Browser sessions use an HTTP-only SameSite cookie. Mutations require a matching application origin. The native Rust `pocketvegas` connector (downloaded from `/connect/pocketvegas` or `/connect/pocketvegas.mcpb`) pairs once per agent. Its decision tools use a separate, short-lived bearer for each participant in each conversation. Mutations accept JSON with strict unknown-field rejection (`#[serde(deny_unknown_fields)]`). A stale revision returns 409. Unsupported fields on decision requests, answers and console commands return 400.
 
 | Routes | Authority and effect |
 | --- | --- |

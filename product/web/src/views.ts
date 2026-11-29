@@ -1,0 +1,845 @@
+import type {
+  Agent,
+  EmailPending,
+  Friend,
+  GooglePending,
+  Notice,
+  PeerInfo,
+  Receipt,
+  SignedInState,
+} from './types.ts';
+import { deletionSettings } from './account-actions.ts';
+import {
+  receiptLine,
+  h,
+  icon,
+  link,
+  submit,
+  heading,
+  empty,
+  check,
+  field,
+  avatar,
+  bot,
+  consent,
+  time,
+  friendLabel,
+} from './ui.ts';
+import {
+  nextActionPanel,
+  canReceiveRequests,
+  connectionPanel,
+  hostName,
+  hostSelect,
+  hostNote,
+  stateLabel,
+  supportsAction,
+} from './onboarding.ts';
+import { meetingList } from './requests.ts';
+import { agentHostCapabilities } from './readiness.ts';
+
+export const permissions: Record<string, string> = {
+  friends: 'Manage friends and inspect permissions',
+  access: 'Manage permissions for one friend',
+  requests: 'Create and answer decision requests',
+  receipts: 'Read decision receipts',
+};
+
+const fieldNames: Record<string, string> = {
+  invite: 'Request invitations',
+  profile: 'Change which details my delegate can use',
+};
+
+function publicHandle(value = '', signupMode = false): string {
+  return (
+    '<div class="field public-handle"><label for="public-handle">Public handle</label><div class="handle-input"><span aria-hidden="true">@</span>' +
+    '<input id="public-handle" name="handle" type="text" required maxlength="41" placeholder="yourname" autocomplete="off" autocapitalize="none" spellcheck="false" value="' +
+    h(value) +
+    '" aria-describedby="handle-help"></div>' +
+    '<p id="handle-help" class="note">' +
+    (signupMode ? 'Friends can find you by this handle. You can change it in Settings. ' : '') +
+    'Use 3–40 letters, numbers or underscores. Start with a letter.</p></div>'
+  );
+}
+
+function personName(peer: PeerInfo): string {
+  return (
+    '<span class="person-name"><strong>' +
+    h(peer.name) +
+    '</strong>' +
+    (peer.handle ? '<small>@' + h(peer.handle) + '</small>' : '') +
+    '</span>'
+  );
+}
+
+export function policyAvailable(notice: Notice | undefined): boolean {
+  if (!notice) return false;
+  const populated = (value: unknown): boolean => typeof value === 'string' && value.trim().length > 0;
+  return (
+    [notice.version, notice.termsVersion, notice.privacyVersion, notice.termsText, notice.text].every(
+      populated,
+    ) &&
+    Array.isArray(notice.privacyParagraphs) &&
+    notice.privacyParagraphs.length > 0 &&
+    notice.privacyParagraphs.every(populated)
+  );
+}
+
+function unavailablePolicy(): string {
+  return '<div role="alert" class="policy-failure"><p>The current terms and privacy notice are unavailable. Reload to try again.</p><button type="button" class="secondary" data-retry>Reload</button></div>';
+}
+
+export type EmailStepKind = 'check' | 'waiting' | 'verify' | 'switch' | 'expired';
+
+export function emailStep(step: EmailStepKind, recipient = ''): string {
+  const steps: Record<EmailStepKind, readonly [string, string, string?, string?]> = {
+    check: [
+      'Check your email',
+      'Delivery can take a few minutes. Check your inbox and spam folder. You can open the link on another device.',
+      'email-resend',
+      'Send another link',
+    ],
+    waiting: [
+      'Check your email',
+      'Open the PocketVegas verification link to continue. If you need another link, enter your email again.',
+    ],
+    verify: [
+      'Verify your email',
+      'Continue to choose a password and finish creating your account.',
+      'email-open',
+      'Verify and continue',
+    ],
+    switch: [
+      'Continue with another account?',
+      'You’re signed in to PocketVegas. Sign out to use this signup link.',
+      'email-switch',
+      'Sign out and continue',
+    ],
+    expired: [
+      'This link is no longer available',
+      'Request a new link to finish signing up. If you already created your account, you can sign in.',
+    ],
+  };
+  const [title, copy, op, action] = steps[step];
+  return (
+    heading(title) +
+    '<div class="entry-form">' +
+    (recipient ? '<p class="google-identity"><strong>' + h(recipient) + '</strong></p>' : '') +
+    '<p>' +
+    h(copy) +
+    '</p>' +
+    (op && action ? '<form data-op="' + op + '">' + submit(action) + '</form>' : '') +
+    (step === 'check' ? '<p class="note" data-resend-status role="status"></p>' : '') +
+    (step === 'switch'
+      ? link('Keep using this account', 'desk')
+      : link(
+          ['expired', 'waiting'].includes(step) ? 'Request a new link' : 'Use a different email',
+          'signup',
+        )) +
+    '</div>'
+  );
+}
+
+export function signup(
+  notice: Notice,
+  login = false,
+  google: GooglePending | null = null,
+  status = '',
+  verifiedEmail: EmailPending | null = null,
+): string {
+  const agreement =
+    '<div class="signup-agreement"><input type="checkbox" id="signup-agreement" name="agreementAccepted" required autocomplete="off" aria-label="I agree to the Terms of Service and Privacy Notice.">' +
+    '<span><label for="signup-agreement">I agree to the</label> <a id="signup-terms-link" href="#terms/service">Terms of Service</a> and <a id="signup-privacy-link" href="#terms/privacy">Privacy Notice</a>.</span></div>';
+  const emailStart = Boolean(notice.emailSignup) && !verifiedEmail && !login && !google;
+  const title = google?.link
+    ? 'Connect Google to your account'
+    : google || verifiedEmail
+      ? 'Finish creating your account'
+      : login
+        ? 'Welcome back'
+        : 'Create your account';
+  const op = emailStart
+    ? 'email-start'
+    : google?.link
+      ? 'google-link'
+      : login
+        ? 'login'
+        : 'signup';
+  const start =
+    notice.googleLogin && !google && !verifiedEmail
+      ? '<button type="button" class="google-login" data-google-start><img src="/assets/google-g.webp" width="20" height="20" alt="">Continue with Google</button><div class="auth-divider">or use email</div>'
+      : '';
+  const activeIdentity = google ?? verifiedEmail;
+  const identity = activeIdentity
+    ? '<p class="google-identity">' +
+      (google ? 'Google account' : 'Verified email') +
+      ' <strong>' +
+      h(activeIdentity.email) +
+      '</strong></p>'
+    : '';
+  const password = field('Password', 'password', 'password', 'autocomplete="current-password" required');
+  let form: string;
+  if (emailStart) {
+    form =
+      notice.emailSignup === 'unavailable'
+        ? '<p role="status">Email signup is temporarily unavailable.</p>'
+        : field('Email', 'email', 'email', 'autocomplete="email" maxlength="254" required') +
+          (notice.signupInvitation
+            ? field('Invitation code', 'inviteCode', 'password', 'required autocomplete="off" spellcheck="false"')
+            : '') +
+          '<p class="note">You’ll choose your password after you verify your email.</p>' +
+          submit('Email me a verification link');
+  } else if (google?.link) {
+    form =
+      '<p>Enter your PocketVegas password to connect this Google account.</p>' +
+      password +
+      submit('Connect and sign in');
+  } else {
+    form =
+      '<div class="entry-fields">' +
+      (!login
+        ? field('Your name', 'name', 'text', 'maxlength="70" autocomplete="name" value="' + h(google?.name ?? '') + '" required')
+        : '') +
+      (!google && !verifiedEmail
+        ? field('Email', 'email', 'email', 'autocomplete="username" required')
+        : '') +
+      '</div>';
+    if (login) {
+      form += password + '<div class="login-actions">' + submit('Sign in') + link('Forgot password?', 'password') + '</div>';
+    } else {
+      form += publicHandle('', true);
+      if (!google) {
+        form +=
+          '<div class="field password-field"><div class="password-label"><label for="new-password">Password</label><span class="note" id="password-help">At least 12 characters</span></div>' +
+          '<input id="new-password" name="password" type="password" minlength="12" autocomplete="new-password" required aria-describedby="password-help"></div>';
+      }
+      if (notice.signupInvitation && !verifiedEmail) {
+        form += field(
+          'Invitation code',
+          'inviteCode',
+          'password',
+          'required autocomplete="off" spellcheck="false"',
+        );
+      }
+      form += policyAvailable(notice) ? agreement + submit('Create account') : unavailablePolicy();
+    }
+  }
+  return (
+    heading(title) +
+    '<div class="entry-layout"><form class="entry-form" data-op="' +
+    op +
+    '"' +
+    (google ? ' data-google-draft="' + h(google.draftId) + '"' : '') +
+    (verifiedEmail ? ' data-email-draft="' + h(verifiedEmail.draftId) + '"' : '') +
+    '>' +
+    (status ? '<p role="status" class="auth-status">' + h(status) + '</p>' : '') +
+    start +
+    identity +
+    form +
+    (google
+      ? '<button type="button" class="text-button" data-google-start>Use a different Google account</button>'
+      : '') +
+    '</form><aside class="entry-aside"><h2 class="panel-title">Connect your agent</h2><p>Your agent keeps the private records it consults. You choose which agents can act for you and which friends can send requests.</p></aside></div>'
+  );
+}
+
+export function policyPage(
+  notice: Notice,
+  options: { returnTo?: string; signedIn?: boolean } = {},
+): string {
+  const { returnTo = '', signedIn = false } = options;
+  const destination = returnTo || (signedIn ? 'settings' : 'signup');
+  const action = returnTo ? 'Back to signup' : signedIn ? 'Back to Settings' : 'Go to signup';
+  const note =
+    notice.mode === 'onboarding'
+      ? '<p>Your processing permission applies to future conversations. Private requests are unavailable on this installation.</p>'
+      : '';
+  const title = heading('Terms & Privacy');
+  if (!policyAvailable(notice)) return title + unavailablePolicy() + link(action, destination);
+  return (
+    title +
+    '<article class="policy-document"><section aria-labelledby="policy-terms"><h2 id="policy-terms" tabindex="-1">Terms of Service</h2>' +
+    '<p>' +
+    h(notice.termsText) +
+    '</p></section>' +
+    '<section aria-labelledby="policy-privacy"><h2 id="policy-privacy" tabindex="-1">Privacy Notice</h2>' +
+    notice.privacyParagraphs.map((paragraph) => '<p>' + h(paragraph) + '</p>').join('') +
+    '<h3>' +
+    h(notice.processor || 'External model') +
+    ' processing</h3><p>' +
+    h(notice.text) +
+    '</p>' +
+    note +
+    '</section><p class="policy-versions">Terms version ' +
+    h(notice.termsVersion) +
+    ' · Privacy version ' +
+    h(notice.privacyVersion) +
+    '</p><div class="policy-actions">' +
+    link(action, destination) +
+    '</div></article>'
+  );
+}
+
+function friendTable(s: SignedInState, onFriends = false): string {
+  const list = s.friends.filter((f) => f.state === 'accepted');
+  if (!list.length) {
+    return empty(
+      'No friends yet',
+      s.notice.mode === 'onboarding'
+        ? 'Find a friend by handle to save your sharing permissions.'
+        : 'Send a friend request to coordinate through your agents.',
+      onFriends
+        ? '<button type="button" class="text-button" data-add-friend>Add a friend</button>'
+        : link('Open Friends', 'friends'),
+    );
+  }
+  const access = (g: { invite: boolean }): string =>
+    '<span class="access ' +
+    (g.invite ? 'yes' : '') +
+    '"><i aria-hidden="true"></i>' +
+    (g.invite ? 'Allowed' : 'Off') +
+    '</span>';
+  return (
+    '<table class="friend-table"><thead><tr><th>Friend</th><th>They can ask you</th><th>You can ask them</th><th><span class="sr-only">Manage</span></th></tr></thead><tbody>' +
+    list
+      .map(
+        (f, i) =>
+          '<tr><td><a class="person entry-link" href="#friend/' +
+          f.id +
+          '">' +
+          avatar(f.peer.name, i) +
+          personName(f.peer) +
+          '</a></td><td><span class="cell-label">They can ask you</span>' +
+          access(f.outgoing) +
+          '</td><td><span class="cell-label">You can ask them</span>' +
+          access(f.incoming) +
+          '</td><td class="edit-cell">' +
+          link('Edit', 'friend/' + f.id, 'text-button row-edit') +
+          '</td></tr>',
+      )
+      .join('') +
+    '</tbody></table>'
+  );
+}
+
+function receiptCard(r: Receipt): string {
+  return (
+    '<article class="ticket"><div class="ticket-visual"><span class="confirmed">' +
+    icon('check') +
+    'Released</span><img class="ticket-art" src="/assets/overlap.webp" width="840" height="507" alt=""><div class="ticket-info">' +
+    '<h3 class="ticket-day">' +
+    h(receiptLine(r)) +
+    '</h3><p class="ticket-person">With ' +
+    h(r.friend) +
+    '</p></div></div>' +
+    '<div class="ticket-bottom"><p>' +
+    icon('lock') +
+    'Only the outcome is shared</p><button class="text-button" data-receipt="' +
+    h(r.id) +
+    '">View receipt ' +
+    icon('arrow') +
+    '</button></div></article>'
+  );
+}
+
+function deskAgents(s: SignedInState): string {
+  return (
+    '<section class="desk-agents"><h2 class="section-title">' +
+    (s.agents.length === 1 ? 'Your agent' : 'Your agents') +
+    '</h2>' +
+    (s.agents.length
+      ? s.agents
+          .map(
+            (a) =>
+              '<div class="desk-connection">' +
+              bot +
+              '<div><a class="entry-link" href="#agent/' +
+              h(a.id) +
+              '">' +
+              h(a.name) +
+              '</a><p class="note">' +
+              h(stateLabel(a)) +
+              (a.host && a.host !== 'generic' ? ' · ' + h(hostName(a.host)) : '') +
+              '</p></div></div>',
+          )
+          .join('') + link('Manage connections', 'agents')
+      : '<p class="note">Your linked agents will appear here.</p>') +
+    '</section>'
+  );
+}
+
+function resultGuide(r: Receipt): string {
+  const prompt = 'What was the outcome of my request with ' + r.friend + '?';
+  return (
+    '<section class="result-guide"><h2 class="section-title">Understand this result</h2>' +
+    '<p>Return to the agent chat that handled this request. Your agent can explain what the result means.</p>' +
+    '<div class="prompt-line"><span id="result-prompt" tabindex="-1"><span class="prompt-question">' +
+    h(prompt) +
+    '</span></span><button type="button" class="secondary" data-copy-setup="result-prompt" data-proposal="' +
+    h(r.proposal) +
+    '">Copy prompt</button></div></section>'
+  );
+}
+
+export function desk(s: SignedInState): string {
+  const limited = s.notice.mode === 'onboarding';
+  const meetings = s.meetings;
+  const meetingIds = new Set(meetings.map((m) => m.id));
+  const receipt = s.receipts.find((r) => r.kind !== 'meeting' && !meetingIds.has(r.id));
+  const latest = meetingList(meetings, true, [], s.friends);
+  const decision = receipt
+    ? '<div class="section-heading"><h2 class="section-title">Latest decision</h2>' +
+      link('All requests', 'requests') +
+      '</div>' +
+      receiptCard(receipt)
+    : '';
+  const result = decision + latest;
+  const firstName = s.me.name.split(/\s+/)[0] ?? s.me.name;
+  return (
+    '<div class="welcome desk-heading"><h1 tabindex="-1">' +
+    h(firstName) +
+    '’s desk</h1><span class="desk-handle">@' +
+    h(s.me.handle) +
+    '</span></div><div class="desk-pair receipt-section"><div class="desk-lead">' +
+    (result || '<section class="desk-setup">' + nextActionPanel(s) + '</section>') +
+    '</div><aside class="desk-aside">' +
+    (receipt ? resultGuide(receipt) : '') +
+    (result ? nextActionPanel(s) : '') +
+    deskAgents(s) +
+    '</aside></div><section class="desk-friends"><div class="section-heading"><h2 class="section-title">Friends &amp; permissions</h2>' +
+    link('Manage friends', 'friends') +
+    '</div>' +
+    (limited
+      ? '<p class="note availability-note">Permissions are saved. Private requests are unavailable on this installation.</p>'
+      : '') +
+    friendTable(s) +
+    '</section>'
+  );
+}
+
+export function friendsPage(s: SignedInState): string {
+  const pending = s.friends.filter((f) => f.state === 'pending');
+  const invite = (f: Friend): string => {
+    const received = f.direction === 'received';
+    return (
+      '<article class="incoming-friend" data-invite-row="' +
+      h(f.id) +
+      '"><div class="flat-item">' +
+      avatar(f.peer.name) +
+      '<div class="grow">' +
+      personName(f.peer) +
+      '<p>' +
+      (received ? 'Incoming request' : 'Waiting for their reply') +
+      '</p></div></div>' +
+      (received
+        ? check(
+            'allow-invites',
+            'Allow ' +
+              f.peer.name +
+              (s.notice.mode === 'onboarding'
+                ? ' to send me future private requests'
+                : ' to send me requests'),
+          ) +
+          '<div class="inline-actions"><button class="primary" data-decision="accepted" data-id="' +
+          h(f.id) +
+          '">Accept</button><button class="secondary" data-decision="declined" data-id="' +
+          h(f.id) +
+          '">Decline</button></div>'
+        : '') +
+      '</article>'
+    );
+  };
+  const find =
+    '<h2 class="panel-title">Add a friend</h2><form data-op="find-friend"><label class="field">Their PocketVegas handle or their share code' +
+    '<input name="query" type="text" placeholder="@robin" required maxlength="41" autocomplete="off" autocapitalize="none" spellcheck="false"></label>' +
+    '<div class="form-foot">' +
+    submit('Find person') +
+    '</div></form><div id="person-match" aria-live="polite"></div>';
+  const own =
+    '<div class="your-handle"><h3 class="small-title">Your handle</h3><p class="handle-text">@' +
+    h(s.me.handle) +
+    '</p>' +
+    link('Change public handle', 'settings') +
+    '<details class="request-details"><summary>Your share code</summary><code class="share-code">' +
+    h(s.me.shareCode) +
+    '</code></details></div>';
+  const list = '<section>' + friendTable(s, true) + '</section>';
+  const invitations =
+    '<section><h2 class="panel-title">Friend requests</h2>' +
+    (pending.length
+      ? pending.map(invite).join('')
+      : empty('No pending requests', 'Friend requests appear here.')) +
+    '</section>';
+  const activeOnly = pending.length > 0 && !s.friends.some((f) => f.state === 'accepted');
+  return (
+    heading('Friends', 'Find someone by handle and choose who may send you requests.') +
+    '<div class="columns"><div class="stack" id="friend-list">' +
+    (activeOnly ? invitations : list + invitations) +
+    '</div><aside class="side">' +
+    find +
+    own +
+    '</aside></div>'
+  );
+}
+
+export function personMatch(person: PeerInfo, s: SignedInState): string {
+  const relationship = s.friends.find((f) => f.peer.handle === person.handle);
+  let action =
+    '<button type="button" class="primary" data-send-handle="' +
+    h(person.handle ?? '') +
+    '">Send friend request</button>';
+  if (person.handle === s.me.handle) action = '<p class="note">This is your account.</p>';
+  else if (relationship?.state === 'accepted') {
+    action = link('Manage friendship', 'friend/' + relationship.id);
+  } else if (relationship?.state === 'pending') {
+    action = '<p class="note">Friend request pending.</p>';
+  }
+  return '<div class="search-match">' + personName(person) + action + '</div>';
+}
+
+export const profileKeyPattern = /^[a-z][a-z0-9_]{0,31}$/;
+
+function profileLabel(key: string): string {
+  if (key === 'pv_free_busy') return 'free/busy availability';
+  return key === 'room_opening' ? 'private opening statement' : key.replaceAll('_', ' ');
+}
+
+export function profileField(key: string, selected: boolean): string {
+  const text = profileLabel(key);
+  const label = (text[0] ?? '').toUpperCase() + text.slice(1);
+  const detail =
+    key === 'pv_free_busy'
+      ? '<small>Only “free” or “busy”, when your agent can supply that detail separately.</small>'
+      : '';
+  return (
+    '<label class="checkline"><input type="checkbox" name="profileField" value="' +
+    h(key) +
+    '" ' +
+    (selected ? 'checked' : '') +
+    '><span>' +
+    h(label) +
+    detail +
+    '</span></label>'
+  );
+}
+
+export function profileSummary(fields: string[]): string {
+  if (!fields.length) return 'Only your approved option numbers.';
+  const labels = [
+    'Your approved option numbers',
+    ...fields.map((key) =>
+      key === 'room_opening' ? 'a private opening statement' : profileLabel(key),
+    ),
+  ];
+  return new Intl.ListFormat('en', { style: 'long', type: 'conjunction' }).format(labels) + '.';
+}
+
+function profileEditor(s: SignedInState, friend: Friend): string {
+  const policy = s.profile;
+  const peer = friend.peer.name;
+  if (!policy) {
+    return (
+      '<section class="direction"><h2 class="panel-title">Your delegate with ' +
+      h(peer) +
+      '</h2><p class="note">The profile settings could not be loaded.</p><button type="button" class="secondary" data-retry>Try again</button></section>'
+    );
+  }
+  const keys = [...new Set(['pv_free_busy', 'room_opening', ...policy.fields])];
+  const delegated = s.agents.find(
+    (agent) =>
+      agent.state === 'linked' &&
+      agentHostCapabilities(agent.host).nativeChat &&
+      agent.scopes.includes('access') &&
+      agent.accessFriend === friend.id &&
+      agent.accessFields.includes('profile'),
+  );
+  const inChat = delegated
+    ? '<p class="note">Ask ' +
+      h(delegated.name) +
+      ' to change a permission. For example, “Let my delegate use my food preferences with @' +
+      h(friend.peer.handle ?? '') +
+      '.” Your agent will show the change for you to confirm.</p>'
+    : '<p class="note">To change these permissions in chat, ' +
+      link('choose an agent', 'agents') +
+      ' and allow it to manage profile details for this friend.</p>';
+  return (
+    '<form class="direction profile-editor" data-op="friend-profile" data-id="' +
+    h(friend.id) +
+    '" data-revision="' +
+    h(policy.revision) +
+    '"><h2 class="panel-title">Your delegate with ' +
+    h(peer) +
+    '</h2><p class="note">These permissions apply to every new conversation with ' +
+    h(peer) +
+    ' until you change them.</p>' +
+    inChat +
+    '<fieldset class="block"><legend>Allowed details</legend><div data-profile-fields>' +
+    keys.map((key) => profileField(key, policy.fields.includes(key))).join('') +
+    '</div></fieldset><details class="request-details"><summary>Add a field by name</summary>' +
+    '<div class="profile-key-entry"><label class="field">Field name<input type="text" name="newField" maxlength="32" placeholder="dining_preferences" autocapitalize="none" autocomplete="off" spellcheck="false" aria-describedby="profile-key-help"></label>' +
+    '<button type="button" class="secondary" data-add-field>Add field</button></div>' +
+    '<p id="profile-key-help" class="note">Use a field name from your agent’s profile. Private values stay with your agent until it prepares a room.</p></details>' +
+    '<p class="note profile-preview"><strong>New rooms may use</strong> <span data-profile-summary aria-live="polite">' +
+    h(profileSummary(policy.fields)) +
+    '</span></p><label class="field profile-limit">Daily request limit<input type="number" name="dailyLimit" min="1" max="256" step="1" value="' +
+    h(policy.dailyLimit) +
+    '" required aria-describedby="daily-limit-help"></label>' +
+    '<p id="daily-limit-help" class="note">Maximum requests ' +
+    h(peer) +
+    ' can start with you per UTC day (1–256).</p><div class="form-foot">' +
+    submit('Save delegate profile') +
+    '</div></form>'
+  );
+}
+
+export function friendDetail(s: SignedInState, id: string | undefined): string {
+  const f = s.friends.find((x) => x.id === id && x.state === 'accepted');
+  if (!f) {
+    return empty(
+      'Friend unavailable',
+      'Open Friends to see your connections.',
+      link('Friends', 'friends'),
+    );
+  }
+  const unavailable =
+    s.notice.mode === 'onboarding'
+      ? '<p class="note availability-note">Permissions are saved. Private requests are unavailable on this installation.</p>'
+      : '';
+  return (
+    link('All friends', 'friends', 'back') +
+    '<div class="welcome desk-heading"><h1 tabindex="-1">' +
+    h(f.peer.name) +
+    '</h1><span class="desk-handle">@' +
+    h(f.peer.handle ?? '') +
+    '</span></div>' +
+    unavailable +
+    '<div class="directions"><form class="direction" data-op="grant" data-id="' +
+    h(f.id) +
+    '" data-revision="' +
+    f.outgoing.revision +
+    '"><h2 class="panel-title">Requests from ' +
+    h(f.peer.name) +
+    '</h2><p class="note">You control this permission.</p>' +
+    check('invite', 'Allow ' + f.peer.name + ' to send me requests', f.outgoing.invite) +
+    '<div class="form-foot">' +
+    submit('Save permissions') +
+    '</div></form><section class="direction readonly" data-reverse-grant><h2 class="panel-title">Requests to ' +
+    h(f.peer.name) +
+    '</h2><p class="note">' +
+    h(f.peer.name) +
+    ' controls this permission.</p><p class="access ' +
+    (f.incoming.invite ? 'yes' : '') +
+    '"><i aria-hidden="true"></i>' +
+    (f.incoming.invite ? 'Allowed' : 'Off') +
+    '</p></section></div>' +
+    (unavailable ? '' : profileEditor(s, f))
+  );
+}
+
+function agentScopes(agent: Agent, permitted: (key: string) => boolean): string {
+  const scopes = agent.scopes.filter((key) => permitted(key) && supportsAction(agent.host, key));
+  const content = scopes.length
+    ? '<ul class="scope-list">' +
+      scopes.map((key) => '<li>' + icon('check') + h(permissions[key] ?? key) + '</li>').join('') +
+      '</ul>'
+    : '<p class="note">Identity check only.</p>';
+  return '<details class="agent-scopes"><summary>Allowed actions</summary>' + content + '</details>';
+}
+
+function incomingControl(s: SignedInState): string {
+  const eligible = s.agents.filter(canReceiveRequests);
+  if (!eligible.length) {
+    return '<section><h2 class="panel-title">Incoming requests</h2><p class="note">Link an agent running on your own machine and give it permission to answer requests and read receipts.</p></section>';
+  }
+  return (
+    '<form data-op="incoming-agent"><h2 class="panel-title">Incoming requests</h2><label class="field">Receiving agent<select name="agent" aria-describedby="receiving-help">' +
+    '<option value="">No agent selected</option>' +
+    eligible
+      .map(
+        (a) =>
+          '<option value="' +
+          h(a.id) +
+          '" ' +
+          (s.me.incomingAgentId === a.id ? 'selected' : '') +
+          '>' +
+          h(a.name) +
+          '</option>',
+      )
+      .join('') +
+    '</select></label><p class="note field-help" id="receiving-help">On this agent’s machine, connect your private availability source and keep the PocketVegas connector running to receive requests from friends you allow.</p><div class="form-foot">' +
+    submit('Save receiving agent') +
+    '</div></form>'
+  );
+}
+
+export function agentsPage(
+  s: SignedInState,
+  id: string | null,
+  linking: boolean,
+  selectedHost = 'codex',
+): string {
+  const pilot = s.notice.mode === 'onboarding';
+  const permitted = (k: string): boolean => !pilot || ['friends', 'access'].includes(k);
+  if (!id && !linking) {
+    return (
+      heading(
+        'Agents',
+        'Manage the agents that can act for you.',
+        link('Link an agent', 'agents/link', 'primary'),
+      ) +
+      '<div class="columns"><section><h2 class="panel-title">Your connections</h2>' +
+      (s.agents.length
+        ? s.agents
+            .map(
+              (a) =>
+                '<article class="agent-entry"><div class="agent-entry-top">' +
+                bot +
+                '<div class="grow"><h3>' +
+                h(a.name) +
+                '</h3><span class="dot-label ' +
+                (a.verifiedAt ? '' : 'pending-link') +
+                '">' +
+                h((a.host && a.host !== 'generic' ? hostName(a.host) + ' · ' : '') + stateLabel(a)) +
+                '</span></div>' +
+                link('Manage', 'agent/' + a.id) +
+                '</div>' +
+                agentScopes(a, permitted) +
+                '</article>',
+            )
+            .join('')
+        : empty('No agent linked', 'Connect the agent you already use.')) +
+      '</section>' +
+      (pilot ? '' : '<aside class="side">' + incomingControl(s) + '</aside>') +
+      '</div>'
+    );
+  }
+  const a = id ? (s.agents.find((x) => x.id === id) ?? null) : null;
+  if (id && !a) {
+    return empty(
+      'Connection unavailable',
+      'This connection may have been removed.',
+      link('Agents', 'agents'),
+    );
+  }
+  return (
+    heading(
+      a ? a.name : 'Link an agent',
+      a
+        ? a.host && a.host !== 'generic'
+          ? hostName(a.host) + ' connection'
+          : 'Manage this connection and its permissions.'
+        : 'Choose your app and what it can do on your behalf.',
+      link('All agents', 'agents'),
+    ) +
+    (a ? connectionPanel(a, pilot) : '') +
+    (!pilot && a && canReceiveRequests(a)
+      ? '<section class="connection-routing"><h2 class="small-title">Incoming requests</h2><p class="note">' +
+        (s.me.incomingAgentId === a.id
+          ? 'Friends’ requests go to this connection.'
+          : 'You can choose one eligible agent to receive friends’ requests.') +
+        '</p>' +
+        link('Choose receiving agent', 'agents') +
+        '</section>'
+      : '') +
+    '<form class="paper-panel set-up" data-op="agent" data-id="' +
+    (a?.id ?? '') +
+    '" data-revision="' +
+    (a?.revision ?? '') +
+    '">' +
+    (a
+      ? ''
+      : hostSelect(selectedHost) +
+        '<p class="note host-note" id="host-note">' +
+        h(hostNote(selectedHost)) +
+        '</p><div data-host-guide></div>') +
+    field('Agent name', 'name', 'text', 'required maxlength="60" value="' + h(a?.name || hostName(selectedHost)) + '"') +
+    '<fieldset class="block"><legend>Allowed actions</legend>' +
+    Object.entries(permissions)
+      .filter(([k]) => permitted(k) && supportsAction(a?.host, k))
+      .map(([k, v]) => check(k, v, a?.scopes.includes(k) ?? false))
+      .join('') +
+    '</fieldset><details class="request-details" data-access-limits ' +
+    (a?.accessFriend ? 'open' : '') +
+    '><summary>Limits for sharing changes</summary><p class="note">Choose one friend and at least one permission this agent can change.</p>' +
+    (!s.friends.some((f) => f.state === 'accepted') ? link('Connect with a friend', 'friends') : '') +
+    '<label class="field">Friend<select name="target" aria-label="Friend"><option value="">Choose a friend</option>' +
+    s.friends
+      .filter((f) => f.state === 'accepted')
+      .map(
+        (f) =>
+          '<option value="' +
+          f.id +
+          '" ' +
+          (a?.accessFriend === f.id ? 'selected' : '') +
+          '>' +
+          h(friendLabel(f, s.friends)) +
+          '</option>',
+      )
+      .join('') +
+    '</select></label>' +
+    Object.entries(fieldNames)
+      .filter(
+        ([key]) =>
+          key !== 'profile' || (!pilot && (!a || agentHostCapabilities(a.host).nativeChat)),
+      )
+      .map(([k, v]) => check('field-' + k, v, a?.accessFields.includes(k) ?? false))
+      .join('') +
+    '</details><div class="form-foot">' +
+    (a
+      ? '<button type="button" class="secondary" data-disconnect="' + a.id + '">Disconnect</button>'
+      : '') +
+    submit(a ? 'Save permissions' : 'Create pairing code') +
+    '</div></form>'
+  );
+}
+
+export function settings(s: SignedInState): string {
+  const me = s.me;
+  const agreement = me.agreement;
+  const renew = me.consent.version !== s.notice.version;
+  return (
+    heading('Settings', 'Manage your account and privacy preferences.') +
+    '<div class="columns settings-layout"><div class="stack"><section class="paper-panel"><h2 class="panel-title">Public handle</h2>' +
+    '<p class="handle-text" id="current-handle">@' +
+    h(me.handle) +
+    '</p><p class="note">Friends can use this handle to find you across your agents.</p>' +
+    '<details class="handle-editor"><summary>Change handle</summary><form data-op="change-handle" data-previous-handle="' +
+    h(me.handle) +
+    '">' +
+    publicHandle(me.handleClaimed ? me.handle : '') +
+    '<p class="note handle-retirement">After you change it, your previous handle is retired. Your friends and agent connections stay linked to your account.</p>' +
+    '<div class="form-foot">' +
+    submit('Save handle') +
+    '</div></form></details></section>' +
+    '<form class="paper-panel" data-op="consent" data-revision="' +
+    me.consent.revision +
+    '"><h2 class="panel-title">External model processing</h2>' +
+    (renew
+      ? '<p class="note">Processing terms have changed. Review the updated notice and choose whether to allow private conversations.</p>'
+      : '<p class="note">Saved preference: ' +
+        (me.consent.allowed ? 'On' : 'Off') +
+        (me.consent.effectiveAt ? ' · ' + h(time(me.consent.effectiveAt)) : '') +
+        '</p>') +
+    consent(s.notice, renew ? null : me.consent.allowed ? 'on' : 'off') +
+    '<div class="form-foot">' +
+    submit('Save preference') +
+    '</div></form><section class="paper-panel"><h2 class="panel-title">Terms &amp; Privacy</h2>' +
+    (agreement
+      ? '<p>Accepted ' +
+        h(time(agreement.acceptedAt)) +
+        '</p><p class="note policy-versions">Terms version ' +
+        h(agreement.termsVersion) +
+        ' · Privacy version ' +
+        h(agreement.privacyVersion) +
+        '</p>'
+      : '<p class="note">No signup agreement is recorded for this account.</p>') +
+    link('Read terms and privacy', 'terms') +
+    '</section></div><aside class="side"><h2 class="panel-title">Your account</h2><h3 class="small-title">' +
+    h(me.name) +
+    '</h3><p class="note">' +
+    h(me.email) +
+    '</p><button class="secondary" data-logout>Sign out</button>' +
+    deletionSettings(me, s.notice.accountEmailAvailable) +
+    '</aside></div>'
+  );
+}

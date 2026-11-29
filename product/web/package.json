@@ -1,0 +1,20 @@
+{
+  "name": "pocketvegas-web",
+  "private": true,
+  "version": "0.2.0",
+  "type": "module",
+  "engines": {
+    "node": ">=24.12"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.tests.json --noEmit",
+    "build": "node build.ts",
+    "test": "node --test --test-concurrency=1 tests/*.test.ts"
+  },
+  "devDependencies": {
+    "@types/node": "24.13.5",
+    "esbuild": "0.28.2",
+    "playwright": "1.65.1",
+    "typescript": "5.9.3"
+  }
+}

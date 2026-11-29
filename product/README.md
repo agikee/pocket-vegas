@@ -4,11 +4,13 @@ PocketVegas lets two people reach a decision through their own agents. Each agen
 
 ## Run locally
 
-From this directory on a machine with Node 24.12+, npm, Python 3 and PostgreSQL 16+ command-line tools:
+From this directory on a machine with Rust (Cargo), Python 3, PostgreSQL 16+ command-line tools, and Node 24+ (build-only for the TypeScript Owner Console):
 
 ```sh
-npm run up
+python3 bin/local.py up
 ```
+
+(`npm run up` runs the same command.)
 
 Open [the owner console](http://127.0.0.1:4410). Create an account, pair your existing agent under **Agents**, add a friend, and choose who may send requests. Each participant can review or withdraw model processing consent in **Settings**. [Setup and two-owner walkthrough](docs/operations.md)
 
@@ -31,10 +33,11 @@ For a dinner-time search, ask **“Find a time for dinner with Jane tomorrow.”
 
 | Component | Responsibility |
 | --- | --- |
-| Owner console | The Impeccable Overlap Desk, Friends, Agents, Requests and Settings views show permissions and results. Private questions begin in the owner’s agent. |
-| Agent adapter | The MCP tools create, inspect and answer requests. The connector receives bounded configuration commands and acknowledges released receipts after journaling them locally. |
-| API and PostgreSQL | Authenticate owners and agent connections, enforce directional invitation grants, track versioned consent, and store request metadata and receipts. Agent answers are held while a request is open. |
-| Room supervisor | Fork a bounded process with two QuickJS WebAssembly contexts. Route up to four turns through the [configured OpenAI or Claude gateway](docs/operations.md#choose-the-room-model-provider) and discard dialogue when the room closes. |
-| Decision worker | Compute the release independently of generated replies and erase the submitted selections at decision time. Reap expired or withdrawn inputs. |
+| Owner console | Strict TypeScript (`web/`, compiled with esbuild) implementing the Impeccable Overlap Desk, Friends, Agents, Requests and Settings views. Private questions begin in the owner’s agent. |
+| Agent adapter | Native single-binary Rust MCP connector (`crates/pv-connector`, binary `pocketvegas`) requiring no Node.js runtime on owner hosts. Creates, inspects and answers requests, manages chat-scoped bindings and elicitation forms, and journals released receipts locally. |
+| API and PostgreSQL | Rust `pv-api` (`axum` + `tokio-postgres`/`deadpool-postgres`) authenticating owners and agent connections, enforcing directional invitation grants, tracking versioned consent, and storing request metadata and receipts across migrations `001`–`031`. |
+| Room supervisor | Rust `pv-room` (`room` subcommand) spawning a fresh, pure native Rust `pv-room-guest` sandbox per room (no JIT/WebAssembly VM; Linux `PR_SET_DUMPABLE=0` + Landlock + seccomp-BPF, macOS `sandbox-exec` + `RLIMIT_CORE=0` + `PT_DENY_ATTACH`, `ZeroizeOnDrop` on room dialogue/secrets). Routes up to four turns through the [configured OpenAI or Claude gateway](docs/operations.md#choose-the-room-model-provider). |
+| Decision worker | Rust `pv-room` (`decision` subcommand) computing the release independently of generated replies and erasing submitted selections at decision time. Reaps expired or withdrawn inputs. |
+| Operator CLI | Rust `pv-admin` handling migrations, owner suspension/reinstatement, signup invitations, backup recovery quarantine checks, and container health probes. |
 
-The production image is built exclusively from this directory. [API contract](docs/api.md) · [Design handoff](design-options/impeccable/handoff.md) · [Verification](docs/qualification.md)
+The production container (`deploy/Dockerfile`) contains only compiled Rust binaries and static web assets—no Node.js runtime. [API contract](docs/api.md) · [Design handoff](design/handoff.md) · [Verification](docs/qualification.md)

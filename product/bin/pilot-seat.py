@@ -19,11 +19,11 @@ from urllib.request import urlopen
 from uuid import UUID
 
 ORIGIN = 'https://127.0.0.1:4443'
-CONNECTOR = '/connect/pocketvegas.mjs'
+CONNECTOR = '/connect/pocketvegas'
 STATE = Path(__file__).resolve().parents[1] / '.local' / 'human-onboarding'
 CHROME = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
 HOSTS = {'a': 'codex', 'b': 'claude'}
-MAX_BYTES = 8 * 1024 * 1024
+MAX_BYTES = 32 * 1024 * 1024
 
 
 class Seat:
@@ -51,7 +51,7 @@ umask 077
 mkdir -p "$profile/Downloads" "$profile/.codex" "$profile/.claude"
 cd "$profile"
 exec env -i HOME="$profile" USER="$(id -un)" TERM=xterm-256color LANG=C.UTF-8 HISTFILE=/dev/null \
-  PATH="$base/tools/bin:/usr/local/bin:/usr/bin:/bin" NODE_EXTRA_CA_CERTS="$base/stage-ca.crt" \
+  PATH="$base/tools/bin:/usr/local/bin:/usr/bin:/bin" SSL_CERT_FILE="$base/stage-ca.crt" \
   CODEX_HOME="$profile/.codex" CLAUDE_CONFIG_DIR="$profile/.claude" bash -c ''' % self.round_id
         return self.ssh + flags + ['-t' if tty else '-T', 'lima-' + self.vm,
                                    prelude + shlex.quote(script)]
@@ -65,7 +65,7 @@ exec env -i HOME="$profile" USER="$(id -un)" TERM=xterm-256color LANG=C.UTF-8 HI
                 raise RuntimeError('Staging is unavailable.')
         subprocess.run(['limactl', 'shell', 'pv-product-stage', '--', 'sh', '-ceu',
                         'cd ~/pv-product && docker compose -f deploy/compose.yaml exec -T room '
-                        'node -e "if(process.env.PV_OPENAI_API_KEY||process.env.PV_ANTHROPIC_API_KEY)process.exit(1)"'], check=True)
+                        'sh -c "test -z \\"${PV_OPENAI_API_KEY:-}\\" && test -z \\"${PV_ANTHROPIC_API_KEY:-}\\""'], check=True)
         with urlopen(ORIGIN + CONNECTOR, context=ctx, timeout=10) as response:
             if response.geturl() != ORIGIN + CONNECTOR:
                 raise RuntimeError('Unexpected installer URL.')
@@ -74,8 +74,7 @@ exec env -i HOME="$profile" USER="$(id -un)" TERM=xterm-256color LANG=C.UTF-8 HI
             raise RuntimeError('Unexpected installer size.')
         digest = hashlib.sha256(body).hexdigest()
         check = """set -eu
-node -e "if(Number(process.versions.node.split('.')[0])<22) process.exit(1)"
-node -e "fetch('%s/api/v1/health').then(async r=>{if(!r.ok || !(await r.json()).ready)process.exit(1)}).catch(()=>process.exit(1))"
+curl -fsS --cacert "$SSL_CERT_FILE" '%s/api/v1/health' | grep -q '"ready":true'
 %s --version
 if test -d "$HOME/.config/pocketvegas/connections"; then echo 'Existing agent setup'; else echo 'Unpaired seat'; fi""" % (ORIGIN, self.host)
         subprocess.run(self.remote(check, forward=True), check=True, stdin=subprocess.DEVNULL)
@@ -103,7 +102,7 @@ if test -d "$HOME/.config/pocketvegas/connections"; then echo 'Existing agent se
                 '--disable-sync', '--disable-background-networking', '--ignore-certificate-errors-spki-list=' + pin]
 
     def deliver(self, path, digest):
-        if not re.fullmatch(r'pocketvegas(?: \(\d+\))?\.mjs', path.name):
+        if not re.fullmatch(r'pocketvegas(?: \(\d+\))?', path.name):
             return False
         # Read only regular files inside this seat's own download directory.
         if path.parent != self.downloads:
@@ -124,14 +123,15 @@ tmp=$(mktemp "$HOME/Downloads/.connector.XXXXXX")
 trap 'rm -f "$tmp"' EXIT
 cat > "$tmp"
 printf '%s  %s\n' """ + shlex.quote(digest) + """ "$tmp" | sha256sum -c --status -
-mv "$tmp" "$HOME/Downloads/pocketvegas.mjs" """
+chmod 700 "$tmp"
+mv "$tmp" "$HOME/Downloads/pocketvegas" """
         subprocess.run(self.remote(script), input=data, check=True, timeout=20)
         return True
 
     def relay(self, digest, stop):
         seen = set()
         while not stop.is_set():
-            for path in self.downloads.glob('pocketvegas*.mjs'):
+            for path in self.downloads.glob('pocketvegas*'):
                 try:
                     info = path.lstat()
                 except FileNotFoundError:

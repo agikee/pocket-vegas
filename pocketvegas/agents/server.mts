@@ -30,10 +30,8 @@ const reviewTask = `Find a shared 30-minute time for the design review. The opti
 const assets = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
   ['/style.css', ['style.css', 'text/css; charset=utf-8']],
-  ['/friends.js', ['friends.js', 'text/javascript; charset=utf-8']],
-  ['/app.js', ['app.js', 'text/javascript; charset=utf-8']],
 ] as const);
-type AssetPath = '/' | '/style.css' | '/app.js' | '/friends.js';
+type AssetPath = '/' | '/style.css';
 type ReviewSlot = keyof typeof slots;
 type Message = { role: 'user' | 'assistant'; content: string };
 type ModelMessage = { role: 'user' | 'assistant' | 'system'; content: string };

@@ -1,0 +1,838 @@
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use axum::Router;
+use axum::body::Body;
+use axum::extract::{ConnectInfo, State};
+use axum::http::{HeaderMap, HeaderValue, Method, Request, Response, StatusCode, Uri, header};
+use http_body_util::BodyExt;
+use pv_core::error::{Problem, Result, ensure};
+use pv_db::{map_db_err, transaction};
+use serde_json::{Value, json};
+use tokio::fs;
+use url::form_urlencoded;
+
+use crate::account_actions::account_action;
+use crate::admission::{check_invitation, invitation_digest};
+use crate::agent_routes::agent_route;
+use crate::auth::{account, entry, identify};
+use crate::commands::commands;
+use crate::conversations::{check_room_route, conversation_control, has_room_bearer, room_actor};
+use crate::decision_changes::decision_changes;
+use crate::directory::{agents, pair, renew_pairing};
+use crate::email_verification::{email_route, signup_proof};
+use crate::google_login::{google_callback, google_entry};
+use crate::health::{room_health, signup_health};
+use crate::hosted::{HostedResponse, create_hosted_credential, handle_hosted_route};
+use crate::onboarding::{check_pilot_body, check_pilot_route, prune_pilot_logins};
+use crate::practice::start_practice;
+use crate::requests::agent_delivery;
+use crate::state::{AppMode, AppState};
+use crate::tunnel::parse_tunnel_client_address;
+
+#[derive(Debug, Clone)]
+pub enum PeerKind {
+    Tcp(String),
+    TunnelUnix,
+}
+
+const CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'";
+
+fn apply_security_headers(headers: &mut HeaderMap) {
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(CSP),
+    );
+}
+
+fn json_response(
+    status: u16,
+    body: Option<Value>,
+    cookies: &[String],
+    extra_headers: &[(header::HeaderName, String)],
+    retry_after: Option<u64>,
+) -> Response<Body> {
+    let mut builder = Response::builder().status(status);
+    let mut resp = match body {
+        Some(v) => {
+            builder = builder.header(header::CONTENT_TYPE, "application/json");
+            builder
+                .body(Body::from(serde_json::to_vec(&v).unwrap_or_default()))
+                .unwrap()
+        }
+        None => builder.body(Body::empty()).unwrap(),
+    };
+    apply_security_headers(resp.headers_mut());
+    for c in cookies {
+        if let Ok(hv) = HeaderValue::from_str(c) {
+            resp.headers_mut().append(header::SET_COOKIE, hv);
+        }
+    }
+    for (k, v) in extra_headers {
+        if let Ok(hv) = HeaderValue::from_str(v) {
+            resp.headers_mut().insert(k.clone(), hv);
+        }
+    }
+    if status == 429 {
+        let secs = retry_after.unwrap_or(1);
+        if let Ok(hv) = HeaderValue::from_str(&secs.to_string()) {
+            resp.headers_mut().insert(header::RETRY_AFTER, hv);
+        }
+    }
+    resp
+}
+
+fn problem_response(err: Problem) -> Response<Body> {
+    json_response(
+        err.status,
+        Some(json!({ "error": err.code })),
+        &[],
+        &[],
+        err.retry_after,
+    )
+}
+
+fn asset_content_type(ext: &str) -> Option<&'static str> {
+    match ext {
+        "html" => Some("text/html; charset=utf-8"),
+        "js" => Some("text/javascript; charset=utf-8"),
+        "css" => Some("text/css; charset=utf-8"),
+        "woff2" => Some("font/woff2"),
+        "webp" => Some("image/webp"),
+        _ => None,
+    }
+}
+
+fn is_valid_asset_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.bytes().all(|b| {
+            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-')
+        })
+        && !name.contains("..")
+}
+
+const CONNECTOR_PLATFORMS: &[&str] = &[
+    "darwin-arm64",
+    "darwin-x86_64",
+    "linux-x86_64",
+    "linux-arm64",
+];
+
+fn available_connector_platforms(connect_dir: &Path) -> Vec<&'static str> {
+    CONNECTOR_PLATFORMS
+        .iter()
+        .copied()
+        .filter(|p| connect_dir.join(format!("pocketvegas-{p}")).is_file())
+        .collect()
+}
+
+fn connect_attachment_name(name: &str) -> Option<&'static str> {
+    match name {
+        "pocketvegas"
+        | "pocketvegas-darwin-arm64"
+        | "pocketvegas-darwin-x86_64"
+        | "pocketvegas-linux-x86_64"
+        | "pocketvegas-linux-arm64" => Some("pocketvegas"),
+        "pocketvegas.mjs" => Some("pocketvegas.mjs"),
+        "pocketvegas.mcpb"
+        | "pocketvegas-darwin-arm64.mcpb"
+        | "pocketvegas-linux-x86_64.mcpb"
+        | "pocketvegas-linux-arm64.mcpb" => Some("pocketvegas.mcpb"),
+        _ => None,
+    }
+}
+
+async fn serve_asset(state: &AppState, path: &str) -> Result<Response<Body>> {
+    if let Some(name) = path.strip_prefix("/connect/")
+        && let Some(download_name) = connect_attachment_name(name)
+    {
+        let bytes = fs::read(state.connect_dir.join(name))
+            .await
+            .map_err(|_| Problem::new(503, "connector_build_required"))?;
+        let mut resp = Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, "application/octet-stream")
+            .header(
+                header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"{download_name}\""),
+            )
+            .body(Body::from(bytes))
+            .unwrap();
+        apply_security_headers(resp.headers_mut());
+        return Ok(resp);
+    }
+
+    let (rel_path, ext) = if path == "/" {
+        ("index.html", "html")
+    } else if let Some(name) = path.strip_prefix("/assets/") {
+        ensure(is_valid_asset_name(name), 404, "not_found")?;
+        let ext = Path::new(name)
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("");
+        ensure(asset_content_type(ext).is_some(), 404, "not_found")?;
+        (name, ext)
+    } else {
+        return Err(Problem::not_found("not_found"));
+    };
+
+    let ct = asset_content_type(ext).ok_or_else(|| Problem::not_found("not_found"))?;
+    let bytes = if path == "/" {
+        match fs::read(state.web_dir.join("index.html")).await {
+            Ok(b) => b,
+            Err(_) => fs::read(state.product_root.join("public/index.html"))
+                .await
+                .map_err(|_| Problem::not_found("not_found"))?,
+        }
+    } else {
+        let candidates = [
+            state.web_dir.join("assets").join(rel_path),
+            state.web_dir.join(rel_path),
+            state.product_root.join("public/assets").join(rel_path),
+        ];
+        let mut found = None;
+        for cand in candidates {
+            if let Ok(b) = fs::read(&cand).await {
+                found = Some(b);
+                break;
+            }
+        }
+        found.ok_or_else(|| Problem::not_found("not_found"))?
+    };
+
+    let mut resp = Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, ct)
+        .body(Body::from(bytes))
+        .unwrap();
+    apply_security_headers(resp.headers_mut());
+    Ok(resp)
+}
+
+fn parse_query(uri: &Uri) -> HashMap<String, String> {
+    uri.query()
+        .map(|q| {
+            form_urlencoded::parse(q.as_bytes())
+                .map(|(k, v)| (k.into_owned(), v.into_owned()))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+async fn read_body_limited(body: Body, max_bytes: usize) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut stream = body;
+    while let Some(frame) = stream.frame().await {
+        let frame = frame.map_err(|_| Problem::bad_request("invalid_json"))?;
+        if let Ok(data) = frame.into_data() {
+            ensure(out.len() + data.len() <= max_bytes, 413, "body_too_large")?;
+            out.extend_from_slice(&data);
+        }
+    }
+    Ok(out)
+}
+
+pub async fn dispatch(state: Arc<AppState>, peer: PeerKind, req: Request<Body>) -> Response<Body> {
+    match dispatch_inner(&state, peer, req).await {
+        Ok(resp) => resp,
+        Err(err) => problem_response(err),
+    }
+}
+
+async fn dispatch_inner(
+    state: &Arc<AppState>,
+    peer: PeerKind,
+    req: Request<Body>,
+) -> Result<Response<Body>> {
+    let method = req.method().clone();
+    let method_str = method.as_str();
+    let uri = req.uri().clone();
+    let headers = req.headers().clone();
+    let pathname = uri.path().to_string();
+    let query = parse_query(&uri);
+
+    let host_hdr = headers.get(header::HOST).and_then(|v| v.to_str().ok());
+    ensure(
+        host_hdr == Some(state.origin_host.as_str()),
+        400,
+        "invalid_host",
+    )?;
+
+    let remote = match peer {
+        PeerKind::Tcp(addr) => addr,
+        PeerKind::TunnelUnix => parse_tunnel_client_address(&headers, true)?,
+    };
+
+    let scoped = has_room_bearer(&headers);
+
+    if method == Method::GET
+        && pathname == "/api/v1/auth/google/callback"
+        && !headers.contains_key(header::AUTHORIZATION)
+    {
+        let (location, cookies) = google_callback(state, &headers, &query).await;
+        let mut resp = Response::builder()
+            .status(StatusCode::SEE_OTHER)
+            .header(header::LOCATION, location)
+            .body(Body::empty())
+            .unwrap();
+        apply_security_headers(resp.headers_mut());
+        for c in cookies {
+            if let Ok(hv) = HeaderValue::from_str(&c) {
+                resp.headers_mut().append(header::SET_COOKIE, hv);
+            }
+        }
+        return Ok(resp);
+    }
+
+    if !scoped
+        && (pathname.starts_with("/.well-known/")
+            || pathname.starts_with("/oauth/")
+            || pathname == "/mcp")
+    {
+        let raw_body = if method == Method::GET {
+            vec![]
+        } else {
+            read_body_limited(req.into_body(), 16384).await?
+        };
+        match handle_hosted_route(state, method_str, &pathname, &query, &headers, &raw_body).await?
+        {
+            HostedResponse::NotHandled => return Err(Problem::not_found("not_found")),
+            HostedResponse::Json(st, val, extra) => {
+                return Ok(json_response(st, val, &[], &extra, None));
+            }
+            HostedResponse::Html(st, html, csp) => {
+                let mut resp = Response::builder()
+                    .status(st)
+                    .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
+                    .header(header::CACHE_CONTROL, "no-store")
+                    .header(header::REFERRER_POLICY, "no-referrer")
+                    .header(header::CONTENT_SECURITY_POLICY, csp)
+                    .body(Body::from(html))
+                    .unwrap();
+                resp.headers_mut().insert(
+                    header::X_CONTENT_TYPE_OPTIONS,
+                    HeaderValue::from_static("nosniff"),
+                );
+                return Ok(resp);
+            }
+            HostedResponse::Redirect(loc) => {
+                let mut resp = Response::builder()
+                    .status(StatusCode::SEE_OTHER)
+                    .header(header::LOCATION, loc)
+                    .body(Body::empty())
+                    .unwrap();
+                apply_security_headers(resp.headers_mut());
+                return Ok(resp);
+            }
+        }
+    }
+
+    if !scoped && method == Method::GET && !pathname.starts_with("/api/v1/") {
+        return serve_asset(state, &pathname).await;
+    }
+
+    let path = pathname
+        .strip_prefix("/api/v1")
+        .filter(|p| p.starts_with('/'))
+        .ok_or_else(|| Problem::not_found("not_found"))?;
+
+    let pilot = state.mode == AppMode::Onboarding;
+    if pilot {
+        check_pilot_route(path, scoped)?;
+    }
+
+    if method != Method::GET {
+        ensure(
+            matches!(method, Method::POST | Method::PUT | Method::DELETE),
+            405,
+            "method",
+        )?;
+        let browser_origin = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok());
+        if browser_origin.is_some()
+            || (!headers.contains_key(header::AUTHORIZATION) && path != "/pair")
+        {
+            ensure(
+                browser_origin == Some(state.origin.as_str()),
+                403,
+                "origin_required",
+            )?;
+        }
+    }
+
+    let mut body = if method == Method::GET {
+        Value::Null
+    } else {
+        let ct = headers
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.split(';').next())
+            .unwrap_or("");
+        ensure(ct == "application/json", 415, "json_required")?;
+        let raw = read_body_limited(req.into_body(), 16384).await?;
+        serde_json::from_slice(&raw).map_err(|_| Problem::bad_request("invalid_json"))?
+    };
+
+    if pilot {
+        check_pilot_body(path, &body)?;
+    }
+
+    let mut invite_hash: Option<String> = None;
+    if state.invitation_required
+        && method == Method::POST
+        && (path == "/auth/email/start"
+            || path == "/auth/google/signup"
+            || (path == "/signup" && state.email.is_none()))
+    {
+        let code = body
+            .as_object()
+            .and_then(|m| m.get("inviteCode"))
+            .and_then(Value::as_str);
+        let ih = invitation_digest(code)?;
+        let db = state
+            .pool
+            .get()
+            .await
+            .map_err(|_| Problem::new(503, "temporarily_unavailable"))?;
+        check_invitation(&db, &ih).await?;
+        drop(db);
+        if let Some(m) = body.as_object_mut() {
+            m.remove("inviteCode");
+        }
+        invite_hash = Some(ih);
+    }
+
+    // 1. Conversation-scoped room bearer path
+    if scoped {
+        let hdrs = headers.clone();
+        let path_owned = path.to_string();
+        let method_owned = method_str.to_string();
+        let body_owned = body.clone();
+        let data = transaction(&state.pool, async |db| {
+            let who = room_actor(db, &hdrs, method_owned != "GET", &state.notice).await?;
+            check_room_route(&who, &method_owned, &path_owned, &body_owned)?;
+            agent_route(
+                db,
+                &who,
+                &method_owned,
+                &path_owned,
+                &body_owned,
+                state.timing,
+                &state.notice,
+            )
+            .await
+        })
+        .await?;
+        return Ok(json_response(200, Some(data), &[], &[], None));
+    }
+
+    // 2. Operator health endpoints
+    if !pilot && path == "/ops/room-health" && method == Method::GET {
+        let (st, data) =
+            room_health(&state.pool, state.operator_token.as_deref(), &headers).await?;
+        return Ok(json_response(st, Some(data), &[], &[], None));
+    }
+    if path == "/ops/signup-health" && method == Method::GET {
+        let (st, data) = signup_health(
+            &state.pool,
+            state.email.as_deref(),
+            state.operator_token.as_deref(),
+            &headers,
+        )
+        .await?;
+        return Ok(json_response(st, Some(data), &[], &[], None));
+    }
+
+    // 3. Public notice
+    if path == "/notice" && method == Method::GET {
+        let mut val = serde_json::to_value(&state.notice).map_err(|_| Problem::new(500, "json"))?;
+        if let Some(m) = val.as_object_mut() {
+            let email_avail = state.email.as_ref().is_some_and(|e| e.mailer.is_some());
+            m.insert("accountEmailAvailable".into(), Value::Bool(email_avail));
+            if pilot {
+                m.insert("mode".into(), Value::from(state.mode.as_str()));
+            }
+            if state.google.is_some() {
+                m.insert("googleLogin".into(), Value::Bool(true));
+            }
+            if state.invitation_required {
+                m.insert("signupInvitation".into(), Value::Bool(true));
+            }
+            if let Some(ref e) = state.email {
+                m.insert(
+                    "emailSignup".into(),
+                    Value::from(if e.mailer.is_some() {
+                        "verify"
+                    } else {
+                        "unavailable"
+                    }),
+                );
+            }
+            let platforms = available_connector_platforms(&state.connect_dir);
+            if !platforms.is_empty() {
+                m.insert("connectorPlatforms".into(), json!(platforms));
+            }
+        }
+        return Ok(json_response(200, Some(val), &[], &[], None));
+    }
+
+    // 4. Account actions (password reset & deletion)
+    if matches!(
+        path,
+        "/auth/password/start"
+            | "/auth/password/reset"
+            | "/me/deletion/start"
+            | "/me/deletion/confirm"
+    ) {
+        let (st, data, cookies) =
+            account_action(state, method_str, path, &headers, &body, &remote).await?;
+        return Ok(json_response(st, Some(data), &cookies, &[], None));
+    }
+
+    // 5. Email verification routes
+    if path.starts_with("/auth/email/") {
+        ensure(
+            !headers.contains_key(header::AUTHORIZATION),
+            403,
+            "owner_required",
+        )?;
+        let (st, data, cookies) = email_route(
+            &state.pool,
+            state.email.as_deref(),
+            method_str,
+            path,
+            &headers,
+            &body,
+            &remote,
+            invite_hash.as_deref(),
+        )
+        .await?;
+        return Ok(json_response(st, Some(data), &cookies, &[], None));
+    }
+
+    // 6. Google OIDC routes
+    if path.starts_with("/auth/google/") {
+        ensure(
+            !headers.contains_key(header::AUTHORIZATION),
+            403,
+            "owner_required",
+        )?;
+        let (data, cookies) = google_entry(
+            state,
+            method_str,
+            path,
+            &headers,
+            &body,
+            &remote,
+            invite_hash.as_deref(),
+        )
+        .await?;
+        return Ok(json_response(200, Some(data), &cookies, &[], None));
+    }
+
+    // 7. Health endpoint
+    if path == "/health" && method == Method::GET {
+        if pilot {
+            return Ok(json_response(
+                200,
+                Some(json!({ "mode": "onboarding", "ready": true, "check": "http" })),
+                &[],
+                &[],
+                None,
+            ));
+        }
+        let db = state
+            .pool
+            .get()
+            .await
+            .map_err(|_| Problem::new(503, "temporarily_unavailable"))?;
+        let ready: bool = db
+            .query_one("SELECT pv.receipts_ready() AS ready", &[])
+            .await
+            .map_err(map_db_err)?
+            .get("ready");
+        let had = state.had_readiness_sample.swap(true, Ordering::SeqCst);
+        let prev = state.previous_readiness.swap(ready, Ordering::SeqCst);
+        if !had || prev != ready {
+            if !ready {
+                eprintln!(
+                    "Receipt processing alert: decision worker heartbeat or due queue outside threshold"
+                );
+            } else if had && !prev {
+                eprintln!("Receipt processing recovered");
+            }
+        }
+        return Ok(json_response(
+            if ready { 200 } else { 503 },
+            Some(json!({ "ready": ready })),
+            &[],
+            &[],
+            None,
+        ));
+    }
+
+    // 8. Signup / Login
+    if matches!(path, "/signup" | "/login") && method == Method::POST {
+        if pilot {
+            let now_ms = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as u64;
+            let next = state.next_login_prune_ms.load(Ordering::Relaxed);
+            if now_ms >= next
+                && state
+                    .next_login_prune_ms
+                    .compare_exchange(next, u64::MAX, Ordering::SeqCst, Ordering::Relaxed)
+                    .is_ok()
+            {
+                prune_pilot_logins(&state.pool).await;
+                state
+                    .next_login_prune_ms
+                    .store(now_ms + 10_000, Ordering::SeqCst);
+            }
+        }
+        ensure(
+            !headers.contains_key(header::AUTHORIZATION),
+            403,
+            "owner_required",
+        )?;
+        let proof = if path == "/signup"
+            && let Some(ref cfg) = state.email
+        {
+            let draft_id = body
+                .as_object()
+                .and_then(|m| m.get("draftId"))
+                .and_then(Value::as_str);
+            Some(signup_proof(&state.pool, cfg, &headers, draft_id).await?)
+        } else {
+            None
+        };
+        let (data, cookies) = entry(
+            state,
+            path,
+            &body,
+            &remote,
+            proof.as_ref(),
+            invite_hash.as_deref(),
+        )
+        .await?;
+        return Ok(json_response(200, Some(data), &cookies, &[], None));
+    }
+
+    if pilot
+        && path != "/pair"
+        && !headers.contains_key(header::AUTHORIZATION)
+        && !headers.contains_key(header::COOKIE)
+    {
+        return Err(Problem::unauthorized("unauthenticated"));
+    }
+
+    // 9. Authenticated & pairing transactional routes
+    let hdrs = headers.clone();
+    let path_owned = path.to_string();
+    let method_owned = method_str.to_string();
+    let body_owned = body.clone();
+    let (data, cookies) = transaction(&state.pool, async |db| {
+        if path_owned == "/pair" && method_owned == "POST" {
+            return Ok((pair(db, &body_owned).await?, vec![]));
+        }
+        let who = identify(db, &hdrs, &state.origin, path_owned == "/logout").await?;
+
+        if path_owned == "/connector/practice" && method_owned == "POST" {
+            return Ok((
+                start_practice(db, &who, &body_owned, state.timing, &state.notice).await?,
+                vec![],
+            ));
+        }
+        if path_owned.starts_with("/connector/conversations/") {
+            return Ok((
+                conversation_control(
+                    db,
+                    &who,
+                    &method_owned,
+                    &path_owned,
+                    &body_owned,
+                    state.timing,
+                    &state.notice,
+                    false,
+                )
+                .await?,
+                vec![],
+            ));
+        }
+        if matches!(
+            path_owned.as_str(),
+            "/me" | "/me/handle" | "/me/incoming-agent" | "/consent" | "/logout"
+        ) {
+            return account(
+                db,
+                &who,
+                &path_owned,
+                &method_owned,
+                &body_owned,
+                &state.origin,
+                &state.notice,
+            )
+            .await;
+        }
+        if path_owned == "/meetings" || path_owned.starts_with("/meetings/") {
+            return Ok((
+                agent_route(
+                    db,
+                    &who,
+                    &method_owned,
+                    &path_owned,
+                    &body_owned,
+                    state.timing,
+                    &state.notice,
+                )
+                .await?,
+                vec![],
+            ));
+        }
+        if path_owned.starts_with("/connector/deliveries")
+            || (path_owned.starts_with("/agents/") && path_owned.ends_with("/last-delivery"))
+        {
+            return Ok((
+                agent_delivery(db, &who, &method_owned, &path_owned, &body_owned).await?,
+                vec![],
+            ));
+        }
+        if path_owned.starts_with("/connector/next-action/")
+            || matches!(
+                path_owned.as_str(),
+                "/connector/profile-handoff"
+                    | "/connector/isolation"
+                    | "/people/lookup"
+                    | "/connector/status"
+                    | "/connector/delegation"
+            )
+            || path_owned == "/friends"
+            || path_owned.starts_with("/friends/")
+            || path_owned.starts_with("/receipts")
+            || path_owned.starts_with("/requests")
+        {
+            return Ok((
+                agent_route(
+                    db,
+                    &who,
+                    &method_owned,
+                    &path_owned,
+                    &body_owned,
+                    state.timing,
+                    &state.notice,
+                )
+                .await?,
+                vec![],
+            ));
+        }
+        if let Some(rest) = path_owned.strip_prefix("/agents/") {
+            if let Some(aid) = rest.strip_suffix("/hosted")
+                && !aid.contains('/')
+                && method_owned == "POST"
+            {
+                return Ok((
+                    create_hosted_credential(db, &who, aid, &body_owned, &state.origin).await?,
+                    vec![],
+                ));
+            }
+            if let Some(aid) = rest.strip_suffix("/pairing")
+                && !aid.contains('/')
+                && method_owned == "POST"
+            {
+                return Ok((
+                    renew_pairing(db, &who, aid, &body_owned, state.dots_plugin_url.as_deref())
+                        .await?,
+                    vec![],
+                ));
+            }
+            if !rest.contains('/') {
+                return Ok((
+                    agents(
+                        db,
+                        &who,
+                        &method_owned,
+                        Some(rest),
+                        &body_owned,
+                        state.dots_plugin_url.as_deref(),
+                    )
+                    .await?,
+                    vec![],
+                ));
+            }
+        }
+        if path_owned == "/agents" {
+            return Ok((
+                agents(
+                    db,
+                    &who,
+                    &method_owned,
+                    None,
+                    &body_owned,
+                    state.dots_plugin_url.as_deref(),
+                )
+                .await?,
+                vec![],
+            ));
+        }
+        if path_owned.starts_with("/commands") || path_owned.starts_with("/connector/inbox") {
+            return Ok((
+                commands(db, &who, &method_owned, &path_owned, &body_owned).await?,
+                vec![],
+            ));
+        }
+        if path_owned == "/decision-changes" && method_owned == "POST" {
+            return Ok((
+                decision_changes(db, &who, &body_owned, state.timing, &state.notice).await?,
+                vec![],
+            ));
+        }
+        Err(Problem::not_found("not_found"))
+    })
+    .await?;
+
+    Ok(json_response(200, Some(data), &cookies, &[], None))
+}
+
+pub fn router_tcp(state: Arc<AppState>) -> Router {
+    Router::new()
+        .fallback(
+            |State(st): State<Arc<AppState>>,
+             ConnectInfo(addr): ConnectInfo<std::net::SocketAddr>,
+             req: Request<Body>| async move {
+                tokio::time::timeout(
+                    Duration::from_secs(20),
+                    dispatch(st, PeerKind::Tcp(addr.ip().to_string()), req),
+                )
+                .await
+                .unwrap_or_else(|_| problem_response(Problem::new(503, "temporarily_unavailable")))
+            },
+        )
+        .with_state(state)
+}
+
+pub fn router_tunnel(state: Arc<AppState>) -> Router {
+    Router::new()
+        .fallback(
+            |State(st): State<Arc<AppState>>, req: Request<Body>| async move {
+                tokio::time::timeout(
+                    Duration::from_secs(20),
+                    dispatch(st, PeerKind::TunnelUnix, req),
+                )
+                .await
+                .unwrap_or_else(|_| problem_response(Problem::new(503, "temporarily_unavailable")))
+            },
+        )
+        .with_state(state)
+}

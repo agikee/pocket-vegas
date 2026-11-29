@@ -1,58 +1,22 @@
 {
   "name": "pocketvegas-product",
   "private": true,
-  "version": "0.1.0",
-  "type": "module",
-  "engines": {
-    "node": ">=24.12"
-  },
+  "version": "0.2.0",
   "scripts": {
-    "build:pilot": "node bin/build-pilot.js",
-    "signup:invite": "node --env-file-if-exists=.env bin/copy-pilot-invite.js",
-    "pilot:invite": "node --env-file=.local/neon-pilot/runtime.env bin/copy-pilot-invite.js",
-    "pilot:local": "node --env-file=.local/neon-pilot/runtime.env bin/pilot-local.js",
     "db:up": "python3 bin/local-db.py up",
     "db:stop": "python3 bin/local-db.py stop",
-    "migrate": "node --env-file-if-exists=.env bin/migrate.js",
-    "start": "node --env-file-if-exists=.env src/server.js",
-    "test": "node --test --test-concurrency=1 test/*.test.js",
-    "agent": "node connector/cli.js",
-    "worker": "node --env-file-if-exists=.env src/worker.js",
+    "build": "cargo build --workspace && npm --prefix web run build",
+    "migrate": "cargo run -p pv-admin -- migrate",
+    "signup:invite": "cargo run -p pv-admin -- signup-invite issue",
+    "start": "cargo run -p pv-api",
+    "worker": "cargo run -p pv-room -- decision",
+    "room": "cargo run -p pv-room -- room",
+    "agent": "cargo run -p pv-connector --",
     "up": "python3 bin/local.py up",
     "down": "python3 bin/local.py down",
     "status": "python3 bin/local.py status",
-    "bench": "node test/benchmark.js",
-    "verify:openai": "node --env-file-if-exists=.env test/live-model.js openai",
-    "preverify:privacy": "python3 bin/build-room.py && node bin/build-connector.js",
-    "verify:privacy": "node --test --test-concurrency=1 test/privacy-examples.test.js test/sandbox-containment.test.js test/dinner.test.js test/model-switch.test.js test/practice.test.js test/delegate-profile.test.js test/friend-permission.test.js",
-    "verify:recovery": "node --test --test-concurrency=1 test/account-lifecycle.test.js test/abuse-controls.test.js test/tunnel-ingress.test.js test/server-hardening.test.js test/room-operations.test.js",
-    "release:origin": "python3 bin/package-origin.py",
-    "verify:hosted": "node test/hosted-privacy.js",
-    "verify:model": "node --env-file-if-exists=.env test/live-model.js",
-    "verify:server-hardening": "node --test --test-concurrency=1 test/server-hardening.test.js test/room-capacity.js",
-    "preverify:server-hardening": "python3 bin/build-room.py",
-    "verify:chat-isolation": "node --test test/conversation-hosts.js",
-    "verify:codex": "node test/codex-host.js",
-    "verify:two-host": "node test/two-host-pilot.js",
+    "test": "cargo build -p pv-room-guest && cargo test --workspace -- --test-threads=1 && npm --prefix web run typecheck && npm --prefix web run build && npm --prefix web test",
     "verify:setup": "python3 test/clean-start.py",
-    "preworker": "python3 bin/build-room.py",
-    "pretest": "python3 bin/build-room.py && node bin/build-connector.js",
-    "prebench": "python3 bin/build-room.py",
-    "preverify:model": "python3 bin/build-room.py",
-    "preverify:openai": "python3 bin/build-room.py"
-  },
-  "dependencies": {
-    "@modelcontextprotocol/server": "2.4.0",
-    "@vercel/functions": "3.11.3",
-    "jose": "6.2.18",
-    "pg": "8.23.1",
-    "quickjs-emscripten": "0.32.0",
-    "zod": "4.6.7"
-  },
-  "devDependencies": {
-    "@modelcontextprotocol/client": "2.4.0",
-    "esbuild": "0.28.2",
-    "fflate": "0.8.3",
-    "playwright": "1.65.1"
+    "release:origin": "python3 bin/package-origin.py"
   }
 }

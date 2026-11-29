@@ -31,7 +31,7 @@ services:
   migrate:
     <<: *product
     restart: "no"
-    command: ["node","bin/migrate.js"]
+    command: ["/usr/local/bin/pv-admin","migrate"]
     env_file: ../.local/staging/admin.env
     networks: [data]
     depends_on:
@@ -42,10 +42,10 @@ services:
       PV_PASSWORD_HASH_CONCURRENCY: ${PV_PASSWORD_HASH_CONCURRENCY:-1}
       PV_MODEL_PROVIDER: ${PV_MODEL_PROVIDER-openai}
     env_file: ../.local/staging/api.env
-    command: ["node","src/server.js"]
+    command: ["/usr/local/bin/pv-api"]
     networks: [data,front]
     healthcheck:
-      test: ["CMD","node","-e","require('http').get({host:'127.0.0.1',port:4410,path:'/api/v1/health',headers:{host:'127.0.0.1:4443'}},r=>process.exit(r.statusCode===200?0:1)).on('error',()=>process.exit(1))"]
+      test: ["CMD","/usr/local/bin/pv-admin","healthcheck","127.0.0.1:4410","127.0.0.1:4443"]
       interval: 4s
       timeout: 3s
       retries: 30
@@ -54,14 +54,14 @@ services:
     environment:
       PV_MODEL_PROVIDER: ${PV_MODEL_PROVIDER-openai}
     env_file: [../.local/staging/room.env, ../.local/staging/model.env]
-    command: ["node","src/worker.js","room"]
+    command: ["/usr/local/bin/pv-room","room"]
     networks: [data,egress]
     pids_limit: 160
-    mem_limit: 768m
+    mem_limit: 256m
   decision:
     <<: *product
     env_file: ../.local/staging/decision.env
-    command: ["node","src/worker.js","decision"]
+    command: ["/usr/local/bin/pv-room","decision"]
     networks: [data]
   tls:
     image: caddy:2-alpine

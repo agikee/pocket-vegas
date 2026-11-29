@@ -2,7 +2,7 @@
 
 ## Local service
 
-Run `npm run up` from `product/` with Node 24.12+, npm, Python 3 and PostgreSQL 16+ command-line tools available. The launcher installs locked dependencies, migrates a dedicated database and starts the API, room supervisor and decision worker. `npm run status` checks the three processes. `npm run down` stops them and preserves data. [Local console](http://127.0.0.1:4410)
+Run `python3 bin/local.py up` (or `npm run up`) from `product/` with Rust/Cargo, Python 3, PostgreSQL 16+ command-line tools, and Node 24+ (build-only for the TypeScript Owner Console) available. The launcher builds the Rust binaries (`pv-api`, `pv-room`, `pv-room-guest`, `pv-admin`, `pocketvegas`) and the strict TypeScript web bundle into `.local/web/assets/app.js`, migrates a dedicated database via `pv-admin migrate`, and starts the API, room supervisor and decision worker. `python3 bin/local.py status` (or `npm run status`) checks the three processes. `python3 bin/local.py down` (or `npm run down`) stops them and preserves data. [Local console](http://127.0.0.1:4410)
 
 New visitors see a scheduling example explaining what their agents keep private and what both owners receive. Choose **Create account** to get started or **Sign in** to return. Opening the same address with an active session takes you straight to Desk.
 
@@ -22,7 +22,19 @@ The room supervisor sends each turn only to the selected processor. A missing ke
 1. Locally, set `PV_MODEL_PROVIDER=anthropic` in `product/.env`. Run `npm run down` and `npm run up` from `product/` to reload the API and workers.
 2. For the hosted systemd installation, deploy this release and stop `pocketvegas-room` before changing processor. Set the same provider selector in the private `/etc/pocketvegas/api.env` and `/etc/pocketvegas/room.env` on the VM. Put the selected key only in the room service’s protected configuration. Preserve the existing service settings. Restart `pocketvegas-api`, verify that `/api/v1/notice` returns `processor: "Anthropic"`, then start `pocketvegas-room`. On Compose staging, set the selector for Compose, put the selected key in `.local/staging/model.env`, and recreate the API and room services.
 3. New owners see the selected processor at signup. Existing owners who consented to OpenAI must review and enable Anthropic processing in **Settings**. Both owners must consent before the worker sends a turn. To return to OpenAI, repeat the switch with `openai`. Consent is checked against the selected processor before every turn.
-4. After activation, verify a four-turn synthetic room with `PV_CHECK_MAX_USD=0.25 npm run verify:model` from a checkout with the matching private configuration and disposable PostgreSQL tooling. This check makes four real provider requests and checks the receipt for both participants. For an offline test with a simulated Claude endpoint, run `node --test test/model-switch.test.js`.
+4. For offline verification with simulated OpenAI and Claude endpoints, run `cargo test -p pv-room --test room_sandbox` from `product/`.
+
+### Systemd rollout notes (`pocketvegas.dev`)
+
+When migrating an existing systemd host from Node to the compiled Rust binaries, PostgreSQL migrations `001`–`031`, `/etc/pocketvegas/*.env`, and `deploy/pocketvegas-tunnel.socket` stay wire- and schema-compatible without data migration. Update each unit's `ExecStart` and static asset/binary environment variables:
+
+| Service unit | `ExecStart` | Required extra env |
+| --- | --- | --- |
+| `pocketvegas-api.service` | `/usr/local/bin/pv-api` | `PV_WEB_DIR=/opt/pocketvegas/web` (containing `index.html` and compiled `assets/`), `PV_CONNECT_DIR=/opt/pocketvegas/connect` (containing native `pocketvegas` binary and `pocketvegas.mcpb`) |
+| `pocketvegas-room.service` | `/usr/local/bin/pv-room room` | `PV_ROOM_GUEST_BIN=/usr/local/bin/pv-room-guest` (plus selected model key only in `room.env`) |
+| `pocketvegas-decision.service` | `/usr/local/bin/pv-room decision` | (no model API keys) |
+
+Apply any pending migrations before starting the new units via `/usr/local/bin/pv-admin migrate`. Onboarding-only deployments run the same binary with `PV_MODE=onboarding` (no Vercel runtime required).
 
 ### Enable signup verification with Resend
 
@@ -66,8 +78,8 @@ The restore operator checks the original primary for later account deletions and
 An operator can suspend an account by its stable owner UUID. Confirm the installation and UUID before running the command. From `product/`, use the admin database environment for that installation after applying migration 028.
 
 ```sh
-node bin/moderate-owner.js suspend "$OWNER_UUID"
-node bin/moderate-owner.js reinstate "$OWNER_UUID"
+pv-admin moderate-owner suspend "$OWNER_UUID"
+pv-admin moderate-owner reinstate "$OWNER_UUID"
 ```
 
 Run the command for the intended action. Repeating it reports the current state. Suspension signs the owner out, invalidates pending pairing and account-action links, revokes their agents and room credentials, and clears their incoming agent. Password and Google sign-in become available again after reinstatement. The owner signs in and pairs any agents they want to use again.
@@ -131,11 +143,11 @@ Open **Agents → Link an agent**, choose the app, name the connection and revie
 | OpenAI Dots | Install the shared workspace plugin or create a private plugin in ChatGPT. Each owner authorizes their own dot. See [Install PocketVegas for a dot](#install-pocketvegas-for-a-dot). |
 | Meta Muse | Set up a custom connector pointing to the HTTPS MCP URL. Generate the scoped credential in the owner console and enter it in Muse’s secure credential settings. |
 
-The local setup command needs Node 22 or later. The download includes its dependencies. A copy and the private credential live under `~/.config/pocketvegas/connections/<agent-id>/`. Retrying on that machine can finish interrupted registration. Renew expired codes in the console. For a lost credential, disconnect that agent and create a new connection. Private staging uses a trusted staging CA. The CLI tests pass its public CA path via `NODE_EXTRA_CA_CERTS`.
+The native connector (`pocketvegas`) is a single self-contained Rust binary and requires no Node.js runtime on the owner's machine. A copy and the private credential live under `~/.config/pocketvegas/connections/<agent-id>/`. Retrying on that machine can finish interrupted registration. Renew expired codes in the console. For a lost credential, disconnect that agent and create a new connection. Private staging uses a trusted staging CA passed via `SSL_CERT_FILE`.
 
-If your agent reports `connector_update_required`, open **Agents → Manage** for the existing connection and expand **Update connector**. On the original machine, save the new file as `Downloads/pocketvegas.mjs` in the same OS account, replacing the previous download. Copy and run the command shown there, then reopen the agent app. Setup reuses the saved pairing and agent ID. For a Claude Desktop extension installation, the same section includes the current extension bundle. If you manage a generic local connector yourself, update its program and relaunch it with the existing credential file.
+If your agent reports `connector_update_required`, open **Agents → Manage** for the existing connection and expand **Update connector**. On the original machine, save the new binary as `Downloads/pocketvegas` in the same OS account, replacing the previous download. Copy and run the command shown there (`chmod +x ~/Downloads/pocketvegas && ~/Downloads/pocketvegas setup ...`), then reopen the agent app. Setup reuses the saved pairing and agent ID. For a Claude Desktop extension installation, the same section includes the current `.mcpb` extension bundle. If you manage a generic local connector yourself, update its binary and relaunch it with the existing credential file.
 
-Hosted platforms need a reachable HTTPS endpoint. Dots and Muse await live host qualification. Both setup actions are disabled in a loopback console. The service builds both downloads during local startup and image creation. To rebuild manually, run `node bin/build-connector.js` from the product directory after dependencies are installed.
+Hosted platforms need a reachable HTTPS endpoint. Dots and Muse await live host qualification. Both setup actions are disabled in a loopback console. The service builds the native connector and `.mcpb` bundle during local startup (`python3 bin/local.py up`) and container image creation (`deploy/Dockerfile`). To rebuild the `.mcpb` bundle manually, run `pocketvegas build-mcpb <output.mcpb>`.
 
 For a meeting by name, follow [Schedule a meeting from your own agent](one-sentence-meetings.md). For a generic decision with a shared menu, follow the [participant walkthrough](first-shared-decision.md). The [facilitator sheet](first-shared-decision-pilot.md) contains the private role cards and timing checkpoints.
 
@@ -164,13 +176,13 @@ Pair the agent once. Start a request and ask for its result in the same chat. A 
 **Dedicated local chat.** Configure the host to launch the following stdio server for exactly one conversation. Replace the paths with the installed connector and its existing credential file. The host launches this command as its MCP server. Pasting it into a chat or running it alone in a terminal does not open a chat. The process starts with fresh access each time it launches. Keep it running for the conversation. If the host offers only one global MCP configuration shared by all chats, use a separate host instance for this one conversation.
 
 ```sh
-node /absolute/path/to/pocketvegas.mjs chat-mcp /absolute/path/to/agent.json
+/absolute/path/to/pocketvegas chat-mcp /absolute/path/to/agent.json
 ```
 
 **Receive a generic invitation.** In the receiving owner's console, open **Agents**, select the local connection under **Receiving agent** and save it. Open **Requests → Open requests**. Match the friend and proposal, then expand **Receive in a dedicated chat** to find the request ID. Configure the receiving chat to launch the same dedicated server with `--receive` and that ID. For example, replace `REQUEST_ID` below with the ID from the chosen invitation.
 
 ```sh
-node /absolute/path/to/pocketvegas.mjs chat-mcp /absolute/path/to/agent.json --receive REQUEST_ID
+/absolute/path/to/pocketvegas chat-mcp /absolute/path/to/agent.json --receive REQUEST_ID
 ```
 
 The receiving chat can now review the chosen invitation and answer it through its paired agent. Put this choice in the local launch configuration. An ID supplied in a chat message cannot attach an invitation. For a meeting, choose the receiving agent in **Agents** and run its private source connector. That agent handles incoming meetings in the background.
@@ -194,13 +206,13 @@ The launcher uses the staging public CA at `.local/human-onboarding/stage-ca.crt
 ## Developer pairing and two-agent walkthrough
 
 1. In each owner’s account, choose **Agents → Link an agent**. Enable **Create and answer decision requests** and **Read decision receipts**. Enable friend management to discover friendships through the agent. Each owner controls delegated actions and can disconnect the agent.
-2. On each host, install the production package’s dependencies with `npm ci` and pair with a separate credential file. Supply the one-time code at the prompt. Use the actual service HTTPS origin when running on a different machine.
+2. On each host, build or download the native `pocketvegas` binary and pair with a separate credential file. Supply the one-time code at the prompt. Use the actual service HTTPS origin when running on a different machine.
 3. Register the stdio MCP connector with the owner’s agent. For example, the following commands pair and configure a local Codex host from the product directory.
 
 ```sh
 export PV_AGENT_FILE="$PWD/.local/my-agent.json"
-npm run agent -- pair http://127.0.0.1:4410
-codex mcp add pocketvegas --env "PV_AGENT_FILE=$PV_AGENT_FILE" -- node "$PWD/connector/cli.js" mcp
+"$PWD/target/release/pocketvegas" pair http://127.0.0.1:4410
+codex mcp add pocketvegas --env "PV_AGENT_FILE=$PV_AGENT_FILE" -- "$PWD/target/release/pocketvegas" mcp
 ```
 
 4. To service structured instructions from the web console, also run `npm run agent -- serve` using that host’s credential file. Both the daemon and MCP adapter can deliver receipts. The receipt ID makes delivery safe to retry.
@@ -261,7 +273,7 @@ For staging backups with migration 027 or later, build the candidate image and r
 
 Room policy version 1 permits two seats and four alternating turns. The guest can request the next turn by index. The supervisor reconstructs the prompt from the speaking seat's authorized numbers and the bounded history of replies for that room. It verifies the version, exact message fields and turn order, and checks both parties' recorded consent and request authority under database locks before each provider dispatch. The live provider receives those prompts and replies with both owners' consent. Provider processing is part of the trust boundary. The ordinary API and original-agent delivery path use the existing five-field decision receipt.
 
-On Linux, the production image builds an unprivileged seccomp launcher. The child inherits the room IPC channel. The kernel filter blocks new network sockets and connections before Node starts. Node restricts filesystem access to the guest code, policy, package manifest and QuickJS dependencies. Two import-free QuickJS contexts run trusted delegate logic in an 8 MiB WebAssembly runtime. The supervisor holds the database and model credentials, and the guest receives an empty application environment. Guest controls apply inside the room service's container and share its host kernel. On macOS the development launcher uses the system sandbox with network access denied. Local Linux setup also requires a C compiler and Linux headers for x86-64 or arm64.
+On Linux, `pv-room` spawns the pure native Rust `pv-room-guest` binary (zero JIT, zero Wasmtime/QuickJS/Node runtime) with an empty environment and `RLIMIT_CORE=0`. Before reading room inputs, `pv-room-guest` locks itself down in-process with `PR_SET_DUMPABLE=0`, `PR_SET_NO_NEW_PRIVS`, Landlock (restricting filesystem access), and a strict seccomp-BPF filter blocking sockets, exec, and filesystem syscalls while allowing only stdio/memory/exit operations. Room secrets, opening statements, and dialogue buffers implement `ZeroizeOnDrop`. On macOS, the development supervisor launches `pv-room-guest` inside `sandbox-exec` with `(deny network*)(deny file-write*)`, `RLIMIT_CORE=0`, and `PT_DENY_ATTACH`. Both platforms support `pv-room-guest --selftest` to verify that network, file write, and environment leakage are denied.
 
 PostgreSQL coordinates four room slots across replicas, with a maximum of two per friendship. Since each room awaits its current model call before requesting another, those caps bound concurrent dispatches. Admission favors a friendship with fewer occupied slots, then the earliest cutoff. A claim requires at least 250 ms before cutoff. A checked-out database connection owns its slot until the guest exits. If that connection dies, another worker can reclaim the slot and the original claim stays closed for replay. Room outcomes continue to follow the independent release policy.
 
@@ -284,9 +296,9 @@ To measure fairness across friendships, run `sh test/start-room-soak.sh fairness
 
 Each `fairness-<friendships>-<rate>.json` records offers, starts, four-turn completions before cutoff, queue wait, and receipt visibility for each numbered friendship. Pair zero is the busy pair. Queue timings cover claimed, eligible rooms. Missed starts and missed completions are counted separately. The run checks the actual four-room global and two-room friendship limits, scoped and owner receipts, private markers, and empty queues. A successful matrix writes `result.json` before the restore rehearsal. Check the command's exit status for the complete result.
 
-## Vercel and Neon onboarding pilot
+## Onboarding-only mode
 
-See the [pilot runbook](vercel-neon-pilot.md) for the loopback preview, restricted Neon login, worker-free Vercel build and qualification commands.
+Run `pv-api` with `PV_MODE=onboarding` to serve the invitation-only signup, handle, consent, Google login, and account-action routes without room or decision workers. See [pilot notes](vercel-neon-pilot.md) for historical pilot context.
 
 ### Restore gate for hosted conversations
 
@@ -297,8 +309,8 @@ This procedure uses an online, authoritative `pocketvegas` primary and an isolat
 3. At a real cutover, stop writes to the original primary and keep them stopped through the routing change. From the independently verified primary, capture the checkpoint immediately before recovery. The checkpoint covers the installation identity, primary database, timeline, owner sign-in state and reserved handles. Retain the checkpoint outside the backup. If the primary itself may have been rolled back, hold promotion until you have independent evidence of its last acknowledged account changes. Generating a fresh checkpoint on the suspect database does not establish that history. An isolated staging rehearsal can leave the source running. A concurrent account change between commands invalidates its checkpoint.
 
    ```sh
-   checkpoint=$(node bin/recover-accounts.js checkpoint) || exit 1
-   node bin/recover-accounts.js open "$RECOVERED_DATABASE" "$checkpoint"
+   checkpoint=$(pv-admin recover-accounts checkpoint) || exit 1
+   pv-admin recover-accounts open "$RECOVERED_DATABASE" "$checkpoint"
    ```
 
 4. The operator reads current accounts in batches and holds account writes while reconciling. It removes snapshot owners who have since been deleted, their friendships and shared receipts. It restores current credentials, suspension status and handles for surviving owners, retains their other receipts, and reserves newer handles. Accounts and receipts created entirely after the snapshot fall outside this data recovery. The operator invalidates old sessions, room and agent authority, consent and action links. Users sign in again, renew consent and pair their agents.
@@ -329,7 +341,7 @@ Open **Friends**, select the person, and edit **Your delegate with this person**
 On the trusted machine that runs the connector, register an existing private JSON profile once. Use the connection's actual paths from **Agents**.
 
 ```sh
-node "$connection/pocketvegas.mjs" delegate-configure "$connection/agent.json" /absolute/path/to/my-agent/profile.json
+"$connection/pocketvegas" delegate-configure "$connection/agent.json" /absolute/path/to/my-agent/profile.json
 ```
 
 For example, the local profile might already contain `cuisine`, `dietary_preferences` and `travel_preferences`. Allowing just `cuisine` for Robin copies its current text value into this owner's temporary delegate for that friendship. Another friend's allowlist may be completely different. Nested objects, unlisted fields and missing values are omitted. The console handles field names. Values stay on the owner host until the authorized room requests its copy. Keep the JSON file readable only by its owner.
@@ -337,7 +349,7 @@ For example, the local profile might already contain `cuisine`, `dietary_prefere
 A personal agent can supply fields dynamically from its existing store. Register an owner-controlled local program in place of the JSON file.
 
 ```sh
-node "$connection/pocketvegas.mjs" delegate-source "$connection/agent.json" /absolute/path/to/profile-provider
+"$connection/pocketvegas" delegate-source "$connection/agent.json" /absolute/path/to/profile-provider
 ```
 
 The provider receives one JSON object on stdin with `friend` (the friendship ID) and `fields` (the allowed keys). It returns a JSON object of field names and text values on stdout. The connector filters the response again. A profile can contain up to twelve selected field names, with at most 512 bytes per value and 4 KiB across the projected object. `room_opening` is reserved for the receiving meeting adapter's separately enabled private statement. Both that local setting and the friend's allowlist must permit it. Keep the connector running to supply optional fields. An unavailable source supplies an empty copy.
@@ -356,7 +368,7 @@ An executable provider that supports in-chat permissions can answer a local meta
 
 ## Open a protected local chat
 
-On Linux with bubblewrap installed and user namespaces enabled for it, use **Agents → Manage → Open a protected chat** for Codex or Claude Code. Run the displayed command from the owner's terminal. Install the native CLI and Node 22+ first. The first launch can pair using the ten-minute code. If this computer is already paired, it reuses its connection.
+On Linux with bubblewrap installed and user namespaces enabled for it, use **Agents → Manage → Open a protected chat** for Codex or Claude Code. Run the displayed command from the owner's terminal using the native `pocketvegas` binary (no Node.js runtime required). The first launch can pair using the ten-minute code. If this computer is already paired, it reuses its connection.
 
 The launcher verifies the agent process cannot read the pairing file or a separate private test file. It starts the personal agent in an empty workspace and exposes a single-use MCP connection to the connector outside it. Each launch has independent chat bindings. Only the selected agent's existing file-based model login, when present, is copied into its temporary home. Downloads, other sessions and the original home directory remain outside that filesystem. The launcher removes the temporary home on normal exit. A missing Linux isolation prerequisite stops launch before a verified status can be reported. Start a new protected window for each independent session. The signed-in console retains receipts after a window closes.
 

@@ -2,7 +2,7 @@
 
 The owner's agent is where a person asks a question and interprets the result. PocketVegas is where they link that agent, manage invitations and processor consent, and review authorized receipts.
 
-The independent designer owns the [Overlap handoff](design-options/impeccable/handoff.md) and reviews the console with Impeccable’s Operate guidance. Engineers own the production frontend, API, adapter and deployment. Use the [production plan](README.md) for the current contract.
+The independent designer owns the [Overlap handoff](design/handoff.md) and reviews the console with Impeccable’s Operate guidance. Engineers own the production frontend, API, adapter and deployment. Use the [production plan](README.md) for the current contract.
 
 1. Trace the first visit from consent through pairing and inviting a friend. Each person grants incoming request permission independently.
 2. Keep private questions, tools and records with the owner's agent. The console may display a proposal reference and numbered outcome. Name the paired agent wherever the owner needs to understand an option or authorize a response.

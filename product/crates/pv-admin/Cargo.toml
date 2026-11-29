@@ -1,0 +1,19 @@
+[package]
+name = "pv-admin"
+version.workspace = true
+edition.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+chrono.workspace = true
+hex.workspace = true
+pv-core.workspace = true
+pv-db.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+tokio-postgres.workspace = true
+url.workspace = true
+uuid.workspace = true

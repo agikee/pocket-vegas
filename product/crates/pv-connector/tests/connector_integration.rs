@@ -1,0 +1,927 @@
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, AtomicU64};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use axum::Router;
+use axum::body::Bytes;
+use axum::extract::State;
+use axum::http::{Method, StatusCode, Uri};
+use axum::response::IntoResponse;
+use chrono::{TimeZone, Utc};
+use pv_api::dots::DotsClientRegistry;
+use pv_api::server::router_tcp;
+use pv_api::state::{AppMode, AppState};
+use pv_connector::caldav::{CaldavConfig, caldav};
+use pv_connector::chat_identity::attest_claude_call;
+use pv_connector::client::{agent_api, link_device};
+use pv_connector::mcp::serve_stream;
+use pv_connector::meeting_slot::resolve_slot;
+use pv_connector::meetings::parse_meeting_sentence;
+use pv_connector::profile::configure_delegate;
+use pv_connector::setup::build_mcpb;
+use pv_core::model_provider::{Notice, OPENAI_PROVIDER};
+use pv_core::types::ReleaseTiming;
+use pv_db::{DbRole, DbSettings, product_root, verify_role};
+use pv_room::gateway::HttpModelGateway;
+use pv_room::supervisor::{RunRoomOptions, run_next_room};
+use pv_room::worker::decide_due;
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::TcpListener;
+use tokio::sync::{Semaphore, watch};
+use uuid::Uuid;
+
+struct TestEnv {
+    dir: PathBuf,
+    port: u16,
+    root: PathBuf,
+    origin: String,
+    shutdown_tx: watch::Sender<bool>,
+}
+
+impl TestEnv {
+    async fn start(pg_port: u16) -> Self {
+        let root = product_root();
+        let short = &Uuid::new_v4().simple().to_string()[..8];
+        let dir = PathBuf::from(format!("/tmp/pv-conn-{short}"));
+        fs::create_dir_all(&dir).unwrap();
+        let up = Command::new("python3")
+            .args(["bin/local-db.py", "up"])
+            .current_dir(&root)
+            .env("PV_STATE_DIR", &dir)
+            .env("PV_DB_PORT", pg_port.to_string())
+            .output()
+            .unwrap();
+        assert!(up.status.success(), "local-db up failed");
+
+        let admin =
+            DbSettings::for_socket(dir.join("socket"), pg_port, DbRole::Admin, "pocketvegas");
+        pv_admin::migrate::run_migrate(&admin, &root.join("db/migrations"))
+            .await
+            .unwrap();
+
+        let api_s = DbSettings::for_socket(dir.join("socket"), pg_port, DbRole::Api, "pocketvegas");
+        let pool = api_s.build_pool().unwrap();
+        verify_role(&pool, DbRole::Api).await.unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let origin = format!("http://127.0.0.1:{}", addr.port());
+        let site = AppState::validate_origin(&origin).unwrap();
+        let origin_host = AppState::host_header_for_url(&site);
+
+        let state = Arc::new(AppState {
+            pool,
+            origin: origin.clone(),
+            origin_host,
+            mode: AppMode::Full,
+            invitation_required: false,
+            model_provider: OPENAI_PROVIDER,
+            notice: Notice::for_provider(OPENAI_PROVIDER),
+            timing: ReleaseTiming {
+                intake_seconds: 300.0,
+                decision_seconds: 1.5,
+                release_seconds: 1.7,
+            },
+            dots_plugin_url: None,
+            dots_registry: Arc::new(DotsClientRegistry::default()),
+            google: None,
+            email: None,
+            operator_token: None,
+            hash_semaphore: Arc::new(Semaphore::new(2)),
+            previous_readiness: AtomicBool::new(false),
+            had_readiness_sample: AtomicBool::new(false),
+            next_login_prune_ms: AtomicU64::new(0),
+            product_root: root.clone(),
+            connect_dir: dir.join("connect"),
+            web_dir: dir.join("web"),
+        });
+
+        let app = router_tcp(state);
+        let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
+        tokio::spawn(async move {
+            axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+            )
+            .with_graceful_shutdown(async move {
+                let _ = shutdown_rx.changed().await;
+            })
+            .await
+            .unwrap();
+        });
+
+        Self {
+            dir,
+            port: pg_port,
+            root,
+            origin,
+            shutdown_tx,
+        }
+    }
+
+    fn settings(&self, role: DbRole) -> DbSettings {
+        DbSettings::for_socket(self.dir.join("socket"), self.port, role, "pocketvegas")
+    }
+}
+
+impl Drop for TestEnv {
+    fn drop(&mut self) {
+        let _ = self.shutdown_tx.send(true);
+        let _ = Command::new("python3")
+            .args(["bin/local-db.py", "down"])
+            .current_dir(&self.root)
+            .env("PV_STATE_DIR", &self.dir)
+            .env("PV_DB_PORT", self.port.to_string())
+            .output();
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+struct OwnerHttp {
+    origin: String,
+    http: reqwest::Client,
+    cookie: Option<String>,
+}
+
+impl OwnerHttp {
+    fn new(origin: &str) -> Self {
+        Self {
+            origin: origin.to_string(),
+            http: reqwest::Client::builder().build().unwrap(),
+            cookie: None,
+        }
+    }
+
+    async fn call(&mut self, method: &str, path: &str, body: Option<Value>) -> Value {
+        let m = reqwest::Method::from_bytes(method.as_bytes()).unwrap();
+        let mut req = self
+            .http
+            .request(m, format!("{}/api/v1{path}", self.origin));
+        if method != "GET" {
+            req = req.header("Origin", &self.origin);
+        }
+        if let Some(ref c) = self.cookie {
+            req = req.header("Cookie", c);
+        }
+        if let Some(b) = body {
+            req = req.json(&b);
+        }
+        let resp = req.send().await.unwrap();
+        let st = resp.status().as_u16();
+        for hv in resp.headers().get_all("set-cookie") {
+            if let Ok(s) = hv.to_str() {
+                let first = s.split(';').next().unwrap_or("");
+                if first.starts_with("pv_dev=") {
+                    self.cookie = Some(first.to_string());
+                }
+            }
+        }
+        let val: Value = resp.json().await.unwrap();
+        assert_eq!(st, 200, "{method} {path} failed ({st}): {val}");
+        val
+    }
+
+    async fn signup(&mut self, name: &str, handle: &str) -> Value {
+        let n = self.call("GET", "/notice", None).await;
+        self.call(
+            "POST",
+            "/signup",
+            Some(json!({
+                "name": name,
+                "email": format!("{}@example.invalid", Uuid::new_v4()),
+                "password": "correct-horse-battery-staple",
+                "handle": handle,
+                "termsVersion": n["termsVersion"],
+                "privacyVersion": n["privacyVersion"],
+                "agreementAccepted": true,
+                "consentVersion": n["version"],
+                "consentAllowed": true,
+            })),
+        )
+        .await
+    }
+}
+
+struct McpTestClient {
+    writer: tokio::io::WriteHalf<tokio::io::DuplexStream>,
+    lines: tokio::io::Lines<BufReader<tokio::io::ReadHalf<tokio::io::DuplexStream>>>,
+    next_id: u64,
+}
+
+impl McpTestClient {
+    fn new(stream: tokio::io::DuplexStream) -> Self {
+        let (r, w) = tokio::io::split(stream);
+        Self {
+            writer: w,
+            lines: BufReader::new(r).lines(),
+            next_id: 1,
+        }
+    }
+
+    async fn send_raw(&mut self, msg: &Value) {
+        let s = format!("{}\n", serde_json::to_string(msg).unwrap());
+        self.writer.write_all(s.as_bytes()).await.unwrap();
+        self.writer.flush().await.unwrap();
+    }
+
+    async fn request(&mut self, method: &str, params: Value) -> Value {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.send_raw(&json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": method,
+            "params": params,
+        }))
+        .await;
+        let line = self.lines.next_line().await.unwrap().unwrap();
+        let val: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(val["id"], json!(id));
+        val
+    }
+
+    async fn call_tool_with_elicitation(
+        &mut self,
+        name: &str,
+        arguments: Value,
+        meta: Value,
+        elicit_reply: Option<Value>,
+    ) -> Value {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.send_raw(&json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "tools/call",
+            "params": {
+                "name": name,
+                "arguments": arguments,
+                "_meta": meta,
+            }
+        }))
+        .await;
+
+        loop {
+            let line = self.lines.next_line().await.unwrap().unwrap();
+            let msg: Value = serde_json::from_str(&line).unwrap();
+            if msg.get("method").and_then(Value::as_str) == Some("elicitation/create") {
+                let server_req_id = msg["id"].clone();
+                let reply = elicit_reply
+                    .clone()
+                    .expect("received unexpected elicitation/create");
+                self.send_raw(&json!({
+                    "jsonrpc": "2.0",
+                    "id": server_req_id,
+                    "result": reply,
+                }))
+                .await;
+                continue;
+            }
+            assert_eq!(msg["id"], json!(id));
+            return msg["result"].clone();
+        }
+    }
+}
+
+#[tokio::test]
+async fn mcp_chat_isolation_permission_elicitation_and_practice_decision() {
+    let env = TestEnv::start(55490).await;
+    let mut owner_a = OwnerHttp::new(&env.origin);
+    let mut owner_b = OwnerHttp::new(&env.origin);
+
+    owner_a.signup("Aster", "aster_mcp").await;
+    owner_b.signup("Robin", "robin_mcp").await;
+
+    let f = owner_a
+        .call("POST", "/friends", Some(json!({ "handle": "@robin_mcp" })))
+        .await;
+    let fid = f["id"].as_str().unwrap().to_string();
+    owner_b
+        .call(
+            "PUT",
+            &format!("/friends/{fid}"),
+            Some(json!({ "decision": "accepted", "revision": 1, "invite": true })),
+        )
+        .await;
+
+    // Pair incoming agent for Robin so Aster can send requests to Robin
+    let agent_b = owner_b
+        .call(
+            "POST",
+            "/agents",
+            Some(json!({
+                "name": "Robin Claude",
+                "host": "claude-code",
+                "scopes": ["friends", "requests", "receipts"]
+            })),
+        )
+        .await;
+    let agent_b_file = env.dir.join("robin-agent.json");
+    link_device(
+        &env.origin,
+        agent_b["pairingCode"].as_str().unwrap(),
+        &agent_b_file,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    owner_b
+        .call(
+            "PUT",
+            "/me/incoming-agent",
+            Some(json!({ "agentId": agent_b["id"] })),
+        )
+        .await;
+
+    // Pair Codex agent for Aster with friends, access (profile), requests, receipts
+    let agent = owner_a
+        .call(
+            "POST",
+            "/agents",
+            Some(json!({
+                "name": "Aster Codex",
+                "host": "codex",
+                "scopes": ["friends", "access", "requests", "receipts"],
+                "accessFriend": fid,
+                "accessFields": ["invite", "profile"]
+            })),
+        )
+        .await;
+    let pair_code = agent["pairingCode"].as_str().unwrap();
+    let agent_file = env.dir.join("aster-agent.json");
+    link_device(&env.origin, pair_code, &agent_file, None, None)
+        .await
+        .unwrap();
+
+    // Configure private delegate profile file (0600)
+    let profile_path = env.dir.join("profile.json");
+    fs::write(
+        &profile_path,
+        serde_json::to_string(&json!({
+            "cuisine": "Japanese",
+            "budget": "moderate",
+            "availability": "free",
+            "appointment_details": "Dentist at 2pm",
+            "combined_notes": "likes sushi and has dentist at 2pm"
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    fs::set_permissions(&profile_path, fs::Permissions::from_mode(0o600)).unwrap();
+    configure_delegate(&agent_file, &profile_path, None).unwrap();
+
+    // Start background room + decision workers for practice_decision!
+    let room_settings = env.settings(DbRole::Room);
+    let dec_pool = env.settings(DbRole::Decision).build_pool().unwrap();
+    let guest_bin = env.root.join("target/debug/pv-room-guest");
+    let (worker_stop_tx, worker_stop_rx) = watch::channel(false);
+    let worker_handle = tokio::spawn(async move {
+        let gw = Arc::new(HttpModelGateway::new(OPENAI_PROVIDER, None).unwrap());
+        let opts = RunRoomOptions {
+            provider: gw,
+            model_provider: OPENAI_PROVIDER,
+            practice_only: true,
+            guest_bin: Some(guest_bin),
+            shutdown: worker_stop_rx.clone(),
+        };
+        while !*worker_stop_rx.borrow() {
+            let _ = run_next_room(&room_settings, &opts).await;
+            let _ = decide_due(&dec_pool, 16).await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    });
+
+    // Wire up MCP server over duplex stream
+    let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+    let (srv_r, srv_w) = tokio::io::split(server_io);
+    let api = agent_api(&agent_file).unwrap();
+    let file_clone = agent_file.clone();
+    let server_task = tokio::spawn(async move {
+        let _ = serve_stream(api, file_clone, false, None, None, srv_r, srv_w).await;
+    });
+
+    let mut mcp = McpTestClient::new(client_io);
+
+    // 1. Initialize with elicitation form capability
+    let init = mcp
+        .request(
+            "initialize",
+            json!({
+                "protocolVersion": "2025-03-26",
+                "capabilities": { "elicitation": { "form": {} } },
+                "clientInfo": { "name": "test-codex", "version": "1.0" }
+            }),
+        )
+        .await;
+    assert_eq!(init["result"]["serverInfo"]["name"], "pocketvegas");
+
+    // 2. tools/list has all 19 tools
+    let listed = mcp.request("tools/list", json!({})).await;
+    let tools = listed["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 20);
+
+    let chat1 = Uuid::new_v4().to_string();
+    let chat2 = Uuid::new_v4().to_string();
+
+    // 3. edit_friend_permission: one-off request asks for clarification without eliciting
+    let res_scope = mcp
+        .call_tool_with_elicitation(
+            "edit_friend_permission",
+            json!({
+                "person": "@robin_mcp",
+                "allow": ["cuisine"],
+                "keepPrivate": [],
+                "appliesTo": "one_decision"
+            }),
+            json!({ "threadId": chat1 }),
+            None,
+        )
+        .await;
+    let body_scope: Value =
+        serde_json::from_str(res_scope["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(body_scope["status"], "clarify_scope");
+
+    // 4. edit_friend_permission: combined non-independent field + keepPrivate -> needs_separate_field
+    let res_sep = mcp
+        .call_tool_with_elicitation(
+            "edit_friend_permission",
+            json!({
+                "person": "@robin_mcp",
+                "allow": ["combined notes"],
+                "keepPrivate": ["appointment details"],
+                "appliesTo": "future_decisions"
+            }),
+            json!({ "threadId": chat1 }),
+            None,
+        )
+        .await;
+    let body_sep: Value =
+        serde_json::from_str(res_sep["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(body_sep["status"], "needs_separate_field");
+
+    // 5. edit_friend_permission: user cancels elicitation -> permissions unchanged
+    let res_cancel = mcp
+        .call_tool_with_elicitation(
+            "edit_friend_permission",
+            json!({
+                "person": "@robin_mcp",
+                "allow": ["cuisine", "free/busy"],
+                "keepPrivate": ["appointment details"],
+                "appliesTo": "future_decisions"
+            }),
+            json!({ "threadId": chat1 }),
+            Some(json!({ "action": "decline" })),
+        )
+        .await;
+    let body_cancel: Value =
+        serde_json::from_str(res_cancel["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(body_cancel["status"], "cancelled");
+
+    // 6. edit_friend_permission: user accepts elicitation -> saved on API!
+    let res_save = mcp
+        .call_tool_with_elicitation(
+            "edit_friend_permission",
+            json!({
+                "person": "@robin_mcp",
+                "allow": ["cuisine", "free/busy"],
+                "keepPrivate": ["appointment details"],
+                "appliesTo": "future_decisions"
+            }),
+            json!({ "threadId": chat1 }),
+            Some(json!({ "action": "accept", "content": { "save": true } })),
+        )
+        .await;
+    let body_save: Value =
+        serde_json::from_str(res_save["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(body_save["status"], "saved");
+
+    let saved_pf = agent_api(&agent_file)
+        .unwrap()
+        .get(&format!("/friends/{fid}/profile-fields"))
+        .await
+        .unwrap();
+    assert_eq!(saved_pf["fields"], json!(["cuisine", "pv_free_busy"]));
+
+    // 7. Chat isolation: create_request in chat1 is invisible in chat2!
+    let created = mcp
+        .call_tool_with_elicitation(
+            "create_request",
+            json!({
+                "key": Uuid::new_v4(),
+                "friend": fid,
+                "proposal": Uuid::new_v4(),
+                "optionCount": 3,
+                "accepted": [1, 2]
+            }),
+            json!({ "threadId": chat1 }),
+            None,
+        )
+        .await;
+    assert!(
+        created.get("isError").is_none(),
+        "create_request failed: {created}"
+    );
+    let created_body: Value =
+        serde_json::from_str(created["content"][0]["text"].as_str().unwrap()).unwrap();
+    let req_id = created_body["id"].as_str().unwrap().to_string();
+
+    let list1 = mcp
+        .call_tool_with_elicitation(
+            "list_requests",
+            json!({}),
+            json!({ "threadId": chat1 }),
+            None,
+        )
+        .await;
+    let rows1: Value = serde_json::from_str(list1["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(rows1.as_array().unwrap().len(), 1);
+    assert_eq!(rows1[0]["id"], req_id);
+
+    let list2 = mcp
+        .call_tool_with_elicitation(
+            "list_requests",
+            json!({}),
+            json!({ "threadId": chat2 }),
+            None,
+        )
+        .await;
+    let rows2: Value = serde_json::from_str(list2["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(rows2.as_array().unwrap().len(), 0);
+
+    // 8. practice_decision completes via real pv-room scripted practice processor!
+    let prac = mcp
+        .call_tool_with_elicitation(
+            "practice_decision",
+            json!({}),
+            json!({ "threadId": chat2 }),
+            None,
+        )
+        .await;
+    let prac_body: Value =
+        serde_json::from_str(prac["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(prac_body["practice"], true);
+    assert_eq!(prac_body["dinnerSpot"], "Cedar Café");
+
+    // 9. Claude Code PreToolUse attestation accepts once and rejects duplicate consumption
+    let claude_session = Uuid::new_v4().to_string();
+    let agent_id_str = agent["id"].as_str().unwrap();
+    let hook_tool = format!("mcp__pocketvegas-{}__list_requests", &agent_id_str[..12]);
+    attest_claude_call(
+        &agent_file,
+        &json!({
+            "hook_event_name": "PreToolUse",
+            "session_id": claude_session,
+            "tool_name": hook_tool,
+            "tool_use_id": "tu_123",
+            "agent_id": "sub_a"
+        }),
+    )
+    .unwrap();
+    let sub = pv_connector::chat_identity::consume_claude_call(
+        &agent_file,
+        &claude_session,
+        "tu_123",
+        "list_requests",
+    )
+    .unwrap();
+    assert_eq!(sub.as_deref(), Some("sub_a"));
+    // Replay must fail!
+    assert!(
+        pv_connector::chat_identity::consume_claude_call(
+            &agent_file,
+            &claude_session,
+            "tu_123",
+            "list_requests"
+        )
+        .is_err()
+    );
+
+    drop(mcp);
+    let _ = worker_stop_tx.send(true);
+    let _ = server_task.await;
+    let _ = worker_handle.await;
+}
+
+#[tokio::test]
+async fn meeting_slots_dst_caldav_and_mcpb_packaging() {
+    // 1. MeetingSlot DST gap, fold, AM/PM ambiguity, and sentence parser
+    let now = Utc.with_ymd_and_hms(2027, 1, 10, 18, 0, 0).unwrap();
+    let ok = resolve_slot("tomorrow at 3 PM", "America/Los_Angeles", 30, now).unwrap();
+    assert_eq!(ok.duration_minutes, 30);
+    assert_eq!(ok.start, "2027-01-11T23:00:00.000Z");
+
+    // DST spring-forward gap in America/Los_Angeles (2027-03-14 02:30 does not exist)
+    let gap = resolve_slot("2027-03-14 at 02:30", "America/Los_Angeles", 30, now).unwrap_err();
+    assert!(gap.message.contains("does not exist"));
+
+    // DST fall-back fold in America/Los_Angeles (2027-11-07 01:30 occurs twice)
+    let fold = resolve_slot("2027-11-07 at 01:30", "America/Los_Angeles", 30, now).unwrap_err();
+    assert!(fold.message.contains("occurs twice"));
+
+    // Explicit UTC offset resolves the fold cleanly
+    let explicit = resolve_slot("2027-11-07T01:30-08:00", "America/Los_Angeles", 30, now).unwrap();
+    assert_eq!(explicit.start, "2027-11-07T09:30:00.000Z");
+
+    // Ambiguous hour without AM/PM
+    let amb = resolve_slot("tomorrow at 3", "America/Los_Angeles", 30, now).unwrap_err();
+    assert!(amb.message.contains("AM or PM"));
+
+    let parsed = parse_meeting_sentence("Find a time for dinner with Robin tomorrow!").unwrap();
+    assert!(parsed.find_time);
+    assert_eq!(parsed.person, "Robin");
+    assert_eq!(parsed.when, "tomorrow");
+
+    // 2. CalDAV provider against mock HTTP server (REPORT free/busy + PUT + GET readback)
+    #[derive(Default)]
+    struct MockCalState {
+        busy: bool,
+        events: HashMap<String, String>,
+    }
+    use std::collections::HashMap;
+    let cal_state = Arc::new(Mutex::new(MockCalState::default()));
+
+    async fn cal_handler(
+        State(st): State<Arc<Mutex<MockCalState>>>,
+        method: Method,
+        uri: Uri,
+        body: Bytes,
+    ) -> impl IntoResponse {
+        let path = uri.path().to_string();
+        let mut guard = st.lock().unwrap();
+        if method.as_str() == "REPORT" {
+            let fb = if guard.busy {
+                "BEGIN:VCALENDAR\r\nBEGIN:VFREEBUSY\r\nFREEBUSY;FBTYPE=BUSY:20300501T180000Z/PT1H\r\nEND:VFREEBUSY\r\nEND:VCALENDAR\r\n"
+            } else {
+                "BEGIN:VCALENDAR\r\nBEGIN:VFREEBUSY\r\nFREEBUSY;FBTYPE=FREE:20300501T180000Z/PT1H\r\nEND:VFREEBUSY\r\nEND:VCALENDAR\r\n"
+            };
+            return (StatusCode::OK, fb.to_string());
+        }
+        if method == Method::PUT {
+            if guard.events.contains_key(&path) {
+                return (StatusCode::PRECONDITION_FAILED, String::new());
+            }
+            let text = String::from_utf8_lossy(&body).replace(
+                "ATTENDEE;RSVP=TRUE:",
+                "ATTENDEE;RSVP=TRUE;SCHEDULE-STATUS=1.2:",
+            );
+            guard.events.insert(path, text);
+            return (StatusCode::CREATED, String::new());
+        }
+        if method == Method::GET {
+            if let Some(ev) = guard.events.get(&path) {
+                return (StatusCode::OK, ev.clone());
+            }
+            return (StatusCode::NOT_FOUND, String::new());
+        }
+        (StatusCode::METHOD_NOT_ALLOWED, String::new())
+    }
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app = Router::new()
+        .fallback(cal_handler)
+        .with_state(cal_state.clone());
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let cfg = CaldavConfig {
+        calendar_url: format!("http://127.0.0.1:{}/cal/", addr.port()),
+        username: "aster".to_string(),
+        password: "secret".to_string(),
+        organizer: "aster@example.invalid".to_string(),
+        contacts: HashMap::from([("robin".to_string(), "robin@example.invalid".to_string())]),
+    };
+    let slot = json!({ "start": "2030-05-01T18:00:00.000Z", "durationMinutes": 60 });
+    let avail_free = caldav(&cfg, &json!({ "op": "availability", "slot": slot }))
+        .await
+        .unwrap();
+    assert_eq!(avail_free["available"], true);
+
+    cal_state.lock().unwrap().busy = true;
+    let avail_busy = caldav(&cfg, &json!({ "op": "availability", "slot": slot }))
+        .await
+        .unwrap();
+    assert_eq!(avail_busy["available"], false);
+
+    cal_state.lock().unwrap().busy = false;
+    let key = Uuid::new_v4().to_string();
+    let booked = caldav(
+        &cfg,
+        &json!({
+            "op": "book",
+            "key": key,
+            "slot": slot,
+            "peer": { "handle": "@robin" }
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(booked["confirmed"], true);
+    assert_eq!(booked["eventId"], format!("{key}@pocketvegas"));
+
+    // 3. build_mcpb creates valid zip with manifest.json and pocketvegas binary
+    let tmp_dir = std::env::temp_dir().join(format!("pv-mcpb-{}", Uuid::new_v4().simple()));
+    let fake_bin = tmp_dir.join("src-bin");
+    fs::create_dir_all(&tmp_dir).unwrap();
+    fs::write(&fake_bin, b"#!/bin/sh\necho ok\n").unwrap();
+    let out_dir = tmp_dir.join("out");
+    build_mcpb(&fake_bin, &out_dir).unwrap();
+    assert!(out_dir.join("pocketvegas").exists());
+    let mcpb_file = fs::File::open(out_dir.join("pocketvegas.mcpb")).unwrap();
+    let mut archive = zip::ZipArchive::new(mcpb_file).unwrap();
+    let manifest_raw = {
+        let mut entry = archive.by_name("manifest.json").unwrap();
+        let mut s = String::new();
+        std::io::Read::read_to_string(&mut entry, &mut s).unwrap();
+        s
+    };
+    let manifest: Value = serde_json::from_str(&manifest_raw).unwrap();
+    assert_eq!(manifest["server"]["type"], "binary");
+    assert_eq!(manifest["server"]["entry_point"], "pocketvegas");
+    assert!(archive.by_name("pocketvegas").is_ok());
+
+    server.abort();
+    let _ = fs::remove_dir_all(&tmp_dir);
+}
+
+#[tokio::test]
+async fn two_agent_dinner_search_end_to_end_with_sealed_slots() {
+    use pv_connector::meetings::{MeetingHost, ScheduleArgs, StatusArgs};
+
+    let env = TestEnv::start(55491).await;
+    let mut owner_a = OwnerHttp::new(&env.origin);
+    let mut owner_b = OwnerHttp::new(&env.origin);
+
+    owner_a.signup("Aster", "aster_din").await;
+    owner_b.signup("Robin", "robin_din").await;
+
+    let f = owner_a
+        .call("POST", "/friends", Some(json!({ "handle": "@robin_din" })))
+        .await;
+    let fid = f["id"].as_str().unwrap().to_string();
+    owner_b
+        .call(
+            "PUT",
+            &format!("/friends/{fid}"),
+            Some(json!({ "decision": "accepted", "revision": 1, "invite": true })),
+        )
+        .await;
+
+    // Pair agents for both Aster and Robin
+    let ag_a = owner_a
+        .call(
+            "POST",
+            "/agents",
+            Some(json!({
+                "name": "Aster Desk",
+                "host": "codex",
+                "scopes": ["friends", "requests", "receipts"]
+            })),
+        )
+        .await;
+    let ag_b = owner_b
+        .call(
+            "POST",
+            "/agents",
+            Some(json!({
+                "name": "Robin Desk",
+                "host": "claude-code",
+                "scopes": ["friends", "requests", "receipts"]
+            })),
+        )
+        .await;
+
+    let file_a = env.dir.join("aster-din.json");
+    let file_b = env.dir.join("robin-din.json");
+    link_device(
+        &env.origin,
+        ag_a["pairingCode"].as_str().unwrap(),
+        &file_a,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    link_device(
+        &env.origin,
+        ag_b["pairingCode"].as_str().unwrap(),
+        &file_b,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    owner_b
+        .call(
+            "PUT",
+            "/me/incoming-agent",
+            Some(json!({ "agentId": ag_b["id"] })),
+        )
+        .await;
+
+    // Local availability adapters: Aster accepts 18:00 & 19:00; Robin accepts 19:00 & 20:00 -> overlap is 19:00 (option 2)!
+    let adapter_a = env.dir.join("avail_a.sh");
+    fs::write(
+        &adapter_a,
+        "#!/bin/sh\nread line\nif echo \"$line\" | grep -q 'T01:00\\|T02:00\\|T03:00\\|T00:00'; then echo '{\"available\":true}'; else echo '{\"available\":true}'; fi\n",
+    )
+    .unwrap();
+    fs::set_permissions(&adapter_a, fs::Permissions::from_mode(0o700)).unwrap();
+
+    // Use python3 inline adapter to deterministically match UTC hours for 2030-06-15 in UTC
+    let py_a = env.dir.join("avail_a.py");
+    fs::write(
+        &py_a,
+        "import json,sys\nd=json.load(sys.stdin)\ns=d['slot']['start']\nprint(json.dumps({'available': ('T18:00' in s or 'T19:00' in s)}))\n",
+    )
+    .unwrap();
+    let py_b = env.dir.join("avail_b.py");
+    fs::write(
+        &py_b,
+        "import json,sys\nd=json.load(sys.stdin)\ns=d['slot']['start']\nprint(json.dumps({'available': ('T19:00' in s or 'T20:00' in s)}))\n",
+    )
+    .unwrap();
+
+    let cfg_a = env.dir.join("meetings_a.json");
+    let cfg_b = env.dir.join("meetings_b.json");
+    fs::write(
+        &cfg_a,
+        serde_json::to_string(&json!({
+            "timeZone": "UTC",
+            "durationMinutes": 90,
+            "dinnerTimes": ["18:00", "19:00", "20:00"],
+            "adapter": { "command": "/usr/bin/python3", "args": [py_a] }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    fs::set_permissions(&cfg_a, fs::Permissions::from_mode(0o600)).unwrap();
+
+    fs::write(
+        &cfg_b,
+        serde_json::to_string(&json!({
+            "timeZone": "UTC",
+            "durationMinutes": 90,
+            "dinnerTimes": ["18:00", "19:00", "20:00"],
+            "adapter": { "command": "/usr/bin/python3", "args": [py_b] }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    fs::set_permissions(&cfg_b, fs::Permissions::from_mode(0o600)).unwrap();
+
+    let host_a = MeetingHost::new(agent_api(&file_a).unwrap(), file_a.clone(), None);
+    let host_b = MeetingHost::new(agent_api(&file_b).unwrap(), file_b.clone(), None);
+    host_a.configure(&cfg_a).await.unwrap();
+    host_b.configure(&cfg_b).await.unwrap();
+
+    // Aster starts dinner search for 2030-06-15
+    let started = host_a
+        .schedule(ScheduleArgs {
+            person: "@robin_din".to_string(),
+            when: "2030-06-15".to_string(),
+            duration_minutes: None,
+            find_time: true,
+        })
+        .await
+        .unwrap();
+    let req_id = started["id"].as_str().unwrap().to_string();
+    assert_eq!(started["status"], "pending");
+
+    // Robin's background tick opens sealed slots, checks local availability, and answers!
+    assert!(host_b.tick().await.unwrap());
+
+    // Wait for decision release cutoff (~1.8s), then run decision worker
+    tokio::time::sleep(Duration::from_millis(2000)).await;
+    let dec_pool = env.settings(DbRole::Decision).build_pool().unwrap();
+    let decided = decide_due(&dec_pool, 16).await.unwrap();
+    assert_eq!(decided.len(), 1);
+
+    // Both Aster and Robin resolve the agreed option (option 2 -> 19:00 UTC)!
+    let status_a = host_a
+        .status(StatusArgs {
+            id: Some(req_id.clone()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(status_a["status"], "agreed");
+    assert_eq!(status_a["slot"]["start"], "2030-06-15T19:00:00.000Z");
+
+    let status_b = host_b
+        .status(StatusArgs {
+            id: Some(req_id),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(status_b["status"], "agreed");
+    assert_eq!(status_b["slot"]["start"], "2030-06-15T19:00:00.000Z");
+}

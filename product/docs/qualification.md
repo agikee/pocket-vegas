@@ -334,3 +334,46 @@ The two-sided profile test runs real PostgreSQL, the host connector, the supervi
 Two synthetic owners used installed Codex and Claude Code against a disposable PostgreSQL service. Each had a separate profile and a connection explicitly delegated to manage that friendship. Their native confirmation flows reviewed a standing grant for food preferences and kept appointment details out. The Codex app-server client answered its form. Claude Code first completed without saving in headless mode and then used a test-only elicitation hook to represent the owner's approval. Both directions were inspected independently. No paid inference or production accounts were involved. From `product/`, run `node --test test/friend-permission-hosts.js` with both CLIs installed.
 
 The regular tests exercise cancellation, unchecked confirmation, a stale review, a different chat, two friendships, ambiguous source fields and ordinary-language revocation. The encrypted room test checks that the worker admits just the two free/busy statuses when that projection is selected. The receipt test returns a retry suggestion for two agents with no mutual choice and verifies that the five stored fields stay intact. An unrelated chat has no receipt.
+
+## Rust and strict TypeScript migration qualification, November 28, 2026
+
+The production stack under `product/` was migrated from Node.js/JavaScript to a 7-crate Rust Cargo workspace (`pv-core`, `pv-db`, `pv-room-guest`, `pv-room`, `pv-api`, `pv-admin`, `pv-connector`) plus a strict TypeScript browser Owner Console (`product/web/`, compiled with `esbuild`). PostgreSQL migrations `001`–`031` and `db/restore-quarantine.sql`, HTTP/JSON routes, OAuth2/PKCE/CIMD, MCP JSON-RPC, scrypt password hashes (`N=65536, r=8, p=1`), and X25519/HKDF/AES-256-GCM envelopes remained byte-compatible and untouched.
+
+### Verification suites passed
+
+| Suite | Coverage |
+| --- | --- |
+| `pv-core` (`compat_vectors`, `domain_policy`) | Static golden Node↔Rust crypto vector parity (scrypt, HMAC/SHA-256, X25519+HKDF+AES-256-GCM openings & profiles), room policy, OpenAI/Anthropic model selection, permission catalog, and unmapped exclusion safety. |
+| `pv-admin` (`db_admin`) | Migrations `001`–`031`, signup invitations, owner suspension/reinstatement, backup recovery checkpoint/quarantine gate, and pure-stdlib Docker healthcheck. |
+| `pv-room` + `pv-room-guest` (`room_sandbox`) | Pure native Rust guest `--selftest` isolation (no JIT/Wasmtime; `sandbox-exec` + `RLIMIT_CORE=0` + `PT_DENY_ATTACH` on macOS; `PR_SET_DUMPABLE=0` + Landlock + seccomp-BPF on Linux), 4-turn room containment, encrypted opening & delegate profile projection, external turn budget, and OpenAI (`store: false`, `reasoning.effort: "none"`) + Anthropic (`thinking.type: "disabled"`, strict `end_turn`) gateways. |
+| `pv-api` (`api_integration`) | End-to-end decisions, meetings, practice, hosted Dots OAuth2/PKCE + stateless `POST /mcp`, Resend email verification + password reset + owner deletion, Cloudflare Tunnel Unix socket (`LISTEN_FDS` + `CF-Connecting-IP`), `PV_MODE=onboarding`, abuse controls, daily limits, operator health probes, Muse credentials, and login 429 rate-limiting. |
+| `pv-connector` (`connector_integration`) | Native single-binary `pocketvegas` MCP stdio server, Codex/Claude chat-session isolation, bidirectional `edit_friend_permission` elicitation form flow, DST-safe meeting slots + CalDAV provider + `.mcpb` packaging, and 2-agent end-to-end dinner search with sealed slot envelopes. |
+| `product/web` (`tsc --noEmit` + Playwright) | Strict TypeScript compilation (`strict: true`, `noUncheckedIndexedAccess: true`), desktop (1440 px) and mobile (320 px / 390 px) Overlap browser journeys against live Rust binaries, native connector pairing/MCP, onboarding pilot invites, and email signup / password reset / account deletion token scrubbing. |
+| Infrastructure & audit | `python3 product/test/clean-start.py` (clean cold start, idempotent PID preservation, down/up session restoration), root PoC `npm run typecheck && npm test` (35/35 passed), `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and a repo-wide audit confirming zero tracked `.js`/`.mjs`/`.cjs` source files remain. |
+
+### Measured release benchmarks (macOS ARM64, `--release`)
+
+Measured locally against disposable PostgreSQL and synthetic loopback inputs (20 runs per guest benchmark, 10 runs for connector CLI, 5 scrypt logins on `pv-api`), compared with the prior Node.js/QuickJS baselines recorded earlier in this document:
+
+| Metric | Prior Node.js / QuickJS baseline | Rust `--release` | Delta |
+| --- | ---: | ---: | --- |
+| `pv-room-guest` binary size | Node runtime + QuickJS WASM + C launcher | **0.66 MiB** (693 KiB) | Self-contained native binary |
+| `pv-room-guest` startup to ready (p95, `sandbox-exec`) | 134.9–141 ms | **17.03 ms** (median 15.30 ms) | **~8× faster** |
+| `pv-room-guest` full 4-turn sandboxed room (p95) | — | **18.03 ms** (median 16.16 ms) | End-to-end guest IPC |
+| `pv-room-guest` peak RSS (kernel `ru_maxrss`) | 29.6 MiB p95 / 62.6 MiB peak | **5.80 MiB** p95 & max (median 5.77 MiB) | **5×–10.8× lower** |
+| `pv-api` binary size / startup to HTTP ready | Node runtime | **9.15 MiB** / **15.21 ms** | Instant cold start |
+| `pv-api` idle RSS | — | **9.16 MiB** | Minimal resting footprint |
+| `pv-api` scrypt login (`N=65536, r=8, p=1`) latency | 96 ms median / 106 ms p95 (Linux ARM64) | **95.27 ms** median / **98.23 ms** p95 | Parity on identical work factor |
+| `pv-api` peak RSS during scrypt (concurrency = 1) | 151 MiB (Linux ARM64) | **74.11 MiB** (~64 MiB scrypt buffer + ~10 MiB process) | **~2× lower (~77 MiB saved)** |
+| `pocketvegas` connector binary size / CLI startup / RSS | Node 22+ required + `.mjs` bundle | **9.38 MiB** / **8.22 ms** median / **7.86 MiB** | Zero Node runtime on owner hosts |
+| Strict TS Owner Console bundle (`web/assets/app.js`) | 10 unbundled `.js` files | **141.0 KiB** (esbuild bundle) | Built once, served statically |
+
+### Linux kernel Landlock + seccomp-BPF qualification (November 29, 2026)
+
+Cross-compiled `x86_64-unknown-linux-gnu.2.36` and `aarch64-unknown-linux-gnu.2.36` release binaries were verified on real Linux kernels (`PR_SET_DUMPABLE=0`, `PR_SET_NO_NEW_PRIVS`, empty Landlock LSM filesystem ruleset blocking `/etc/hostname`, and seccomp-BPF blocking network/exec/ptrace/io_uring):
+
+| Linux host | `pv-room-guest --selftest` | 4-turn sandboxed room startup | Peak guest RSS |
+| --- | --- | ---: | ---: |
+| Debian 13 x86-64 (`pv-prod` e2-micro, kernel 6.12.117) | Passed | **7.98 ms** (prior Node/QuickJS on e2-micro: 126–153 ms) | **10.90 MiB** |
+| Ubuntu ARM64 (`pv-product-stage`, kernel 7.0.0) | Passed | **0.59 ms** | **12.87 MiB** |
+

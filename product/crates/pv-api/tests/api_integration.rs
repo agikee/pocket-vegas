@@ -1,0 +1,1023 @@
+use std::fs;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, AtomicU64};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use pv_api::dots::DotsClientRegistry;
+use pv_api::email_verification::EmailVerificationConfig;
+use pv_api::resend::{MailFuture, MailMessage, MailOutcome, Mailer};
+use pv_api::server::{router_tcp, router_tunnel};
+use pv_api::state::{AppMode, AppState};
+use pv_core::crypto::{
+    MeetingKeyPair, MeetingSlot, SealedMeetingPayload, SlotBinding, random_token, seal_slot,
+    sha256_b64url,
+};
+use pv_core::model_provider::{Notice, OPENAI_PROVIDER};
+use pv_core::types::ReleaseTiming;
+use pv_db::{DbRole, DbSettings, product_root, verify_role};
+use pv_room::gateway::HttpModelGateway;
+use pv_room::supervisor::{RunRoomOptions, run_next_room};
+use pv_room::worker::decide_due;
+use reqwest::Client;
+use serde_json::{Value, json};
+use tokio::net::{TcpListener, UnixListener};
+use tokio::sync::{Semaphore, watch};
+use uuid::Uuid;
+
+struct MockMailer {
+    sent: Mutex<Vec<MailMessage>>,
+}
+
+impl MockMailer {
+    fn new() -> Self {
+        Self {
+            sent: Mutex::new(vec![]),
+        }
+    }
+    fn last_token(&self) -> String {
+        let list = self.sent.lock().unwrap();
+        let msg = list.last().expect("at least one email sent");
+        msg.text
+            .split('/')
+            .next_back()
+            .unwrap()
+            .split_whitespace()
+            .next()
+            .unwrap()
+            .to_string()
+    }
+}
+
+impl Mailer for MockMailer {
+    fn send<'a>(&'a self, msg: &'a MailMessage) -> MailFuture<'a> {
+        let cloned = msg.clone();
+        self.sent.lock().unwrap().push(cloned);
+        Box::pin(async { MailOutcome::Accepted })
+    }
+}
+
+struct TestEnv {
+    dir: PathBuf,
+    port: u16,
+    root: PathBuf,
+    origin: String,
+    mailer: Arc<MockMailer>,
+    shutdown_tx: watch::Sender<bool>,
+}
+
+impl TestEnv {
+    async fn start(pg_port: u16, mode: AppMode, with_email: bool, require_invite: bool) -> Self {
+        let root = product_root();
+        let short = &Uuid::new_v4().simple().to_string()[..8];
+        let dir = PathBuf::from(format!("/tmp/pv-api-{short}"));
+        fs::create_dir_all(&dir).unwrap();
+        let up = Command::new("python3")
+            .args(["bin/local-db.py", "up"])
+            .current_dir(&root)
+            .env("PV_STATE_DIR", &dir)
+            .env("PV_DB_PORT", pg_port.to_string())
+            .output()
+            .unwrap();
+        assert!(up.status.success(), "local-db up failed");
+
+        let admin_settings =
+            DbSettings::for_socket(dir.join("socket"), pg_port, DbRole::Admin, "pocketvegas");
+        pv_admin::migrate::run_migrate(&admin_settings, &root.join("db/migrations"))
+            .await
+            .expect("migrate");
+
+        let api_settings =
+            DbSettings::for_socket(dir.join("socket"), pg_port, DbRole::Api, "pocketvegas");
+        let pool = api_settings.build_pool().unwrap();
+        verify_role(&pool, DbRole::Api).await.unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let origin = format!("http://127.0.0.1:{}", addr.port());
+        let site = AppState::validate_origin(&origin).unwrap();
+        let origin_host = AppState::host_header_for_url(&site);
+
+        let mailer = Arc::new(MockMailer::new());
+        let inv_req = mode == AppMode::Onboarding || require_invite;
+        let email = if with_email {
+            EmailVerificationConfig::from_settings(
+                &origin,
+                mode.as_str(),
+                inv_req,
+                Some("test-resend-key-1234567890"),
+                Some("noreply@example.invalid"),
+                true,
+                100,
+                Some(mailer.clone()),
+            )
+            .unwrap()
+            .map(Arc::new)
+        } else {
+            None
+        };
+
+        let state = Arc::new(AppState {
+            pool,
+            origin: origin.clone(),
+            origin_host,
+            mode,
+            invitation_required: inv_req,
+            model_provider: OPENAI_PROVIDER,
+            notice: Notice::for_provider(OPENAI_PROVIDER),
+            timing: ReleaseTiming {
+                intake_seconds: 300.0,
+                decision_seconds: 2.0,
+                release_seconds: 2.2,
+            },
+            dots_plugin_url: None,
+            dots_registry: Arc::new(DotsClientRegistry::default()),
+            google: None,
+            email,
+            operator_token: Some("0123456789abcdef0123456789abcdef".to_string()),
+            hash_semaphore: Arc::new(Semaphore::new(2)),
+            previous_readiness: AtomicBool::new(false),
+            had_readiness_sample: AtomicBool::new(false),
+            next_login_prune_ms: AtomicU64::new(0),
+            product_root: root.clone(),
+            connect_dir: dir.join("connect"),
+            web_dir: dir.join("web"),
+        });
+
+        let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
+        let app = router_tcp(state);
+        tokio::spawn(async move {
+            let _ = axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .with_graceful_shutdown(async move {
+                let _ = shutdown_rx.changed().await;
+            })
+            .await;
+        });
+
+        Self {
+            dir,
+            port: pg_port,
+            root,
+            origin,
+            mailer,
+            shutdown_tx,
+        }
+    }
+
+    fn settings(&self, role: DbRole) -> DbSettings {
+        DbSettings::for_socket(self.dir.join("socket"), self.port, role, "pocketvegas")
+    }
+}
+
+impl Drop for TestEnv {
+    fn drop(&mut self) {
+        let _ = self.shutdown_tx.send(true);
+        let _ = Command::new("python3")
+            .args(["bin/local-db.py", "stop"])
+            .current_dir(&self.root)
+            .env("PV_STATE_DIR", &self.dir)
+            .env("PV_DB_PORT", self.port.to_string())
+            .output();
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+struct ApiClient {
+    origin: String,
+    http: Client,
+    cookie: Option<String>,
+    bearer: Option<String>,
+}
+
+impl ApiClient {
+    fn new(origin: &str, bearer: Option<String>) -> Self {
+        Self {
+            origin: origin.to_string(),
+            http: Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .unwrap(),
+            cookie: None,
+            bearer,
+        }
+    }
+
+    async fn raw(&mut self, method: &str, path: &str, body: Option<Value>) -> (u16, Value) {
+        let url = format!("{}/api/v1{path}", self.origin);
+        let mut req = self
+            .http
+            .request(method.parse().unwrap(), url)
+            .header("Origin", &self.origin);
+        if let Some(ref b) = self.bearer {
+            req = req.header("Authorization", format!("Bearer {b}"));
+        }
+        if let Some(ref c) = self.cookie {
+            req = req.header("Cookie", c);
+        }
+        if let Some(v) = body {
+            req = req.json(&v);
+        }
+        let resp = req.send().await.unwrap();
+        let status = resp.status().as_u16();
+        for hv in resp.headers().get_all("set-cookie") {
+            if let Ok(s) = hv.to_str() {
+                let first = s.split(';').next().unwrap_or("");
+                if first.starts_with("pv_dev=") || first.starts_with("__Host-pv=") {
+                    if first.ends_with('=') {
+                        self.cookie = None;
+                    } else {
+                        self.cookie = Some(first.to_string());
+                    }
+                }
+            }
+        }
+        let val: Value = resp.json().await.unwrap_or(Value::Null);
+        (status, val)
+    }
+
+    async fn ok(&mut self, method: &str, path: &str, body: Option<Value>) -> Value {
+        let (st, val) = self.raw(method, path, body).await;
+        assert_eq!(st, 200, "{method} {path} failed ({st}): {val}");
+        val
+    }
+
+    async fn signup(&mut self, name: &str, handle: &str) -> Value {
+        let n = self.ok("GET", "/notice", None).await;
+        let email = format!("{}@example.invalid", Uuid::new_v4());
+        self.ok(
+            "POST",
+            "/signup",
+            Some(json!({
+                "name": name,
+                "email": email,
+                "password": "correct-horse-battery-staple",
+                "handle": handle,
+                "termsVersion": n["termsVersion"],
+                "privacyVersion": n["privacyVersion"],
+                "agreementAccepted": true,
+                "consentVersion": n["version"],
+                "consentAllowed": true,
+            })),
+        )
+        .await
+    }
+}
+
+#[tokio::test]
+async fn end_to_end_decisions_meetings_practice_and_hosted_oauth() {
+    let env = TestEnv::start(55483, AppMode::Full, false, false).await;
+    let mut a = ApiClient::new(&env.origin, None);
+    let mut b = ApiClient::new(&env.origin, None);
+    let mut c = ApiClient::new(&env.origin, None);
+
+    let owner_a = a.signup("Aster", "aster_1").await;
+    let owner_b = b.signup("Robin", "robin_1").await;
+    let _owner_c = c.signup("Outsider", "outsider_1").await;
+
+    // Handle rename & retired handle protection
+    let renamed = a
+        .ok(
+            "PUT",
+            "/me/handle",
+            Some(json!({ "previousHandle": "aster_1", "handle": "aster_2" })),
+        )
+        .await;
+    assert_eq!(renamed["handle"], "aster_2");
+    let (st_taken, err_taken) = c
+        .raw(
+            "PUT",
+            "/me/handle",
+            Some(json!({ "previousHandle": "outsider_1", "handle": "aster_1" })),
+        )
+        .await;
+    assert_eq!(st_taken, 409);
+    assert_eq!(err_taken["error"], "handle_taken");
+
+    // Friendship + directional grant
+    let f = a
+        .ok("POST", "/friends", Some(json!({ "handle": "@robin_1" })))
+        .await;
+    let fid = f["id"].as_str().unwrap().to_string();
+    b.ok(
+        "PUT",
+        &format!("/friends/{fid}"),
+        Some(json!({ "decision": "accepted", "revision": 1, "invite": true })),
+    )
+    .await;
+
+    // Pair Codex for A and Claude Code for B
+    let ag_a = a
+        .ok(
+            "POST",
+            "/agents",
+            Some(json!({
+                "name": "Aster Codex",
+                "host": "codex",
+                "scopes": ["friends", "requests", "receipts"]
+            })),
+        )
+        .await;
+    let ag_b = b
+        .ok(
+            "POST",
+            "/agents",
+            Some(json!({
+                "name": "Robin Claude",
+                "host": "claude-code",
+                "scopes": ["friends", "requests", "receipts"]
+            })),
+        )
+        .await;
+
+    let mut anon = ApiClient::new(&env.origin, None);
+    let pair_a = anon
+        .ok(
+            "POST",
+            "/pair",
+            Some(json!({ "code": ag_a["pairingCode"], "agentId": ag_a["id"], "host": "codex" })),
+        )
+        .await;
+    let pair_b = anon
+        .ok(
+            "POST",
+            "/pair",
+            Some(json!({ "code": ag_b["pairingCode"], "agentId": ag_b["id"], "host": "claude-code" })),
+        )
+        .await;
+    let mut agent_a = ApiClient::new(&env.origin, Some(pair_a["token"].as_str().unwrap().into()));
+    let mut agent_b = ApiClient::new(&env.origin, Some(pair_b["token"].as_str().unwrap().into()));
+
+    let status_a = agent_a.ok("GET", "/connector/status", None).await;
+    assert_eq!(status_a["handle"], "aster_2");
+    b.ok(
+        "PUT",
+        "/me/incoming-agent",
+        Some(json!({ "agentId": ag_b["id"] })),
+    )
+    .await;
+
+    // Conversation-scoped decision flow
+    let prop = Uuid::new_v4();
+    let bind_a = random_token();
+    let bind_b = random_token();
+    let started = agent_a
+        .ok(
+            "POST",
+            "/connector/conversations/start",
+            Some(json!({
+                "kind": "request",
+                "binding": bind_a,
+                "input": {
+                    "key": Uuid::new_v4(),
+                    "friend": fid,
+                    "proposal": prop,
+                    "optionCount": 3,
+                    "accepted": [2, 3],
+                }
+            })),
+        )
+        .await;
+    let req_id = started["id"].as_str().unwrap().to_string();
+    let mut room_a = ApiClient::new(&env.origin, Some(started["token"].as_str().unwrap().into()));
+
+    let inbox_b = agent_b
+        .ok("GET", "/connector/conversations/inbox", None)
+        .await;
+    assert_eq!(inbox_b.as_array().unwrap().len(), 1);
+    let recv_b = agent_b
+        .ok(
+            "POST",
+            "/connector/conversations/receive",
+            Some(json!({ "id": req_id, "binding": bind_b, "kind": "request" })),
+        )
+        .await;
+    let mut room_b = ApiClient::new(&env.origin, Some(recv_b["token"].as_str().unwrap().into()));
+    room_b
+        .ok(
+            "PUT",
+            &format!("/requests/{req_id}/approval"),
+            Some(json!({ "decision": "approve", "revision": 1, "accepted": [1, 2] })),
+        )
+        .await;
+
+    // Wait for cutoff & release, decide via pv-room decision worker
+    tokio::time::sleep(Duration::from_millis(2400)).await;
+    let dec_pool = env.settings(DbRole::Decision).build_pool().unwrap();
+    let decided = decide_due(&dec_pool, 16).await.unwrap();
+    assert_eq!(decided.len(), 1);
+
+    let ra = room_a.ok("GET", &format!("/receipts/{req_id}"), None).await;
+    let rb = room_b.ok("GET", &format!("/receipts/{req_id}"), None).await;
+    assert_eq!(ra["option"], 2);
+    assert_eq!(ra["outcome"], "agreed");
+    assert_eq!(ra["friend"], "Robin");
+    assert_eq!(rb["friend"], "Aster");
+    assert_eq!(ra["proposal"], prop.to_string());
+
+    // Outsider cannot read receipt
+    let (st_out, _) = c.raw("GET", &format!("/receipts/{req_id}"), None).await;
+    assert_eq!(st_out, 404);
+
+    // Practice partner run + pv-room practice processor
+    let prac = agent_a
+        .ok(
+            "POST",
+            "/connector/practice",
+            Some(json!({ "binding": random_token(), "key": Uuid::new_v4() })),
+        )
+        .await;
+    let prac_id = prac["id"].as_str().unwrap().to_string();
+    let gw = Arc::new(HttpModelGateway::new(OPENAI_PROVIDER, None).unwrap());
+    let (_sd_tx, sd_rx) = watch::channel(false);
+    let m = run_next_room(
+        &env.settings(DbRole::Room),
+        &RunRoomOptions {
+            provider: gw,
+            model_provider: OPENAI_PROVIDER,
+            practice_only: true,
+            guest_bin: None,
+            shutdown: sd_rx,
+        },
+    )
+    .await
+    .unwrap()
+    .expect("practice room claimed");
+    assert_eq!(m.reason, "completed");
+    assert_eq!(m.turns, 4);
+    assert!(!prac_id.is_empty());
+
+    // Meeting E2E slot routing + dinner search rejection of booking
+    let kp_b = MeetingKeyPair::generate();
+    agent_b
+        .ok(
+            "PUT",
+            "/meetings/key",
+            Some(json!({ "publicKey": kp_b.public_key })),
+        )
+        .await;
+    let route = agent_a
+        .ok("GET", &format!("/meetings/route/{fid}"), None)
+        .await;
+    let mkey = Uuid::new_v4();
+    let slot = SealedMeetingPayload::Multi {
+        slots: vec![
+            MeetingSlot {
+                start: "2026-12-01T02:00:00.000Z".into(),
+                duration_minutes: 60,
+            },
+            MeetingSlot {
+                start: "2026-12-01T03:00:00.000Z".into(),
+                duration_minutes: 60,
+            },
+        ],
+    };
+    let sealed = seal_slot(
+        &slot,
+        route["publicKey"].as_str().unwrap(),
+        &SlotBinding {
+            proposal: mkey.to_string(),
+            friend: fid.clone(),
+            recipient_agent: route["recipientAgent"].as_str().unwrap().to_string(),
+        },
+    )
+    .unwrap();
+    let dm = agent_a
+        .ok(
+            "POST",
+            "/connector/conversations/start",
+            Some(json!({
+                "kind": "meeting",
+                "binding": random_token(),
+                "input": {
+                    "key": mkey,
+                    "friend": fid,
+                    "recipientAgent": route["recipientAgent"],
+                    "routeVersion": route["routeVersion"],
+                    "envelope": sealed,
+                    "timeOptions": 2,
+                    "accepted": [1, 2]
+                }
+            })),
+        )
+        .await;
+    let mut dm_sender = ApiClient::new(&env.origin, Some(dm["token"].as_str().unwrap().into()));
+    let (st_book, err_book) = dm_sender
+        .raw(
+            "POST",
+            &format!("/meetings/{}/book", dm["id"].as_str().unwrap()),
+            Some(json!({})),
+        )
+        .await;
+    assert_eq!(st_book, 409);
+    assert_eq!(err_book["error"], "time_search_only");
+
+    // Hosted Dots OAuth2 + PKCE + stateless POST /mcp
+    let dots = a
+        .ok(
+            "POST",
+            "/agents",
+            Some(json!({ "name": "Aster Dot", "host": "dots", "scopes": ["friends"] })),
+        )
+        .await;
+    let verifier = random_token();
+    let challenge = sha256_b64url(&verifier);
+    let http = Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let auth_resp = http
+        .post(format!("{}/oauth/authorize", env.origin))
+        .header("Origin", &env.origin)
+        .form(&[
+            ("client_id", "pocketvegas-dots"),
+            (
+                "redirect_uri",
+                "https://chatgpt.com/connector_platform_oauth_redirect",
+            ),
+            ("response_type", "code"),
+            ("code_challenge_method", "S256"),
+            ("code_challenge", &challenge),
+            ("resource", &format!("{}/mcp", env.origin)),
+            ("state", "xyz123"),
+            ("pair", dots["pairingCode"].as_str().unwrap()),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(auth_resp.status().as_u16(), 303);
+    let loc = auth_resp
+        .headers()
+        .get("location")
+        .unwrap()
+        .to_str()
+        .unwrap();
+    let parsed_loc = url::Url::parse(loc).unwrap();
+    let code = parsed_loc
+        .query_pairs()
+        .find(|(k, _)| k == "code")
+        .unwrap()
+        .1
+        .into_owned();
+    let tok_resp: Value = http
+        .post(format!("{}/oauth/token", env.origin))
+        .form(&[
+            ("grant_type", "authorization_code"),
+            ("client_id", "pocketvegas-dots"),
+            (
+                "redirect_uri",
+                "https://chatgpt.com/connector_platform_oauth_redirect",
+            ),
+            ("resource", &format!("{}/mcp", env.origin)),
+            ("code", &code),
+            ("code_verifier", &verifier),
+        ])
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let access_tok = tok_resp["access_token"].as_str().unwrap();
+    let mcp_resp: Value = http
+        .post(format!("{}/mcp", env.origin))
+        .header("Authorization", format!("Bearer {access_tok}"))
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": { "name": "connection_status", "arguments": {} }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let status_text = mcp_resp["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(status_text.contains("Aster Dot"));
+    assert!(status_text.contains("aster_2"));
+    assert_eq!(owner_a["name"], "Aster");
+    assert_eq!(owner_b["name"], "Robin");
+}
+
+#[tokio::test]
+async fn email_verification_password_reset_deletion_and_tunnel_rate_limits() {
+    let env = TestEnv::start(55484, AppMode::Full, true, false).await;
+    let mut c = ApiClient::new(&env.origin, None);
+
+    // Email verification signup
+    let email = "verified@example.invalid";
+    let (st, _) = c
+        .raw(
+            "POST",
+            "/auth/email/start",
+            Some(json!({ "email": email, "destination": "desk" })),
+        )
+        .await;
+    assert_eq!(st, 202);
+    let link_tok = env.mailer.last_token();
+    let http = Client::builder().build().unwrap();
+    let open_resp = http
+        .post(format!("{}/api/v1/auth/email/open", env.origin))
+        .header("Origin", &env.origin)
+        .json(&json!({ "token": link_tok }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(open_resp.status().as_u16(), 200);
+    let email_cookie = open_resp
+        .headers()
+        .get("set-cookie")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+    let pending: Value = http
+        .get(format!("{}/api/v1/auth/email/pending", env.origin))
+        .header("Cookie", &email_cookie)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let notice: Value = http
+        .get(format!("{}/api/v1/notice", env.origin))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let created: Value = http
+        .post(format!("{}/api/v1/signup", env.origin))
+        .header("Origin", &env.origin)
+        .header("Cookie", &email_cookie)
+        .json(&json!({
+            "name": "Verified Owner",
+            "draftId": pending["draftId"],
+            "password": "initial-passphrase-1234",
+            "handle": "ver_owner",
+            "termsVersion": notice["termsVersion"],
+            "privacyVersion": notice["privacyVersion"],
+            "agreementAccepted": true,
+            "consentVersion": notice["version"],
+            "consentAllowed": true,
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(created["handle"], "ver_owner");
+
+    // Password reset via email
+    let start_reset = http
+        .post(format!("{}/api/v1/auth/password/start", env.origin))
+        .header("Origin", &env.origin)
+        .json(&json!({ "email": email }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(start_reset.status().as_u16(), 202);
+    // Give deferred mail task a moment to deliver
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let reset_tok = env.mailer.last_token();
+    let do_reset = http
+        .post(format!("{}/api/v1/auth/password/reset", env.origin))
+        .header("Origin", &env.origin)
+        .json(&json!({ "token": reset_tok, "password": "replacement-passphrase-5678" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(do_reset.status().as_u16(), 200);
+
+    // Old password fails, new password succeeds
+    let (st_old, _) = c
+        .raw(
+            "POST",
+            "/login",
+            Some(json!({ "email": email, "password": "initial-passphrase-1234" })),
+        )
+        .await;
+    assert_eq!(st_old, 401);
+    c.ok(
+        "POST",
+        "/login",
+        Some(json!({ "email": email, "password": "replacement-passphrase-5678" })),
+    )
+    .await;
+
+    // Owner-confirmed deletion
+    let (st_del_start, _) = c.raw("POST", "/me/deletion/start", Some(json!({}))).await;
+    assert_eq!(st_del_start, 202);
+    let del_tok = env.mailer.last_token();
+    c.ok(
+        "POST",
+        "/me/deletion/confirm",
+        Some(json!({ "token": del_tok })),
+    )
+    .await;
+    let (st_after, _) = c
+        .raw(
+            "POST",
+            "/login",
+            Some(json!({ "email": email, "password": "replacement-passphrase-5678" })),
+        )
+        .await;
+    assert_eq!(st_after, 401);
+
+    // Tunnel Unix socket rejects missing CF-Connecting-IP with 503 and accepts valid visitor IP
+    let sock_path = env.dir.join("tunnel.sock");
+    let unix_listener = UnixListener::bind(&sock_path).unwrap();
+    let api_pool = env.settings(DbRole::Api).build_pool().unwrap();
+    let site = AppState::validate_origin(&env.origin).unwrap();
+    let t_state = Arc::new(AppState {
+        pool: api_pool,
+        origin: env.origin.clone(),
+        origin_host: AppState::host_header_for_url(&site),
+        mode: AppMode::Full,
+        invitation_required: false,
+        model_provider: OPENAI_PROVIDER,
+        notice: Notice::for_provider(OPENAI_PROVIDER),
+        timing: ReleaseTiming::default(),
+        dots_plugin_url: None,
+        dots_registry: Arc::new(DotsClientRegistry::default()),
+        google: None,
+        email: None,
+        operator_token: None,
+        hash_semaphore: Arc::new(Semaphore::new(1)),
+        previous_readiness: AtomicBool::new(false),
+        had_readiness_sample: AtomicBool::new(false),
+        next_login_prune_ms: AtomicU64::new(0),
+        product_root: env.root.clone(),
+        connect_dir: env.dir.join("connect"),
+        web_dir: env.dir.join("web"),
+    });
+    let t_app = router_tunnel(t_state);
+    let t_task = tokio::spawn(async move {
+        let _ = axum::serve(unix_listener, t_app).await;
+    });
+
+    // Send raw HTTP over Unix socket via curl or tokio UnixStream
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let host_hdr = AppState::host_header_for_url(&site);
+    let mut s1 = tokio::net::UnixStream::connect(&sock_path).await.unwrap();
+    s1.write_all(
+        format!("GET /api/v1/notice HTTP/1.1\r\nHost: {host_hdr}\r\nConnection: close\r\n\r\n")
+            .as_bytes(),
+    )
+    .await
+    .unwrap();
+    let mut resp1 = String::new();
+    s1.read_to_string(&mut resp1).await.unwrap();
+    assert!(
+        resp1.starts_with("HTTP/1.1 503"),
+        "missing CF-Connecting-IP must 503: {resp1}"
+    );
+
+    let mut s2 = tokio::net::UnixStream::connect(&sock_path).await.unwrap();
+    s2.write_all(
+        format!(
+            "GET /api/v1/notice HTTP/1.1\r\nHost: {host_hdr}\r\nCF-Connecting-IP: ::ffff:192.0.2.1\r\nConnection: close\r\n\r\n"
+        )
+        .as_bytes(),
+    )
+    .await
+    .unwrap();
+    let mut resp2 = String::new();
+    s2.read_to_string(&mut resp2).await.unwrap();
+    assert!(
+        resp2.starts_with("HTTP/1.1 200"),
+        "valid CF-Connecting-IP must 200: {resp2}"
+    );
+
+    t_task.abort();
+}
+
+#[tokio::test]
+async fn onboarding_mode_restricts_decision_routes() {
+    let env = TestEnv::start(55485, AppMode::Onboarding, false, true).await;
+    let mut c = ApiClient::new(&env.origin, None);
+    let n = c.ok("GET", "/notice", None).await;
+    assert_eq!(n["mode"], "onboarding");
+    assert_eq!(n["signupInvitation"], true);
+
+    let (st_req, err_req) = c.raw("GET", "/requests", None).await;
+    assert_eq!(st_req, 404);
+    assert_eq!(err_req["error"], "unavailable_in_pilot");
+}
+
+#[tokio::test]
+async fn abuse_controls_operator_health_commands_delta_and_muse_credentials() {
+    let env = TestEnv::start(55486, AppMode::Full, false, false).await;
+    let mut owner = ApiClient::new(&env.origin, None);
+    let mut friend = ApiClient::new(&env.origin, None);
+
+    let a = owner.signup("Nora", "nora_owner").await;
+    let b = friend.signup("Milo", "milo_friend").await;
+    assert_eq!(a["handle"], "nora_owner");
+    assert_eq!(b["handle"], "milo_friend");
+    let nora_email = a["email"].as_str().unwrap().to_string();
+
+    // Pair local connector agent for Nora
+    let paired = owner
+        .ok(
+            "POST",
+            "/agents",
+            Some(
+                json!({ "name": "Nora Desk", "host": "codex", "scopes": ["friends", "requests"] }),
+            ),
+        )
+        .await;
+    let pair_res = owner
+        .ok(
+            "POST",
+            "/pair",
+            Some(json!({ "code": paired["pairingCode"] })),
+        )
+        .await;
+    let mut conn = ApiClient::new(
+        &env.origin,
+        Some(pair_res["token"].as_str().unwrap().to_string()),
+    );
+
+    let agent_id = paired["id"].as_str().unwrap().to_string();
+
+    // Friendship & command queue (/commands -> /connector/inbox -> complete)
+    let req_friend = owner
+        .ok(
+            "POST",
+            "/friends",
+            Some(json!({ "handle": "@milo_friend" })),
+        )
+        .await;
+    let fid = req_friend["id"].as_str().unwrap();
+    friend
+        .ok(
+            "PUT",
+            &format!("/friends/{fid}"),
+            Some(json!({ "decision": "accepted", "revision": 1, "invite": true })),
+        )
+        .await;
+
+    let cmd_key = Uuid::new_v4().to_string();
+    let cmd = owner
+        .ok(
+            "POST",
+            "/commands",
+            Some(json!({
+                "key": cmd_key,
+                "agentId": agent_id,
+                "intent": { "op": "friends" }
+            })),
+        )
+        .await;
+    let cmd_id = cmd["id"].as_str().unwrap();
+    let inbox = conn.ok("GET", "/connector/inbox", None).await;
+    assert_eq!(inbox.as_array().unwrap().len(), 1);
+    assert_eq!(inbox[0]["id"], cmd_id);
+    conn.ok(
+        "PUT",
+        &format!("/connector/inbox/{cmd_id}"),
+        Some(json!({ "outcome": "done", "reference": null })),
+    )
+    .await;
+    let cmd_done = owner.ok("GET", &format!("/commands/{cmd_id}"), None).await;
+    assert_eq!(cmd_done["outcome"], "done");
+
+    // decision-changes delta polling
+    let delta0 = owner
+        .ok(
+            "POST",
+            "/decision-changes",
+            Some(json!({ "requests": [], "receipts": [] })),
+        )
+        .await;
+    assert_eq!(delta0["requests"], Value::Null);
+    assert_eq!(delta0["receipts"], Value::Null);
+
+    // Muse agent credentials mint / status / revoke
+    let muse = owner
+        .ok(
+            "POST",
+            "/agents",
+            Some(json!({ "name": "Nora Muse", "host": "muse", "scopes": ["friends"] })),
+        )
+        .await;
+    let muse_id = muse["id"].as_str().unwrap();
+    let minted = owner
+        .ok(
+            "POST",
+            &format!("/agents/{muse_id}/hosted"),
+            Some(json!({ "revision": 1 })),
+        )
+        .await;
+    let cred_tok = minted["token"].as_str().unwrap();
+    let http = Client::builder().build().unwrap();
+    let muse_mcp: Value = http
+        .post(format!("{}/mcp", env.origin))
+        .header("Authorization", format!("Bearer {cred_tok}"))
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": { "name": "connection_status", "arguments": {} }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(
+        muse_mcp["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Nora Muse")
+    );
+    owner
+        .ok(
+            "DELETE",
+            &format!("/agents/{muse_id}"),
+            Some(json!({ "revision": 2 })),
+        )
+        .await;
+    let revoked_mcp = http
+        .post(format!("{}/mcp", env.origin))
+        .header("Authorization", format!("Bearer {cred_tok}"))
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": { "name": "connection_status", "arguments": {} }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(revoked_mcp.status().as_u16(), 401);
+
+    // Operator health endpoints require valid Bearer token
+    let unauth = http
+        .get(format!("{}/api/v1/ops/signup-health", env.origin))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauth.status().as_u16(), 404);
+    let room_h: Value = http
+        .get(format!("{}/api/v1/ops/room-health", env.origin))
+        .header("Authorization", "Bearer 0123456789abcdef0123456789abcdef")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(room_h["checks"].is_object());
+    assert!(room_h["totals"].is_object());
+    assert!(room_h["budget"].is_object());
+    let signup_h: Value = http
+        .get(format!("{}/api/v1/ops/signup-health", env.origin))
+        .header("Authorization", "Bearer 0123456789abcdef0123456789abcdef")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(signup_h["ready"], true);
+    assert_eq!(signup_h["checks"]["database"], true);
+    assert_eq!(signup_h["checks"]["schema"], true);
+
+    // Login rate limiting: repeated bad passwords hit 429 try_again_later with Retry-After
+    let mut hit_429 = false;
+    for _ in 0..32 {
+        let resp = http
+            .post(format!("{}/api/v1/login", env.origin))
+            .header("Origin", &env.origin)
+            .json(&json!({ "email": nora_email, "password": "wrong-password-1234" }))
+            .send()
+            .await
+            .unwrap();
+        if resp.status().as_u16() == 429 {
+            assert!(resp.headers().get("retry-after").is_some());
+            let body: Value = resp.json().await.unwrap();
+            assert_eq!(body["error"], "try_again_later");
+            hit_429 = true;
+            break;
+        }
+    }
+    assert!(
+        hit_429,
+        "expected login brute-force to trigger 429 try_again_later"
+    );
+}

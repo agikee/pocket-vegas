@@ -1,6 +1,6 @@
 # Overlap design review
 
-On November 23, 2026 the independent designer reviewed the production console with two separately paired synthetic owners, a fresh PostgreSQL database, a disposable private room, a scripted model response and the real decision worker. The owner’s agent keeps the proposal and the meaning of each numbered option. The [Overlap handoff](../design-options/impeccable/handoff.md) records the owner journeys.
+On November 23, 2026 the independent designer reviewed the production console with two separately paired synthetic owners, a fresh PostgreSQL database, a disposable private room, a scripted model response and the real decision worker. The owner’s agent keeps the proposal and the meaning of each numbered option. The [Overlap handoff](../design/handoff.md) records the owner journeys.
 
 | Journey | Observed in Chromium |
 | --- | --- |

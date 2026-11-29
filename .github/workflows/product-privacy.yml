@@ -11,12 +11,15 @@ permissions:
 jobs:
   privacy:
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: product
     steps:
       - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
@@ -25,5 +28,28 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y postgresql-16
           echo /usr/lib/postgresql/16/bin >> "$GITHUB_PATH"
-      - run: npm ci --no-audit
-      - run: npm run release:origin
+      - name: Rust formatting and lints
+        run: |
+          cargo fmt --check
+          cargo clippy --workspace --all-targets -- -D warnings
+      - name: Build and test Rust workspace
+        run: |
+          cargo build -p pv-room-guest
+          cargo test --workspace -- --test-threads=1
+      - name: Typecheck and build web console
+        working-directory: product/web
+        run: |
+          npm ci --no-audit --no-fund
+          npm run typecheck
+          npm run build
+      - name: Clean-start check
+        run: python3 test/clean-start.py
+      - name: Zero tracked JS source audit
+        working-directory: .
+        run: |
+          tracked=$(git ls-files '*.js' '*.mjs' '*.cjs')
+          if [ -n "$tracked" ]; then
+            echo "Unexpected tracked JS files:"
+            echo "$tracked"
+            exit 1
+          fi
