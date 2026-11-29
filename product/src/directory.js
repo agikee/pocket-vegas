@@ -1,4 +1,4 @@
-import { ownerNextAction,supportsAgentAction } from '../public/assets/readiness.js';
+import { agentHostCapabilities,ownerNextAction,supportsAgentAction } from '../public/assets/readiness.js';
 import { chargeOwner } from './admission.js';
 import { fields,string,uuid,ensure,bool,current,choice,strings,handle } from './input.js';
 import { row } from './db.js';
@@ -42,7 +42,7 @@ export async function resolveFriend(db,actor,b) {
 export async function friends(db,actor,method,id,action,b) {
   if(['access','field'].includes(action) && method==='PUT') {
     scope(actor,'access');
-    if(actor.agent) ensure(actor.agent.access_friend===id,403,'delegation_limit');
+    if(actor.agent) ensure(actor.agent.access_friend===id&&actor.agent.access_fields.includes('invite'),403,'delegation_limit');
   } else scope(actor,'friends');
   if(!id && method==='GET'){
     const {rows}=await db.query(`SELECT f.*,p.id AS peer_id,p.display_name AS peer_name,p.handle AS peer_handle FROM pv.friendships f
@@ -116,8 +116,11 @@ export async function delegation(db,actor){
   const friend=await relationship(db,actor.owner,a.access_friend);
   const g=await row(db,'SELECT * FROM pv.grants WHERE friendship=$1 AND owner_id=$2',[friend.id,actor.owner]);
   if(friend.state!=='accepted'||!g)return {id:a.id,target:null};
-  return {id:a.id,target:{id:friend.id,state:friend.state,peer:{name:friend.peer_name},outgoing:{
-    revision:g.revision,...Object.fromEntries(a.access_fields.map(k=>[k,g[k]]))}}};
+  const editsProfile=a.access_fields.includes('profile')&&agentHostCapabilities(a.host).nativeChat;
+  return {id:a.id,target:{id:friend.id,state:friend.state,
+    peer:{name:friend.peer_name,...(editsProfile?{handle:friend.peer_handle}:{})},
+    outgoing:{revision:g.revision,...Object.fromEntries(grantFields.filter(k=>a.access_fields.includes(k)).map(k=>[k,g[k]]))},
+    ...(editsProfile?{profileEditing:true}:{})}};
 }
 function publicAgent(a) {
   return {id:a.id,name:a.name,scopes:a.scopes.filter(key=>supportsAgentAction(a.host,key)),accessFriend:a.access_friend,accessFields:a.access_fields,revision:a.revision,
@@ -167,9 +170,13 @@ export async function agents(db,actor,method,id,b) {
   if(a) current(a.revision,b.revision);
   const host=a?.host??choice(b.host??'generic',hosts);
   const name=string(b.name,1,60),caps=strings(b.scopes,scopes).filter(key=>supportsAgentAction(host,key));
-  const target=b.accessFriend==null?null:uuid(b.accessFriend), allowed=strings(b.accessFields??[],grantFields);
+  const target=b.accessFriend==null?null:uuid(b.accessFriend);
+  const allowed=strings(b.accessFields??[],agentHostCapabilities(host).nativeChat?[...grantFields,'profile']:grantFields);
   ensure(caps.includes('access') ? Boolean(target&&allowed.length) : target===null&&!allowed.length);
-  if(target) ensure((await relationship(db,actor.owner,target)).state==='accepted');
+  if(target){
+    const friend=await relationship(db,actor.owner,target);
+    ensure(friend.state==='accepted'&&!friend.practice_for);
+  }
   if(a){
     if(!caps.includes('requests') || !caps.includes('receipts'))await clearIncoming(db,actor.owner,id);
     return publicAgent(await row(db,`UPDATE pv.agents SET name=$2,scopes=$3,access_friend=$4,access_fields=$5,revision=revision+1 WHERE id=$1 RETURNING *,(SELECT verified_at FROM pv.agent_checks WHERE agent=$1) AS verified_at`,[id,name,caps,target,allowed]));

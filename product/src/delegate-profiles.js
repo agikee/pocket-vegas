@@ -1,29 +1,35 @@
 import {ownerOnly,scope,notice} from './auth.js';
 import {current,ensure,fields,Problem,uuid} from './input.js';
 import {row} from './db.js';
+import {agentHostCapabilities} from '../public/assets/readiness.js';
 
 const name=/^[a-z][a-z0-9_]{0,31}$/;
-export async function friendProfile(db,actor,method,friendId,body){
-  ownerOnly(actor);
+export async function friendProfile(db,actor,method,friendId,body,{fieldsOnly=false}={}){
   const id=uuid(friendId);
-  const projection='profile_fields AS fields,daily_limit AS "dailyLimit",profile_revision AS revision';
+  if(fieldsOnly){
+    const agent=actor.agent;
+    ensure(agent?.token_hash&&!actor.room&&agentHostCapabilities(agent.host).nativeChat,403,'paired_connection_required');
+    scope(actor,'access');
+    ensure(agent.access_friend===id&&agent.access_fields.includes('profile'),403,'delegation_limit');
+  }else ownerOnly(actor);
+  const projection='profile_fields AS fields,profile_revision AS revision'+(fieldsOnly?'':',daily_limit AS "dailyLimit"');
   const before=await row(db,`SELECT ${projection} FROM pv.grants g WHERE friendship=$1 AND owner_id=$2
     AND EXISTS(SELECT FROM pv.friendships f JOIN pv.owners peer
       ON peer.id=CASE WHEN f.sender=$2 THEN f.recipient ELSE f.sender END
-      WHERE f.id=g.friendship AND peer.practice_for IS NULL)`+
+      WHERE f.id=g.friendship AND f.state='accepted' AND peer.practice_for IS NULL)`+
     (method==='PUT'?' FOR UPDATE':''),[id,actor.owner]);
   ensure(before,404,'not_found');
   if(method==='GET')return before;
   ensure(method==='PUT',405,'method');
-  fields(body,['revision','fields','dailyLimit']);
+  fields(body,fieldsOnly?['revision','fields']:['revision','fields','dailyLimit']);
   current(before.revision,body.revision);
   ensure(Array.isArray(body.fields)&&body.fields.length<=12&&body.fields.every(k=>typeof k==='string'&&name.test(k)&&k!=='constructor'&&k!=='prototype')
     &&new Set(body.fields).size===body.fields.length);
-  ensure(Number.isInteger(body.dailyLimit)&&body.dailyLimit>=1&&body.dailyLimit<=256);
+  if(!fieldsOnly)ensure(Number.isInteger(body.dailyLimit)&&body.dailyLimit>=1&&body.dailyLimit<=256);
   const allowed=body.fields.toSorted();
-  if(allowed.join()===before.fields.join()&&body.dailyLimit===before.dailyLimit)return before;
-  return row(db,`UPDATE pv.grants SET profile_fields=$3,daily_limit=$4,profile_revision=profile_revision+1
-    WHERE friendship=$1 AND owner_id=$2 RETURNING ${projection}`,[id,actor.owner,allowed,body.dailyLimit]);
+  if(allowed.join()===before.fields.join()&&(fieldsOnly||body.dailyLimit===before.dailyLimit))return before;
+  return row(db,`UPDATE pv.grants SET profile_fields=$3,daily_limit=coalesce($4,daily_limit),profile_revision=profile_revision+1
+    WHERE friendship=$1 AND owner_id=$2 RETURNING ${projection}`,[id,actor.owner,allowed,fieldsOnly?null:body.dailyLimit]);
 }
 
 export async function chargeFriend(db,friend,recipient,limit){

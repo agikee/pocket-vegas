@@ -1,5 +1,6 @@
 import {hosted,nextActionPanel} from './onboarding.js';
 import {receiptLine,h,link,heading,empty,submit,friendLabel} from './ui.js';
+import {meetingAdvice} from './decision-help.js';
 
 export function commandFields(s,agentId){
  const agent=s.agents.find(a=>a.id===agentId);
@@ -62,7 +63,7 @@ export function meetingList(meetings,latest=false,requests=[],friends=[]){
  const items=latest?meetings.slice(0,1):meetings;
  const rows=items.map(m=>{
    const detail=m.findTime && m.status==='agreed' ? 'Ask your agent for the time in your time zone.' :
-     meetingStates[m.status]?.[1]||'Check again for an update.';
+     meetingAdvice(m.status,m.findTime)||meetingStates[m.status]?.[1]||'Check again for an update.';
    let action='';
    if(!latest&&requests.some(r=>r.id===m.id&&['pending','approved'].includes(r.status))){
      if(m.status==='pending'&&m.direction==='received')action='<button class="text-button" data-decline="'+h(m.id)+'">Decline request</button>';

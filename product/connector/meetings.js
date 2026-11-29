@@ -10,6 +10,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {newMeetingKey, openSlot, sealSlot} from './meeting-privacy.js';
 import {dinnerSlots,sendOpening} from './dinner.js';
 import {resolveSlot} from './meeting-slot.js';
+import {meetingAdvice} from '../public/assets/decision-help.js';
 
 function validateConfig(profile) {
   if (!profile || typeof profile.timeZone!=='string' || !Number.isInteger(profile.durationMinutes) ||
@@ -35,6 +36,10 @@ async function availability(config,slot,peer) {
   const result=await runAdapter(config.adapter,{op:'availability',slot,peer});
   if(typeof result?.available!=='boolean') throw Error('Private availability has not been confirmed.');
   return result.available;
+}
+function withNextStep(result,findTime=false){
+  const next=meetingAdvice(result?.status,findTime);
+  return next?{...result,next}:result;
 }
 async function activeKey(base) {
   return await getPrivate(join(base,'key.json')) ?? await save(base,'key.json',newMeetingKey());
@@ -86,7 +91,7 @@ export function meetingHost(api,file,{chat,clientForToken}={}) {
     const config=await profile();
     if(!config) return {status:'setup_required',message:'Connect your private availability and booking provider on this agent.'};
     const {matches}=await api('/friends/resolve','POST',{query:person.trim()});
-    if(matches.length!==1)return {status:matches.length?'choose_friend':'friend_not_found',matches:matches.map(({name,handle})=>({name,handle}))};
+    if(matches.length!==1)return friendChoice(matches);
     const peer=matches[0];
     let slot,slots;
     const duration=durationMinutes??config.durationMinutes;
@@ -104,11 +109,15 @@ export function meetingHost(api,file,{chat,clientForToken}={}) {
     let record=await getPrivate(join(records,stem+'.json'));
     if(!record){
       let accepted;
-      if(findTime){
-        accepted=[];
-        for(const [i,candidate] of slots.entries())if(await availability(config,candidate,peer))accepted.push(i+1);
-        if(!accepted.length)return {status:'declined',reason:'sender_unavailable',friend:peer.name};
-      }else if(!await availability(config,slot,peer))return {status:'declined',reason:'sender_unavailable',friend:peer.name,slot};
+      try{
+        if(findTime){
+          accepted=[];
+          for(const [i,candidate] of slots.entries())if(await availability(config,candidate,peer))accepted.push(i+1);
+          if(!accepted.length)return {status:'declined',reason:'sender_unavailable',friend:peer.name,next:'None of the proposed times work for you. Would you like to try another day?'};
+        }else if(!await availability(config,slot,peer))return {status:'declined',reason:'sender_unavailable',friend:peer.name,slot,next:'That time doesn’t work for you. Would you like to suggest another?'};
+      }catch{
+        return {status:'source_unavailable',next:'Your agent couldn’t check your availability. Reconnect your availability source to this agent, then try again.'};
+      }
       const {recipientAgent,publicKey,routeVersion}=await api('/meetings/route/'+peer.id);
       const proposal=randomUUID(), binding={proposal,friend:peer.id,recipientAgent};
       record=await save(records,stem+'.json',{chatNamespace:room.namespace,peer,...(findTime?{slots,accepted}:{slot}),proposal,recipientAgent,routeVersion,envelope:sealSlot(findTime?{slots}:slot,publicKey,binding)});
@@ -120,7 +129,7 @@ export function meetingHost(api,file,{chat,clientForToken}={}) {
       return status({id});
     }
     const result=await room.run(id,'/meetings/'+id);
-    return {id,friend:peer.name,slot:record.slot,timeZone:config.timeZone,status:result.status};
+    return withNextStep({id,friend:peer.name,slot:record.slot,timeZone:config.timeZone,status:result.status});
   }
   async function answerOffer(config,key,item,send){
     const slot=openSlot(item.envelope,key.privateKey,item);
@@ -228,18 +237,18 @@ export function meetingHost(api,file,{chat,clientForToken}={}) {
     const scope=chat??await operatorChat(api,file,options);
     const value=await meetingStatus(api,args,scope,!chat);
     const describe=async item=>{
-      if(!item?.findTime)return item;
+      if(!item?.findTime)return withNextStep(item);
       const result={id:item.id,friend:item.friend,status:item.status};
       if(item.status==='agreed'){
         const receipt=await scope.run(item.id,'/receipts/'+item.id);
         const mapping=await getPrivate(join(base,'times',item.id+'.json'));
         const slot=mapping?.slots[receipt.option-1];
-        if(!slot || receipt.outcome!=='agreed')return {...result,status:'time_unavailable'};
-        const {timeZone}=await profile();
+        const timeZone=(await profile())?.timeZone;
+        if(!slot || !timeZone || receipt.outcome!=='agreed')return withNextStep({...result,status:'time_unavailable'},true);
         return {...result,slot,timeZone,localTime:new Intl.DateTimeFormat('en-US',{timeZone,dateStyle:'full',
           timeStyle:'long'}).format(new Date(slot.start))};
       }
-      return result;
+      return withNextStep(result,true);
     };
     return Array.isArray(value)?Promise.all(value.map(describe)):describe(value);
   }
@@ -254,7 +263,7 @@ export async function meetingStatus(api,{person,id,waitSeconds=0}={},chat,includ
   let friendId;
   if(person){
     const {matches}=await api('/friends/resolve','POST',{query:person.trim()});
-    if(matches.length!==1)return {status:matches.length?'choose_friend':'friend_not_found',matches:matches.map(({name,handle})=>({name,handle}))};
+    if(matches.length!==1)return friendChoice(matches);
     friendId=matches[0].id;
   }
   const deadline=Date.now()+Math.min(20,Math.max(0,waitSeconds))*1000;
@@ -280,6 +289,11 @@ export async function meetingStatus(api,{person,id,waitSeconds=0}={},chat,includ
       return id?items[0]??{status:'unavailable'}:items;
     await delay(Math.min(750,deadline-Date.now()));
   }
+}
+
+function friendChoice(matches){
+  return {status:matches.length?'choose_friend':'friend_not_found',matches:matches.map(({name,handle})=>({name,handle})),
+    next:matches.length?'Which friend did you mean? Choose their @handle.':'Check the person’s @handle in Friends.'};
 }
 
 export function parseMeetingSentence(sentence) {

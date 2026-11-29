@@ -16,6 +16,8 @@ Open [the owner console](http://127.0.0.1:4410). Create an account, pair your ex
 
 A connected Codex or Claude Code owner can ask **“Pick a dinner spot with the practice agent.”** A private synthetic partner participates through the normal room and receipt flow with a scripted processor. For real friendships, each owner chooses which fields their delegate may use with that person and how many requests that friend can send per day. Configure an existing local profile file or a provider that reads the personal agent's own store. A fresh delegate gets only the permitted, available fields at room initialization. [Owner-side profile setup](docs/operations.md#build-a-delegate-from-the-owners-existing-profile) · [Protected Linux chat](docs/operations.md#open-a-protected-local-chat)
 
+With an authorized Codex or Claude Code connection you can say **“Let my delegate use my food preferences with Robin, but keep my appointment details private.”** Review the exact friend and categories in your agent's confirmation before saving. When a decision ends without a shared choice, your chat suggests trying different options. [Chat permissions and source setup](docs/operations.md#change-a-friends-delegate-permission-in-chat)
+
 ## How a request works
 
 For a dinner-time search, ask **“Find a time for dinner with Jane tomorrow.”** The sending connector supplies a sealed list of candidate times to the selected receiver. Each connector checks its own availability. Each participating agent can translate the released choice into a local time. [Owner setup and room privacy](docs/one-sentence-meetings.md#find-a-dinner-time)

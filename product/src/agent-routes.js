@@ -22,8 +22,8 @@ export async function agentRoute(db,actor,method,path,body,timing){
     return {validForSeconds:90};
   }
   if(path==='/connector/profile-handoff')return profileHandoff(db,actor,method,body);
-  const profile=/^\/friends\/([^/]+)\/profile$/.exec(path);
-  if(profile)return friendProfile(db,actor,method,profile[1],body);
+  const profile=/^\/friends\/([^/]+)\/(profile|profile-fields)$/.exec(path);
+  if(profile)return friendProfile(db,actor,method,profile[1],body,{fieldsOnly:profile[2]==='profile-fields'});
   const friend=/^\/friends(?:\/([^/]+)(?:\/(access|field))?)?$/.exec(path);
   if(friend)return friends(db,actor,method,friend[1],friend[2],body);
   if(path.startsWith('/receipts')||path.startsWith('/requests'))return requests(db,actor,method,path,body,timing);

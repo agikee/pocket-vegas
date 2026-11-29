@@ -196,6 +196,11 @@ test('two hosts evaluate privately, resume after an unknown result and confirm e
 
 test('sender and receiver decline from their own private sources, with unknown or ambiguous inputs kept pending',async t=>{
   const x=await setup(t);
+  await x.provider('a',{fail:true});
+  const interrupted=await x.a.schedule(intent);
+  assert.equal(interrupted.status,'source_unavailable');
+  assert.match(interrupted.next,/Reconnect your availability source/);
+  assert.equal(x.submissions.length,0);
   await x.provider('a',{available:false});
   assert.equal((await x.a.schedule(intent)).reason,'sender_unavailable');
   assert.equal(x.submissions.length,0);
@@ -212,6 +217,9 @@ test('sender and receiver decline from their own private sources, with unknown o
   await x.provider('b',{available:false});
   await x.b.tick(); await x.a.tick();
   assert.equal(x.info.get(request.id).status,'declined');
+  const ended=await x.a.status({id:request.id});
+  assert.match(ended.next,/try another time/);
+  assert.doesNotMatch(ended.next,/source|busy|provider|permission/i);
   assert.deepEqual(x.transitions,[{available:false}]);
   assert.ok((await x.logs('a')).every(op=>op.op==='availability'));
 });

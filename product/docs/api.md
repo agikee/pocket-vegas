@@ -9,10 +9,14 @@ All routes are prefixed with `/api/v1`. Browser sessions use an HTTP-only SameSi
 | `/auth/email/start`, `/auth/email/open`, `/auth/email/pending` | Begin password signup through Resend, open the short-lived link on the receiving browser and inspect its verified signup address. |
 | `/agents`, `/agents/:id`, `/agents/:id/pairing`, `/pair` | Owners pair, scope and revoke a connection. A one-time pairing code expires in ten minutes. |
 | `/friends`, `/friends/:id`, `/friends/:id/access`, `/friends/:id/field` | An accepted friendship starts with invitations off in both directions. A grantor or their delegated agent can change the grantor’s own invitation permission. |
+| `/friends/:id/profile` | The signed-in owner reads or replaces their own profile field names and incoming request limit for this friend. |
+| `/friends/:id/profile-fields` | An explicitly authorized local connector reads the owner's allowed field names and revision for its selected friend. PUT accepts only `{revision, fields}` and returns the saved fields and revision. A stale revision requires a fresh review. |
 | `/commands`, `/commands/:id`, `/connector/inbox`, `/connector/inbox/:id`, `/connector/delegation` | The console queues a typed directory, invitation or receipt action for one paired agent. The connector acknowledges the operation. Free-text questions belong in the agent host. |
 | `/requests`, `/requests/:id/approval` | Lists visible requests and records permitted participant actions. New proposals enter via the conversation start endpoint. Owners can review, decline and withdraw when authorized. |
 | `/receipts`, `/receipts/:id` | Return released results to a participating owner or that request’s pinned agent with receipts scope. |
 | `/connector/deliveries`, `/connector/deliveries/:id`, `/agents/:id/last-delivery` | Agents acknowledge delivery after durable local storage. The owner can view the selected agent’s latest acknowledged receipt. |
+
+The owner can use `POST /agents` when pairing Codex or Claude Code, or `PUT /agents/:id` on an existing connection, to grant the `access` scope, an accepted `accessFriend`, and the `profile` entry in `accessFields`. Invitation authority uses the separate `invite` entry. Changing the connection takes effect with its existing credential. A connector with profile authority can read `/connector/delegation` to identify its single target by name and handle, even without directory access. Only field names pass through the profile policy API. The owner's source supplies values at room startup.
 
 ## Signup, handle changes and privacy
 

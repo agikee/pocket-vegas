@@ -2,8 +2,9 @@ import {deletionSettings} from './account-actions.js';
 import {receiptLine,h,icon,link,submit,heading,empty,check,field,initials,avatar,bot,consent,time,friendLabel} from './ui.js';
 import {nextActionPanel,canReceiveRequests,connectionPanel,hostName,hostSelect,hostNote,stateLabel,supportsAction} from './onboarding.js';
 import {meetingList} from './requests.js';
-export const permissions={friends:'Manage friends and inspect permissions',access:'Change invitation permissions',requests:'Create and answer decision requests',receipts:'Read decision receipts'};
-const fieldNames={invite:'Request invitations'};
+import {agentHostCapabilities} from './readiness.js';
+export const permissions={friends:'Manage friends and inspect permissions',access:'Manage permissions for one friend',requests:'Create and answer decision requests',receipts:'Read decision receipts'};
+const fieldNames={invite:'Request invitations',profile:'Change which details my delegate can use'};
 function publicHandle(value='',signup=false){
   return '<div class="field public-handle"><label for="public-handle">Public handle</label><div class="handle-input"><span aria-hidden="true">@</span>'+
     '<input id="public-handle" name="handle" type="text" required maxlength="41" placeholder="yourname" autocomplete="off" autocapitalize="none" spellcheck="false" value="'+h(value)+'" aria-describedby="handle-help"></div>'+
@@ -154,25 +155,35 @@ export function personMatch(person,s){
   return '<div class="search-match">'+personName(person)+action+'</div>';
 }
 export const profileKeyPattern=/^[a-z][a-z0-9_]{0,31}$/;
+function profileLabel(key){
+  if(key==='pv_free_busy')return 'free/busy availability';
+  return key==='room_opening'?'private opening statement':key.replaceAll('_',' ');
+}
 export function profileField(key,selected){
-  const label=key==='room_opening'?'Private opening statement':key;
-  return '<label class="checkline"><input type="checkbox" name="profileField" value="'+h(key)+'" '+(selected?'checked':'')+'><span>'+h(label)+'</span></label>';
+  const text=profileLabel(key),label=text[0].toUpperCase()+text.slice(1);
+  const detail=key==='pv_free_busy'?'<small>Only “free” or “busy”, when your agent can supply that detail separately.</small>':'';
+  return '<label class="checkline"><input type="checkbox" name="profileField" value="'+h(key)+'" '+(selected?'checked':'')+'><span>'+h(label)+detail+'</span></label>';
 }
 export function profileSummary(fields){
   if(!fields.length)return 'Only your approved option numbers.';
-  const labels=['Your approved option numbers',...fields.map(key=>key==='room_opening'?'a private opening statement':key)];
+  const labels=['Your approved option numbers',...fields.map(key=>key==='room_opening'?'a private opening statement':profileLabel(key))];
   return new Intl.ListFormat('en',{style:'long',type:'conjunction'}).format(labels)+'.';
 }
 function profileEditor(s,friend){
   const policy=s.profile,peer=friend.peer.name;
   if(!policy)return '<section class="direction"><h2 class="panel-title">Your delegate with '+h(peer)+'</h2><p class="note">The profile settings could not be loaded.</p><button type="button" class="secondary" data-retry>Try again</button></section>';
-  const keys=[...new Set(['room_opening',...policy.fields])];
+  const keys=[...new Set(['pv_free_busy','room_opening',...policy.fields])];
+  const delegated=s.agents.find(agent=>agent.state==='linked' && agentHostCapabilities(agent.host).nativeChat &&
+    agent.scopes.includes('access') && agent.accessFriend===friend.id && agent.accessFields.includes('profile'));
+  const inChat=delegated?'<p class="note">Ask '+h(delegated.name)+' to change a permission. For example, “Let my delegate use my food preferences with @'+h(friend.peer.handle)+'.” Your agent will show the change for you to confirm.</p>':
+    '<p class="note">To change these permissions in chat, '+link('choose an agent','agents')+' and allow it to manage profile details for this friend.</p>';
   return '<form class="direction profile-editor" data-op="friend-profile" data-id="'+h(friend.id)+'" data-revision="'+h(policy.revision)+'">'+
-    '<h2 class="panel-title">Your delegate with '+h(peer)+'</h2><p class="note">When a room starts, your agent builds a new delegate using only the details you allow for '+h(peer)+'. Private values stay with your agent until it prepares that room.</p>'+
-    '<fieldset class="block"><legend>Allowed profile fields</legend><div data-profile-fields>'+keys.map(key=>profileField(key,policy.fields.includes(key))).join('')+'</div></fieldset>'+
+    '<h2 class="panel-title">Your delegate with '+h(peer)+'</h2><p class="note">These permissions apply to every new conversation with '+h(peer)+' until you change them.</p>'+inChat+
+    '<fieldset class="block"><legend>Allowed details</legend><div data-profile-fields>'+keys.map(key=>profileField(key,policy.fields.includes(key))).join('')+'</div></fieldset>'+
+    '<details class="request-details"><summary>Add a field by name</summary>'+
     '<div class="profile-key-entry"><label class="field">Field name<input type="text" name="newField" maxlength="32" placeholder="dining_preferences" autocapitalize="none" autocomplete="off" spellcheck="false" aria-describedby="profile-key-help"></label>'+
     '<button type="button" class="secondary" data-add-field>Add field</button></div>'+
-    '<p id="profile-key-help" class="note">PocketVegas saves up to 12 field names. Use names from your agent’s local profile and keep private values there.</p>'+
+    '<p id="profile-key-help" class="note">Use a field name from your agent’s profile. Private values stay with your agent until it prepares a room.</p></details>'+
     '<p class="note profile-preview"><strong>New rooms may use</strong> <span data-profile-summary aria-live="polite">'+h(profileSummary(policy.fields))+'</span></p>'+
     '<label class="field profile-limit">Daily request limit<input type="number" name="dailyLimit" min="1" max="256" step="1" value="'+h(policy.dailyLimit)+'" required aria-describedby="daily-limit-help"></label>'+
     '<p id="daily-limit-help" class="note">Maximum requests '+h(peer)+' can start with you per UTC day (1–256).</p>'+
@@ -211,7 +222,7 @@ export function agentsPage(s,id,linking,selectedHost='codex'){
     (a?connectionPanel(a,pilot):'')+
     (!pilot&&canReceiveRequests(a)?'<section class="connection-routing"><h2 class="small-title">Incoming requests</h2><p class="note">'+(s.me.incomingAgentId===a.id?'Friends’ requests go to this connection.':'You can choose one eligible agent to receive friends’ requests.')+'</p>'+link('Choose receiving agent','agents')+'</section>':'')+
     '<form class="paper-panel set-up" data-op="agent" data-id="'+(a?.id??'')+'" data-revision="'+(a?.revision??'')+'">'+(a?'':hostSelect(selectedHost)+'<p class="note host-note" id="host-note">'+h(hostNote(selectedHost))+'</p><div data-host-guide></div>')+field('Agent name','name','text','required maxlength="60" value="'+h(a?.name||hostName(selectedHost))+'"')+'<fieldset class="block"><legend>Allowed actions</legend>'+Object.entries(permissions).filter(([k])=>permitted(k)&&supportsAction(a?.host,k)).map(([k,v])=>check(k,v,a?.scopes.includes(k))).join('')+'</fieldset>'+
-    '<details class="request-details" data-access-limits '+(a?.accessFriend?'open':'')+'><summary>Limits for sharing changes</summary><p class="note">Choose one friend and at least one permission this agent can change.</p>'+(!s.friends.some(f=>f.state==='accepted')?link('Connect with a friend','friends'):'')+'<label class="field">Friend<select name="target" aria-label="Friend"><option value="">Choose a friend</option>'+s.friends.filter(f=>f.state==='accepted').map(f=>'<option value="'+f.id+'" '+(a?.accessFriend===f.id?'selected':'')+'>'+h(friendLabel(f,s.friends))+'</option>').join('')+'</select></label>'+Object.entries(fieldNames).map(([k,v])=>check('field-'+k,v,a?.accessFields.includes(k))).join('')+'</details><div class="form-foot">'+(a?'<button type="button" class="secondary" data-disconnect="'+a.id+'">Disconnect</button>':'')+submit(a?'Save permissions':'Create pairing code')+'</div></form>';
+    '<details class="request-details" data-access-limits '+(a?.accessFriend?'open':'')+'><summary>Limits for sharing changes</summary><p class="note">Choose one friend and at least one permission this agent can change.</p>'+(!s.friends.some(f=>f.state==='accepted')?link('Connect with a friend','friends'):'')+'<label class="field">Friend<select name="target" aria-label="Friend"><option value="">Choose a friend</option>'+s.friends.filter(f=>f.state==='accepted').map(f=>'<option value="'+f.id+'" '+(a?.accessFriend===f.id?'selected':'')+'>'+h(friendLabel(f,s.friends))+'</option>').join('')+'</select></label>'+Object.entries(fieldNames).filter(([key])=>key!=='profile'||(!pilot&&(!a||agentHostCapabilities(a.host).nativeChat))).map(([k,v])=>check('field-'+k,v,a?.accessFields.includes(k))).join('')+'</details><div class="form-foot">'+(a?'<button type="button" class="secondary" data-disconnect="'+a.id+'">Disconnect</button>':'')+submit(a?'Save permissions':'Create pairing code')+'</div></form>';
 }
 export function settings(s){
   const me=s.me,agreement=me.agreement;

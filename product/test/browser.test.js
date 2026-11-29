@@ -38,11 +38,18 @@ test('two authenticated browser sessions share through a real connector and revo
   await b.getByRole('link',{name:'Edit'}).waitFor();await a.reload();await a.getByRole('link',{name:'Edit'}).waitFor();
   await a.locator('nav').getByText('Agents').click();await a.getByRole('link',{name:'Link an agent',exact:true}).first().click();
   await a.getByLabel('Agent name').fill('Cedar');
-  await a.getByLabel('Manage friends and inspect permissions').check();await a.getByLabel('Change invitation permissions').check();
+  await a.getByLabel('Manage friends and inspect permissions').check();await a.getByLabel('Manage permissions for one friend').check();
   await a.locator('summary').click();
   await a.getByRole('button',{name:'Create pairing code'}).click();
   assert.equal(await a.locator('select[name=target]').evaluate(el=>el===document.activeElement),true);
   await a.getByLabel('Friend',{exact:true}).selectOption({label:'Robin Vale'});await a.getByLabel('Request invitations',{exact:true}).check();
+  const changeDetails=a.getByLabel('Change which details my delegate can use');
+  assert.equal(await changeDetails.isChecked(),false);
+  await changeDetails.check();
+  await a.getByLabel('Agent app').selectOption('muse');
+  assert.equal(await changeDetails.isVisible(),false);
+  await a.getByLabel('Agent app').selectOption('codex');
+  assert.equal(await changeDetails.isChecked(),false);
   await a.getByRole('button',{name:'Create pairing code'}).click();
   const old=await a.getByLabel('One-time pairing code').inputValue();
   await a.getByRole('button',{name:'Close dialog'}).click();
@@ -67,7 +74,7 @@ test('two authenticated browser sessions share through a real connector and revo
   await a.getByRole('link',{name:'Manage',exact:true}).click();
   await a.getByRole('heading',{name:'Connection verified'}).waitFor();
   assert.equal(await a.getByRole('link',{name:'Choose receiving agent'}).count(),0);
-  assert.match(await a.locator('.connection-panel').innerText(),/check its identity, manage friends, and change the invitation permissions you delegated/);
+  assert.match(await a.locator('.connection-panel').innerText(),/check its identity, manage friends, and change the invitation permission you delegated/);
   await a.getByText('Update connector',{exact:true}).click();
   const update=a.locator('details[open]').filter({hasText:'Update connector'});
   const download=update.getByRole('link',{name:'Download setup file'});
@@ -89,6 +96,13 @@ test('two authenticated browser sessions share through a real connector and revo
   await a.getByLabel('Allow Robin Vale to send me requests').uncheck();await a.getByRole('button',{name:'Save permissions'}).click();
   await a.getByText('Sharing permissions saved.').waitFor();
   assert.equal(JSON.parse((await mcp.callTool({name:'friends',arguments:{}})).content[0].text)[0].outgoing.invite,false);
+  await a.locator('nav a[href="#agents"]').click();
+  await a.getByRole('link',{name:'Manage',exact:true}).click();
+  await a.getByLabel('Change which details my delegate can use').check();
+  await a.getByRole('button',{name:'Save permissions'}).click();
+  await a.locator('nav a[href="#friends"]').click();
+  await a.getByRole('link',{name:'Edit'}).click();
+  await a.getByText(/Ask Cedar to change a permission/).waitFor();
   await db.pool('admin').query("UPDATE pv.owners SET consent_version='openai-decisions-1' WHERE display_name='Robin Vale'");
   await b.locator('nav').getByText('Settings').click();await b.reload();
   await b.getByText(/Processing terms have changed/).waitFor();
@@ -180,6 +194,7 @@ test('desktop and phone retain owner history while only the originating and chos
    assert.equal(released.length,1);assert.equal(released[0].option,2);
    assert.deepEqual(Object.keys(released[0]).sort(),['friend','id','option','outcome','proposal']);
    assert.ok(!JSON.stringify(released).includes(marker));
+   await modal.getByText('Technical details',{exact:true}).click();
    assert.ok((await modal.innerText()).includes(released[0].id));
    await p.getByRole('button',{name:'Close dialog'}).click();
    if(i===0){
@@ -204,6 +219,7 @@ test('desktop and phone retain owner history while only the originating and chos
    await page.getByRole('button',{name:'View receipt'}).click();
    const modal=page.getByRole('dialog');
    await modal.getByText('Option 2 agreed').waitFor();
+   await modal.getByText('Technical details',{exact:true}).click();
    await modal.getByText(id,{exact:true}).waitFor();
    await page.getByRole('button',{name:'Close dialog'}).click();
  }
@@ -211,6 +227,23 @@ test('desktop and phone retain owner history while only the originating and chos
  await a.locator('nav a[href="#settings"]').click();await a.getByRole('button',{name:'Sign out'}).click();
  await a.getByLabel('Email',{exact:true}).fill(logins[0].email);await a.getByLabel('Password',{exact:true}).fill(logins[0].password);
  await a.getByRole('button',{name:'Sign in'}).click();await a.getByRole('button',{name:'View receipt'}).waitFor();
+ const second=await mcpClients[0].callTool({name:'create_request',arguments:{key:randomUUID(),friend:friend.id,proposal:randomUUID(),optionCount:2,accepted:[1]}});
+ const noMatch=JSON.parse(second.content[0].text).id;
+ const otherChat=await openChat(files[1],'no-match-chat',noMatch);
+ assert.ok(!(await otherChat.callTool({name:'answer_request',arguments:{id:noMatch,decision:'approve',revision:1,accepted:[2]}})).isError);
+ const end=Date.now()+10000;while(!(await decide(pools.decision))&&Date.now()<end)await delay(100);
+ await a.locator('nav a[href="#requests"]').click();
+ const line=a.locator('.report-line').filter({hasText:'No agreement'});
+ await line.getByRole('button',{name:'View receipt'}).click();
+ await a.getByRole('dialog').getByText(/Ask your agent to try different options/).waitFor();
+ for(const host of [mcpClients[0],otherChat]){
+   const out=await host.callTool({name:'receipt',arguments:{id:noMatch}});
+   const receipt=JSON.parse(out.content[0].text);
+   assert.equal(receipt.outcome,'no_agreement');
+   assert.deepEqual(Object.keys(receipt).sort(),['friend','id','option','outcome','proposal']);
+   assert.match(out.content[1].text,/try different options/);
+   assert.ok(!JSON.stringify(out.content).includes(marker));
+ }
  assert.deepEqual(events,[]);
 });
 

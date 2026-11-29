@@ -96,12 +96,14 @@ test('owners claim handles, find each other, route and follow one meeting throug
   const editor=b.locator('form[data-op="friend-profile"]');
   const baseline=await ownerCall(b,'/friends/'+friend.id+'/profile');
   assert.deepEqual(baseline.fields,[]);
+  assert.equal(await editor.getByLabel('Free/busy availability',{exact:false}).isChecked(),false);
   assert.equal(await editor.getByLabel('Private opening statement').isChecked(),false);
   await editor.getByLabel('Private opening statement').check();
+  await editor.getByText('Add a field by name',{exact:true}).click();
   await editor.getByLabel('Field name').fill('dining_preferences');
   await editor.getByRole('button',{name:'Add field'}).click();
   await editor.getByLabel('Daily request limit').fill('3');
-  assert.match(await editor.locator('[data-profile-summary]').innerText(),/private opening statement, and dining_preferences/);
+  assert.match(await editor.locator('[data-profile-summary]').innerText(),/private opening statement, and dining preferences/);
   await capture(b,'friend-delegate-profile-phone');
   await editor.getByRole('button',{name:'Save delegate profile'}).click();
   await b.getByText('Delegate profile saved.',{exact:true}).waitFor();

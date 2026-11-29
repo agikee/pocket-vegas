@@ -46,9 +46,11 @@ async function registerClaudeBinding(name,program,file){
   const command=[process.execPath,program,'claude-pretool',file].map(quote).join(' ');
   const matcherFor=tools=>'^mcp__'+name+'__('+tools.join('|')+')$';
   const matcher=matcherFor(conversationTools);
+  const priorTools=conversationTools.filter(tool=>tool!=='edit_friend_permission');
   const previous=new Set([
-    matcherFor(conversationTools.filter(tool=>tool!=='practice_decision')),
-    matcherFor(conversationTools.filter(tool=>!['find_dinner_time','practice_decision'].includes(tool)))
+    matcherFor(priorTools),
+    matcherFor(priorTools.filter(tool=>tool!=='practice_decision')),
+    matcherFor(priorTools.filter(tool=>!['find_dinner_time','practice_decision'].includes(tool)))
   ]);
   await editConfig(path,settings=>{
     settings.hooks??={};

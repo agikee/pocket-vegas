@@ -4,6 +4,8 @@ import {receiptLine,api,h,icon,link,field,submit,announce,modal,initials,message
 import {signup,emailStep,policyPage,policyAvailable,desk,friendsPage,friendDetail,agentsPage,settings,permissions,personMatch,profileKeyPattern,profileField,profileSummary} from './views.js';
 import {cloudUnavailable,connectionPanel,dotsPreview,hostName,hostNote,hostSubmitLabel,pairingBody,stateLabel,supportsAction} from './onboarding.js';
 import {requestsPage,commandFields,syncFriends,meetingStatus} from './requests.js';
+import {agentHostCapabilities} from './readiness.js';
+import {receiptAdvice} from './decision-help.js';
 
 const $=id=>document.getElementById(id);
 let state={},generation=0,activeCommand=null,polling=false;
@@ -260,6 +262,12 @@ function updateHostForm(form){
    input.disabled=!supportsAction(host,key);
    input.closest('label').hidden=input.disabled;
  }
+ const profile=form.elements['field-profile'];
+ if(profile){
+   profile.disabled=!agentHostCapabilities(host).nativeChat;
+   profile.closest('label').hidden=profile.disabled;
+   if(profile.disabled)profile.checked=false;
+ }
  const button=form.querySelector('button[type=submit]');
  button.textContent=hostSubmitLabel(host);
  button.disabled=cloudUnavailable(host);
@@ -509,7 +517,7 @@ document.addEventListener('submit',async event=>{
   if(op==='consent'){await api('/consent','PUT',{revision:Number(form.dataset.revision),version:state.notice.version,allowed:val('consent')==='on'});announce('Processing preference saved.');}
   if(op==='agent'){
    const scopes=Object.keys(permissions).filter(k=>d.has(k));
-   const b={name:val('name'),scopes,accessFriend:scopes.includes('access')?val('target')||null:null,accessFields:scopes.includes('access')?['invite'].filter(k=>d.has('field-'+k)):[]};
+   const b={name:val('name'),scopes,accessFriend:scopes.includes('access')?val('target')||null:null,accessFields:scopes.includes('access')?['invite','profile'].filter(k=>d.has('field-'+k)):[]};
    if(scopes.includes('access')&&(!b.accessFriend||!b.accessFields.length)){form.querySelector('[data-access-limits]').open=true;
     form.elements[b.accessFriend?'field-invite':'target'].focus();
     throw Object.assign(new Error('choose_limits'),{status:400});}
@@ -652,7 +660,16 @@ document.addEventListener('click',async event=>{
     finally{if(el.isConnected)el.disabled=false;}
   }
   if(el.dataset.disconnect){const a=state.agents.find(a=>a.id===el.dataset.disconnect);confirmation('Disconnect '+a.name+'?','Its credential will stop working immediately.','Disconnect',async()=>{await api('/agents/'+a.id,'DELETE',{revision:a.revision});history.replaceState(null,'','#agents');});}
-  if(el.dataset.receipt){const r=state.receipts.find(r=>r.id===el.dataset.receipt);if(r)modal('Decision receipt','<p class="receipt-note">Both participants receive the result. A temporary room’s dialogue stays off this receipt and is discarded when the room closes.</p><dl class="receipt-details">'+[['Result',receiptLine(r)],['With',r.friend],['Proposal reference',r.proposal],['Receipt',r.id]].map(([k,v])=>'<div><dt>'+k+'</dt><dd>'+h(v)+'</dd></div>').join('')+'</dl>');}
+  if(el.dataset.receipt){
+   const r=state.receipts.find(r=>r.id===el.dataset.receipt);
+   if(r){
+    const next=receiptAdvice(r.outcome,'console');
+    const details=rows=>'<dl class="receipt-details">'+rows.map(([k,v])=>'<div><dt>'+k+'</dt><dd>'+h(v)+'</dd></div>').join('')+'</dl>';
+    modal('Decision receipt',details([['Result',receiptLine(r)],['With',r.friend]])+(next?'<p>'+h(next)+'</p>':'')+
+     '<p class="receipt-note">Both participants receive the result. The room’s dialogue stays off this receipt and is discarded when the room closes.</p>'+
+     '<details class="request-details"><summary>Technical details</summary>'+details([['Proposal reference',r.proposal],['Receipt ID',r.id]])+'</details>');
+   }
+  }
   if(el.dataset.decline||el.dataset.withdraw){const id=el.dataset.decline||el.dataset.withdraw,r=state.requests.find(q=>q.id===id);const action=el.dataset.decline?'decline':'withdraw';await api('/requests/'+id+'/approval','PUT',{revision:r.revision,decision:action});await render();}
  }catch(e){report(e);}
 });

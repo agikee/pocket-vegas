@@ -12,10 +12,11 @@ export async function practiceDecision(chat){
     if(receipt){
       const result={practice:true,receipt};
       if(receipt.outcome==='agreed')result.dinnerSpot=venues[receipt.option-1];
+      else result.next='This practice decision ended without a choice. Start a new practice chat to try again.';
       return result;
     }
     const [request]=await chat.run(id,'/requests');
-    if(request && ['withdrawn','declined','expired'].includes(request.status))return {id,practice:true,status:request.status};
+    if(request && ['withdrawn','declined','expired'].includes(request.status))return {id,practice:true,status:request.status,next:'This practice request is closed. Start a new practice chat to try again.'};
   }
   return {id,practice:true,status:'awaiting_receipt',next:'Ask me to check the practice decision again in this chat.'};
 }

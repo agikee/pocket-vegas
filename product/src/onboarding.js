@@ -15,6 +15,7 @@ export function checkPilotRoute(path, scoped) {
 export function checkPilotBody(path, method, body) {
   if (path.startsWith('/agents') && Array.isArray(body?.scopes)) {
     ensure(body.scopes.every(scope => ['friends', 'access'].includes(scope)), 400, 'unavailable_in_pilot');
+    ensure(!(Array.isArray(body.accessFields)&&body.accessFields.includes('profile')),400,'unavailable_in_pilot');
   }
   return body;
 }

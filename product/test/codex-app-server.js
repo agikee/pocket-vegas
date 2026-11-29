@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 
 const connector=fileURLToPath(new URL('../connector/cli.js',import.meta.url));
 
-export async function startHost(dir,file,{caFile,registeredServer}={}){
+export async function startHost(dir,file,{caFile,registeredServer,onElicitation,approvalPolicy='never'}={}){
  await mkdir(dir,{mode:0o700,recursive:true});
  const config=['[mcp_servers.pocketvegas]','command = '+JSON.stringify(process.execPath),
    'args = ['+JSON.stringify(connector)+', "mcp"]','[mcp_servers.pocketvegas.env]',
@@ -27,6 +27,10 @@ export async function startHost(dir,file,{caFile,registeredServer}={}){
  const close=async()=>{proc.stdin.end();proc.kill();await ended;};
  createInterface({input:proc.stdout}).on('line',line=>{
    let msg;try{msg=JSON.parse(line);}catch{return;}
+   if(msg.method==='mcpServer/elicitation/request' && msg.id!==undefined){
+     const result=onElicitation?.(msg.params)??{action:'decline',content:null,_meta:null};
+     proc.stdin.write(JSON.stringify({id:msg.id,result})+'\n');return;
+   }
    const call=pending.get(msg.id);if(!call)return;
    pending.delete(msg.id);
    if(msg.error)call.no(Error('Codex protocol error '+msg.error.code));else call.ok(msg.result);
@@ -41,7 +45,7 @@ export async function startHost(dir,file,{caFile,registeredServer}={}){
    await rpc('initialize',{clientInfo:{name:'pocketvegas_qualification',version:'1.0.0'},capabilities:{experimentalApi:true}});
    proc.stdin.write(JSON.stringify({method:'initialized',params:{}})+'\n');
    const newChat=async()=>{
-    const {thread}=await rpc('thread/start',{cwd:dir,ephemeral:true,sandbox:'read-only',approvalPolicy:'never'});
+    const {thread}=await rpc('thread/start',{cwd:dir,ephemeral:true,sandbox:'read-only',approvalPolicy});
     return {id:thread.id,invoke:async(tool,args={},expectedError=false,server=registeredServer||'pocketvegas')=>{
      const r=await rpc('mcpServer/tool/call',{threadId:thread.id,server,tool,arguments:args});
      if(expectedError){assert.ok(r.isError);assert.equal(r.content[0].text,expectedError===true?'unauthenticated':expectedError);return;}

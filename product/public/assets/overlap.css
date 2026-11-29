@@ -474,4 +474,5 @@ code,.share-code{overflow-wrap:anywhere}.actions-inline{display:flex;gap:10px;fl
 .profile-limit{max-width:13rem}
 .profile-preview{border-inline-start:2px solid var(--rule);padding-inline-start:.8rem;margin:1rem 0;overflow-wrap:anywhere}
 .profile-preview strong{display:block;color:var(--text)}
+.profile-editor .note{overflow-wrap:anywhere}
 .profile-editor .checkline span{overflow-wrap:anywhere}

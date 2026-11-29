@@ -39,6 +39,17 @@ In a friend's settings, put the incoming request permission and daily allowance 
 
 Incoming friend invitations and permission changes should become visible while Friends is open. Preserve the lookup form, unsaved edits, open dialogs and keyboard focus. Announce a change once. If another session edits the same saved permissions, offer a way to reload the current version before saving again.
 
+## Permissions in the owner's chat
+
+An owner can say “Let my delegate use my food preferences with Robin. Keep my appointment details private.” The agent identifies the friend and works with category names from its own source. The owner should never have to type a profile key or see a sample of a private value.
+
+- If two friends are called Robin, ask the owner to choose by handle before proposing a change.
+- In the preview, name the friend, state which details the delegate may use, and say that the setting applies to future decisions until changed. Give the owner one clear confirmation action. An explicit restriction such as “only this time” needs its own scope. Leave existing permissions alone when the requested scope is unavailable.
+- If a source bundles allowed and private information together, explain what cannot be separated. Leave the setting as it was. Give the same care to “keep this private” as to “let my delegate use this.”
+- Save only the preview the owner confirms. After a concurrent edit, present a fresh preview. On success, say whose delegate permission changed. Keep local source values and the other person's settings out of the response.
+
+For a decision, show the owner the agreed option in their agent's words when that agent has the matching local label. If there is no shared choice, offer another set of options. If a decision is still open, let the person check the same request in the same chat. A terminal unavailable result can offer a fresh attempt without speculating about the friend's circumstances. Only diagnose a source or connection problem when observed on the owner's side. A generic decision should work at any hour without asking about timing preferences.
+
 ## Design provenance
 
 The selected study used Impeccable 4.10.0, its Operate guidance, original halftone artwork and the SIL-licensed Archivo typeface. [Impeccable source at the selected revision](https://github.com/pbakaus/impeccable/tree/b49177d32788f2dc585c42831d845dacf1ebed2c)

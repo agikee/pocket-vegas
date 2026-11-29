@@ -67,7 +67,9 @@ function chatAccessNote(agent,limited){
   if(limited||hosted(host)||!scopes.includes('requests')||!scopes.includes('receipts')){
     const actions=['check its identity'];
     if(scopes.includes('friends'))actions.push('manage friends');
-    if(scopes.includes('access'))actions.push('change the invitation permissions you delegated');
+    if(scopes.includes('access')&&agent.accessFields?.includes('invite'))actions.push('change the invitation permission you delegated');
+    if(scopes.includes('access')&&agent.accessFields?.includes('profile')&&agentHostCapabilities(host).nativeChat)
+      actions.push('review and change delegate details for your selected friend when you confirm');
     const summary=new Intl.ListFormat('en',{type:'conjunction'}).format(actions);
     return '<p class="note">This connection can '+h(summary)+'. Review its allowed actions in Agents.</p>';
   }

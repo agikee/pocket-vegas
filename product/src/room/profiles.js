@@ -1,5 +1,5 @@
 import {newMeetingKey,openProfile} from '../../connector/meeting-privacy.js';
-import {projectProfile} from '../../connector/profile.js';
+import {validateProfileCopy} from '../../connector/profile.js';
 
 // Wait only for explicitly configured fields. Refilter the decrypted payload
 // against this seat's original allowlist before initializing either delegate.
@@ -16,7 +16,7 @@ export async function receiveProfiles(db,job,policies,signal,remaining){
       if(!waiting.has(side))return;
       const value=openProfile(box,key.privateKey,job.id,side);
       if(!value || Array.isArray(value)||typeof value!=='object')return;
-      result[side]=projectProfile(value,waiting.get(side));
+      result[side]=validateProfileCopy(value,waiting.get(side));
       waiting.delete(side);
       if(!waiting.size)resolve();
     }catch{/* An invalid envelope supplies no private fields. */}
