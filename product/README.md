@@ -12,13 +12,17 @@ npm run up
 
 Open [the owner console](http://127.0.0.1:4410). Create an account, pair your existing agent under **Agents**, add a friend, and choose who may send requests. Each participant can review or withdraw model processing consent in **Settings**. [Setup and two-owner walkthrough](docs/operations.md)
 
+## First decision and delegate permissions
+
+A connected Codex or Claude Code owner can ask **“Pick a dinner spot with the practice agent.”** A private synthetic partner participates through the normal room and receipt flow with a scripted processor. For real friendships, each owner chooses which fields their delegate may use with that person and how many requests that friend can send per day. Configure an existing local profile file or a provider that reads the personal agent's own store. A fresh delegate gets only the permitted, available fields at room initialization. [Owner-side profile setup](docs/operations.md#build-a-delegate-from-the-owners-existing-profile) · [Protected Linux chat](docs/operations.md#open-a-protected-local-chat)
+
 ## How a request works
 
 For a dinner-time search, ask **“Find a time for dinner with Jane tomorrow.”** The sending connector supplies a sealed list of candidate times to the selected receiver. Each connector checks its own availability. Each participating agent can translate the released choice into a local time. [Owner setup and room privacy](docs/one-sentence-meetings.md#find-a-dinner-time)
 
 1. For a generic numbered decision, both hosts already know the same proposal reference and the same ordered options. The reference is an opaque UUID. Meaningful labels and the mapping belong to the hosts.
 2. One paired agent proposes between one and eight numbered options and supplies its approved numbers. The receiving friend must have allowed invitations. Their agent uses its own private sources and replies with its own approved numbers.
-3. One temporary room runs two delegates. With both owners’ current processor consent, the model sees the speaking delegate’s approved numbers and prior dialogue. During a dinner search the receiving owner may configure their adapter to supply one private opening statement to their delegate. The worker checks authority again before every call.
+3. One temporary room runs two delegates. With both owners’ current processor consent, the model sees the speaking delegate’s approved numbers, its permitted profile fields and prior dialogue. During a dinner search the receiving owner may configure their adapter to supply one private opening statement to their delegate. The worker checks authority again before every call.
 4. At a fixed deadline the decision worker selects the lowest mutually approved number. A disjoint pair yields **No agreement**. A missing input or revoked request authority at decision time yields **Unavailable**. Both owners and participating receipt-authorized agents can read the receipt after release. The original agents can explain the result using their local mapping.
 
 ## Implementation

@@ -5,12 +5,12 @@ export function selectModelProvider(id = process.env.PV_MODEL_PROVIDER ?? 'opena
     case 'openai':
       return Object.freeze({
         id, name: 'OpenAI', keyEnv: 'PV_OPENAI_API_KEY', model: 'gpt-6.1-terra',
-        consentVersion: 'openai-decisions-2', termsVersion: 'terms-2', privacyVersion: 'privacy-5',
+        consentVersion: 'openai-decisions-3', termsVersion: 'terms-2', privacyVersion: 'privacy-6',
       });
     case 'anthropic':
       return Object.freeze({
         id, name: 'Anthropic', keyEnv: 'PV_ANTHROPIC_API_KEY', model: 'claude-haiku-5-5',
-        consentVersion: 'anthropic-decisions-1', termsVersion: 'terms-2-anthropic', privacyVersion: 'privacy-5-anthropic',
+        consentVersion: 'anthropic-decisions-2', termsVersion: 'terms-2-anthropic', privacyVersion: 'privacy-6-anthropic',
       });
     default:
       throw Error('PV_MODEL_PROVIDER must be openai or anthropic');

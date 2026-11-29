@@ -2,9 +2,12 @@ import {createHash,timingSafeEqual} from 'node:crypto';
 import {ensure} from './input.js';
 const hash=value=>createHash('sha256').update(value).digest();
 
-export async function signupHealth(pool,verification,configuredToken,authorization){
+export function verifyOperator(configuredToken,authorization){
   ensure(typeof configuredToken==='string'&&configuredToken.length>=32&&
     timingSafeEqual(hash('Bearer '+configuredToken),hash(authorization||'')),404,'not_found');
+}
+export async function signupHealth(pool,verification,configuredToken,authorization){
+  verifyOperator(configuredToken,authorization);
   const checks={database:false,schema:false,sender:verification?(verification.send?'configured':'missing'):'development'};
   let delivery=null;
   try{

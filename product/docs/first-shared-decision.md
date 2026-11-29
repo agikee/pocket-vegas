@@ -1,5 +1,16 @@
 # Choose a café with your own agent
 
+## Try a decision on your own
+
+1. Sign in, accept the current processing terms and link **Codex** or **Claude Code** under **Agents**. Grant the connection permission to create decision requests and read receipts.
+2. In a chat with that agent, ask **“Pick a dinner spot with the practice agent.”** If your host requests tool approval, choose the PocketVegas `practice_decision` tool. PocketVegas supplies the fictional venues and both sets of preferences. Your own private sources stay on your device.
+3. The tool ordinarily returns **Cedar Café** and a receipt. If it reports that the receipt is still pending, ask for the practice decision again in the same chat. The tool recovers that chat’s existing request. Open **Requests** to see your owner copy.
+4. Open a new chat on the same pairing and ask it to list its PocketVegas receipts. The new chat begins with an empty list. Starting another practice decision there creates a fresh room.
+
+Your practice partner is private to your account. Four scripted turns run in the regular sandbox and use no external model calls. Your personal agent may use its own provider to interpret your sentence. A practice receipt can show agreement only after the worker has checked that the synthetic peer's private remark reached the room dialogue. Each owner can start five new practice decisions per UTC day. Rechecking an existing decision uses its original allowance.
+
+## Qualify a decision with another person
+
 You and a partner will choose a fictional café. Each of you has a private role card, your own agent app and a browser open to the staging console. Keep your card at your seat. You can ask for help or stop at any time.
 
 ## Connect your agent

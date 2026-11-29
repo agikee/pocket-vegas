@@ -1,4 +1,5 @@
 // Original-agent credentials, proposals, and provider results stay in this host.
+import {deliverProfiles} from './profile.js';
 import {createHash, randomUUID} from 'node:crypto';
 import {execFile} from 'node:child_process';
 import {isAbsolute, join} from 'node:path';
@@ -135,7 +136,7 @@ export function meetingHost(api,file,{chat,clientForToken}={}) {
         const result=await runAdapter(config.adapter,{op:'availability',slot:candidate,peer:{id:item.friend}});
         if(typeof result?.available!=='boolean')throw Error('Private availability has not been confirmed.');
         if(result.available)accepted.push(i+1);
-        if(config.shareRoomOpening===true && !opening && typeof result.roomOpening==='string' &&
+        if(item.allowOpening===true && config.shareRoomOpening===true && !opening && typeof result.roomOpening==='string' &&
             result.roomOpening.trim() && Buffer.byteLength(result.roomOpening)<=512)opening=result.roomOpening;
       }
       const share=Boolean(opening) && openings.size<64;
@@ -149,7 +150,7 @@ export function meetingHost(api,file,{chat,clientForToken}={}) {
   }
   async function inbox(config,scoped) {
     const incoming=scoped?await api('/connector/conversations/inbox'):await api('/meetings/inbox');
-    if(!incoming.length)return;
+    if(!incoming.length)return false;
     const key=await activeKey(base);
     for(const item of incoming){
       try{
@@ -160,6 +161,7 @@ export function meetingHost(api,file,{chat,clientForToken}={}) {
         }else await answerOffer(config,key,item,(_id,...args)=>api(...args));
       }catch(error){if(error.status===401)throw error;}
     }
+    return incoming.some(item=>!scoped || item.kind==='meeting');
   }
   async function reconcile(config,stem) {
     if(await getPrivate(join(records,stem+'.rejected')))return removeActive(stem);
@@ -199,9 +201,14 @@ export function meetingHost(api,file,{chat,clientForToken}={}) {
         if([403,404,410].includes(error.status))await removeActive(stem);
       }
     }
+    return entries.length>0;
   }
   async function tick() {
     if(!polling)polling=(async()=>{
+      const profiles=await deliverProfiles(api,file).catch(error=>{
+        if(error.status===401)throw error;
+        return 0;
+      });
       const config=await profile();
       if(config){
         const jobs=await Promise.allSettled([inbox(config,true),inbox(config,false),outgoing(config)]);
@@ -211,7 +218,9 @@ export function meetingHost(api,file,{chat,clientForToken}={}) {
           catch(error){if([401,403,404,409,410].includes(error.status))openings.delete(id);}
         }));
         for(const result of jobs)if(result.status==='rejected')throw result.reason;
+        return profiles>0 || openings.size>0 || jobs.some(result=>result.value===true);
       }
+      return profiles>0;
     })().finally(()=>{polling=undefined;});
     return polling;
   }

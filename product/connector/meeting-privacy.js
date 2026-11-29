@@ -62,3 +62,7 @@ export function openOpening(box, secret, id) {
   if (typeof text !== 'string' || !text.trim() || Buffer.byteLength(text)>512) throw Error('Invalid room opening');
   return text;
 }
+
+const profileAAD=(id,side)=>Buffer.from(JSON.stringify(['pv.delegate-profile.v1',id,side]));
+export const sealProfile=(profile,key,id,side)=>encrypt(profile,key,profileAAD(id,side));
+export const openProfile=(box,key,id,side)=>decrypt(box,key,profileAAD(id,side),5200);

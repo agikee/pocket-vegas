@@ -311,3 +311,20 @@ The abuse-control release tests exercise concurrent authentication windows, oper
 Disposable PostgreSQL and HTTP fixtures verified distinct visitor address quotas, shared-address quotas, and the same email limit across addresses. Invalid tunnel metadata returned 503 before any counter changed. A direct TCP login used the peer address. A concurrent burst on the warm onboarding handler reclaimed expired counters in one batch.
 
 On a private ARM64 Linux VM, systemd activated the API on a mode-0600 Unix socket. An unrelated OS user received a permission error connecting to that socket. Restarting the API changed its process ID and preserved the socket inode and both visitors’ quota behavior. The installed `cloudflared` CLI validated a local rule and matched the apex login URL to the expected Unix socket. Public edge traffic remains a separate rollout check. [Deployment procedure](operations.md#rate-limits-behind-cloudflare-tunnel)
+
+## Worker wakeups and the shared model allowance
+
+A disposable PostgreSQL installation ran both worker roles with the default four configured lanes and an empty queue. PostgreSQL recorded 15 commits in eight seconds, compared with 316 over the same interval during the earlier polling baseline. After terminating the decision worker’s notification listener, the test observed a new subscription. It then stopped the idle room worker and admitted 12 synthetic approvals. Owner-visible receipt p95 was 22 ms after scheduled release. The operator probe counted all 12 missed room starts separately. These timings cover one local run with shortened release deadlines and a 20 ms observer interval.
+
+A separate test put three eligible rooms against a shared ceiling of one external turn using a simulated transport. A transport failure consumed that turn. Another worker could not dispatch again. Advancing the stored usage day admitted the next UTC day's allowance, and a quarantined restore retained the current ceiling and reservations. The private room-health probe showed processor failure and budget exhaustion separately from receipt availability. Run `node --test test/room-operations.test.js` from the product directory to repeat both checks without a live provider.
+
+
+## Protected connector on Linux
+
+Four unprivileged Linux launches exercised the bundled connector and bubblewrap 0.8.0 in a disposable Debian environment with external networking disabled. Each launch saw its synthetic native login copy and the broker relay. The agent process could not open the owner's pairing file or a sibling chat's record. It could not see the parent-only environment variable. The two scripted Codex clients and two scripted Claude Code clients called MCP successfully. Claude used the native hook protocol. Reusing the same native thread and tool input produced four different binding secrets. These checks exercise the kernel boundary and protocol fixtures. The dedicated native host qualification covers the installed CLI clients separately.
+
+Run `node bin/build-connector.js` followed by `node --test test/protected-host.js` on Linux with a working `/usr/bin/bwrap`. The test uses a temporary owner home, a loopback API fixture and synthetic data.
+
+## Friend-specific initialization
+
+The two-sided profile test runs real PostgreSQL, the host connector, the supervisor and disposable guest. A local JSON source supplies one owner, and an executable provider supplies the other. The first friendship receives cuisine on the sender's turns and budget on the receiver's turns. A second friendship receives only the updated budget from that same sender, and its other delegate starts with no optional fields. Unlisted text is absent from the inspected model inputs, the receipt and the database dump. A policy edit after the first turn prevents another dispatch. A repeated request spends one admission, and an additional new request at the configured daily limit is rejected. Room closure removes the per-room field lists. Run `node --test test/delegate-profile.test.js` from the product directory.

@@ -46,13 +46,16 @@ async function registerClaudeBinding(name,program,file){
   const command=[process.execPath,program,'claude-pretool',file].map(quote).join(' ');
   const matcherFor=tools=>'^mcp__'+name+'__('+tools.join('|')+')$';
   const matcher=matcherFor(conversationTools);
-  const previous=matcherFor(conversationTools.filter(tool=>tool!=='find_dinner_time'));
+  const previous=new Set([
+    matcherFor(conversationTools.filter(tool=>tool!=='practice_decision')),
+    matcherFor(conversationTools.filter(tool=>!['find_dinner_time','practice_decision'].includes(tool)))
+  ]);
   await editConfig(path,settings=>{
     settings.hooks??={};
     // Upgrading a paired host must leave exactly one attestation per tool use.
     // Keep other hooks in a user-edited group on their original matcher.
     const hooks=(settings.hooks.PreToolUse??[]).flatMap(group=>{
-      if(group.matcher!==previous || !Array.isArray(group.hooks))return [group];
+      if(!previous.has(group.matcher) || !Array.isArray(group.hooks))return [group];
       const kept=group.hooks.filter(h=>h.type!=='command' || h.command!==command);
       return kept.length ? [{...group,hooks:kept}] : [];
     });

@@ -1,5 +1,5 @@
 import { setTimeout as delay } from 'node:timers/promises';
-import { once } from 'node:events';
+import { workNotifications } from './work-notifications.js';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { database,row,verifyRole } from './db.js';
@@ -37,38 +37,55 @@ if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){
     return rows.length;
   }
   const provider=role==='room'?createGateway():undefined;
-  const work=role==='decision'?decisionBatch:async()=>Number(await runNextRoom(pool,{provider,signal:lifetime.signal,onMetrics}));
+  const {signal}=lifetime;
+  const wake=workNotifications(pool,role,signal);
+  const practiceOnly=!process.env[modelProvider.keyEnv]?.trim();
+  const work=role==='decision'?decisionBatch:async()=>Number(await runNextRoom(pool,{
+    provider,practiceOnly,signal,onMetrics,onClaim:wake.notify
+  }));
   const concurrency=Number(process.env.PV_WORKER_CONCURRENCY||4);
   if(!Number.isInteger(concurrency)||concurrency<1||concurrency>64)throw Error('Invalid worker concurrency');
-  async function loop(index){
-    const idleMs=200;
-    let maintenance=0,heartbeat=0,retryMs=idleMs;
-    while(!lifetime.signal.aborted){
+
+  async function heartbeat(){
+    let maintenance=0;
+    while(!signal.aborted){
       try{
-        if(role==='decision'&&index===0&&Date.now()>heartbeat){
-          await pool.query('SELECT pv.beat()');
-          heartbeat=Date.now()+3000;
+        if(role==='room')await pool.query('SELECT pv.beat_room($1)',[!practiceOnly]);
+        else{
+          await pool.query('SELECT pv.beat(),pv.fold_room_misses()');
+          if(Date.now()>=maintenance){
+            await pool.query('SELECT pv.reap()');maintenance=Date.now()+60000;
+          }
         }
-        if(role==='decision'&&index===0&&Date.now()>maintenance){await pool.query('SELECT pv.reap()');maintenance=Date.now()+60000;}
+      }catch{console.error('Worker heartbeat interrupted');}
+      await delay(3000,null,{signal}).catch(()=>{});
+    }
+  }
+  async function loop(){
+    let retryMs=250;
+    while(!signal.aborted){
+      const before=wake.generation;
+      try{
         const processed=await work();
-        retryMs=idleMs;
+        retryMs=250;
         if(processed){totals.jobs+=processed;continue;}
+        let nextWakeMs=10000;
+        if(role==='decision'){
+          const {due}=await row(pool,'SELECT pv.next_decision_ms() AS due');
+          // A due row can be locked by a different replica. Avoid a busy spin.
+          if(due!==null)nextWakeMs=Math.max(25,Math.min(nextWakeMs,Math.ceil(due)));
+        }
+        await wake.wait(before,nextWakeMs);
       }catch{
-        if(retryMs===idleMs)console.error('Worker iteration interrupted');
+        if(retryMs===250)console.error('Worker iteration interrupted');
+        await delay(retryMs,null,{signal}).catch(()=>{});
         retryMs=Math.min(retryMs*2,5000);
       }
-      await delay(retryMs,undefined,{signal:lifetime.signal}).catch(error=>{
-        if(error.name!=='AbortError')throw error;
-      });
     }
   }
   console.log('PocketVegas '+role+' worker ready');
-  if(role==='room'&&!process.env[modelProvider.keyEnv]?.trim()){
-    console.log('Room processing disabled until a model key is configured and the worker is restarted');
-    await once(lifetime.signal,'abort');
-  }else{
-    await Promise.all(Array.from({length:concurrency},(_,i)=>loop(i)));
-  }
+  const lanes=role==='room'?concurrency:1;
+  await Promise.all([wake.listen(),heartbeat(),...Array.from({length:lanes},loop)]);
   clearInterval(interval);
   await pool.end();
 }

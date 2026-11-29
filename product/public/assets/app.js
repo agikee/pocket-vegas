@@ -1,7 +1,7 @@
 import './sandbox-example.js';
 import {captureAccountLink,clearAccountLink,accountActionPage,submitAccountAction} from './account-actions.js';
 import {receiptLine,api,h,icon,link,field,submit,announce,modal,initials,message,empty} from './ui.js';
-import {signup,emailStep,policyPage,policyAvailable,desk,friendsPage,friendDetail,agentsPage,settings,permissions,personMatch} from './views.js';
+import {signup,emailStep,policyPage,policyAvailable,desk,friendsPage,friendDetail,agentsPage,settings,permissions,personMatch,profileKeyPattern,profileField,profileSummary} from './views.js';
 import {cloudUnavailable,connectionPanel,dotsPreview,hostName,hostNote,hostSubmitLabel,pairingBody,stateLabel,supportsAction} from './onboarding.js';
 import {requestsPage,commandFields,syncFriends,meetingStatus} from './requests.js';
 
@@ -90,6 +90,9 @@ async function render(focus=false){
    const needsDecisions=!onboarding&&['desk','requests','signup','login'].includes(view);
    const [agents,friends,decisions]=await Promise.all([api('/agents'),api('/friends'),needsDecisions?loadDecisions():{meetings:[],requests:[],receipts:[]}]);
    next={...next,agents,friends,...decisions};
+   if(!onboarding && view==='friend' && friends.some(f=>f.id===id && f.state==='accepted')){
+     next.profile=await api('/friends/'+id+'/profile').catch(error=>{if(error.status===401)throw error;return null;});
+   }
   }
   if(stamp!==generation)return;
   state=next;setIdentity(me);
@@ -193,6 +196,19 @@ async function render(focus=false){
  finally{if(stamp===generation)main.removeAttribute('aria-busy');}
 }
 function report(e,form){
+ if(e.message==='stale_revision' && ['friend-profile','grant'].includes(form?.dataset.op) && form.isConnected){
+   let feedback=form.querySelector('[role="alert"]');
+   if(!feedback){
+     feedback=document.createElement('p');feedback.className='error-line';feedback.setAttribute('role','alert');
+     form.append(feedback);
+   }
+   feedback.textContent='These settings changed in another session. Reload the saved settings and review them before saving.';
+   if(!form.querySelector('[data-retry]')){
+     const reload=document.createElement('button');reload.type='button';reload.className='secondary';
+     reload.dataset.retry='';reload.textContent='Reload saved settings';form.append(reload);
+   }
+   form.querySelector('[data-retry]').focus();return;
+ }
  if(e.message==='invalid_invitation'&&form?.dataset.emailDraft){forgetSignup();go('signup/invitation-needed');return;}
  const accountOp=/^(password|deletion)-/.test(form?.dataset.op||'');
  if(accountOp&&!form.isConnected)return;
@@ -309,11 +325,47 @@ async function command(body){
  if(output?.isConnected)output.textContent='Your agent has not picked this up yet. Check that its connector is running.';
 }
 
+function selectedProfileFields(form){
+ return Array.from(form.querySelectorAll('input[name="profileField"]:checked'),input=>input.value);
+}
+function updateProfilePreview(form){
+ form.querySelector('[data-profile-summary]').textContent=profileSummary(selectedProfileFields(form));
+}
+function addProfileField(form){
+ const input=form.elements.newField,key=input.value.trim();
+ if(['constructor','prototype'].includes(key)){
+   input.setCustomValidity('This field name is reserved. Choose another name.');input.reportValidity();return false;
+ }
+ if(!profileKeyPattern.test(key)){
+   input.setCustomValidity('Start with a lowercase letter and use lowercase letters, numbers or underscores.');
+   input.reportValidity();return false;
+ }
+ const list=form.querySelector('[data-profile-fields]');
+ let checkbox=Array.from(list.querySelectorAll('input')).find(field=>field.value===key);
+ if(!checkbox?.checked && selectedProfileFields(form).length>=12){
+   input.setCustomValidity('Choose up to 12 fields. Clear a field before adding another.');
+   input.reportValidity();return false;
+ }
+ if(!checkbox)list.insertAdjacentHTML('beforeend',profileField(key,true));
+ else checkbox.checked=true;
+ input.value='';input.setCustomValidity('');
+ updateProfilePreview(form);
+ form.dataset.edited='true';input.focus();return true;
+}
 const shareCode=value=>/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value.trim());
 document.addEventListener('input',event=>{
  const input=event.target,form=input.form;
  if(!form)return;
  form.dataset.edited='true';
+ if(form.dataset.op==='friend-profile'){
+   form.elements.newField.setCustomValidity('');
+   if(input.name==='profileField'){
+     if(selectedProfileFields(form).length>12){
+       input.checked=false;announce('Choose up to 12 fields.');
+     }
+     updateProfilePreview(form);
+   }
+ }
  if(input.getAttribute('aria-invalid')==='true'){
    announce('');
    input.removeAttribute('aria-invalid');
@@ -446,6 +498,13 @@ document.addEventListener('submit',async event=>{
    document.querySelector('.handle-editor summary')?.focus();return;
   }
   if(op==='incoming-agent'){await api('/me/incoming-agent','PUT',{agentId:val('agent')||null});announce(val('agent')?'Receiving agent saved.':'Receiving agent cleared.');}
+  if(op==='friend-profile'){
+   if(form.elements.newField.value.trim() && !addProfileField(form))return;
+   const fields=selectedProfileFields(form);
+   if(fields.length>12){report(new Error('profile_fields_limit'),form);return;}
+   await api('/friends/'+form.dataset.id+'/profile','PUT',{revision:Number(form.dataset.revision),fields,dailyLimit:Number(val('dailyLimit'))});
+   announce('Delegate profile saved.');
+  }
   if(op==='grant'){await api('/friends/'+form.dataset.id+'/access','PUT',{revision:Number(form.dataset.revision),invite:d.has('invite')});announce('Sharing permissions saved.');}
   if(op==='consent'){await api('/consent','PUT',{revision:Number(form.dataset.revision),version:state.notice.version,allowed:val('consent')==='on'});announce('Processing preference saved.');}
   if(op==='agent'){
@@ -484,6 +543,7 @@ document.addEventListener('click',async event=>{
    return;
  }
  try{
+  if(el.hasAttribute('data-add-field')){addProfileField(el.form);return;}
   if(el.hasAttribute('data-google-start')){
    el.disabled=true;
    try{
@@ -541,6 +601,24 @@ document.addEventListener('click',async event=>{
    }catch(error){
      if(error.message!=='renew_pairing')throw error;
      $('overlay').close();go('agent/'+agent.id);announce('Setup expired. Generate a new code to continue.');
+   }finally{if(el.isConnected)el.disabled=false;}
+   return;
+  }
+  if(el.dataset.recheckProtection){
+   const panel=el.closest('[data-connection-id]');
+   el.disabled=true;
+   try{
+     const agents=await api('/agents');
+     if(!panel.isConnected)return;
+     const agent=agents.find(a=>a.id===panel.dataset.connectionId);
+     if(!agent){await render();return;}
+     state.agents=agents;
+     const open=panel.querySelector('.protected-chat')?.open;
+     panel.outerHTML=connectionPanel(agent,pilot());
+     const next=document.querySelector('.connection-panel');
+     if(open && next?.querySelector('.protected-chat'))next.querySelector('.protected-chat').open=true;
+     next?.querySelector('[data-recheck-protection]')?.focus({preventScroll:true});
+     announce(agent.isolationVerified?'Credential isolation verified.':'Waiting for a protected connector.');
    }finally{if(el.isConnected)el.disabled=false;}
    return;
   }
@@ -691,6 +769,14 @@ async function refreshRequests(){
   const controls='a[href],button[data-receipt],button[data-withdraw],button[data-decline],button[data-copy-setup],[data-chat-choice]';
   const wasInside=current.contains(focus)&&focus.matches(controls);
   current.replaceWith(fresh);
+  if(view==='requests'){
+    const hint=$('main').querySelector('.owner-next'),updated=template.content.querySelector('.owner-next');
+    if(hint && updated && !hint.isEqualNode(updated)){
+      const restore=hint.contains(focus);
+      hint.replaceWith(updated);
+      if(restore)(updated.querySelector('a,button')||$('main').querySelector('h1')).focus({preventScroll:true});
+    }
+  }
   if(arrived.length)announce(arrived.length===1?'Decision receipt ready for '+arrived[0].friend+'.':'New decision receipts are ready.');
   else if(changedMeetings.length){const m=changedMeetings[0];announce(changedMeetings.length===1?'Meeting with '+m.friend+'. '+meetingStatus(m)+'.':'Meeting requests updated.');}
   if(focus?.isConnected&&focus!==document.body)focus.focus({preventScroll:true});
@@ -703,17 +789,69 @@ async function refreshRequests(){
  }catch(e){if(e.status===401)void render();}finally{polling=false;}
 }
 
+// Keep the search field and its results in place. Reuse pending invitation
+// controls so a refresh cannot erase a permission choice before acceptance.
+async function refreshFriendship(){
+ const [view,id]=route();
+ if(!['friends','friend'].includes(view)||!state.me||polling||document.hidden||
+   document.querySelector('dialog[open]')||$('main').hasAttribute('aria-busy'))return;
+ const stamp=generation;polling=true;
+ try{
+   const friends=await api('/friends');
+   if(stamp!==generation || location.hash.slice(1).split('/')[0]!==view || document.querySelector('dialog[open]'))return;
+   const before=state.friends;
+   if(JSON.stringify(friends)===JSON.stringify(before))return false;
+   state={...state,friends};
+   const fresh=document.createElement('template');
+   if(view==='friends'){
+     fresh.innerHTML=friendsPage(state);
+     const list=$('friend-list'),next=fresh.content.querySelector('#friend-list');
+     if(!list||!next)return;
+     const focused=document.activeElement;
+     const link=focused?.closest('a[href]'),wasInside=list.contains(focused);
+     for(const candidate of next.querySelectorAll('[data-invite-row]')){
+       const old=list.querySelector('[data-invite-row="'+CSS.escape(candidate.dataset.inviteRow)+'"]');
+       if(old && old.isEqualNode(candidate))candidate.replaceWith(old);
+     }
+     list.replaceWith(next);
+     // A moved node can still be connected after its focus has been lost.
+     if(wasInside){
+       const control=focused.isConnected?focused:link&&Array.from(next.querySelectorAll('a[href]')).find(a=>a.hash===link.hash && a.textContent===link.textContent);
+       (control||$('main').querySelector('h1'))?.focus({preventScroll:true});
+     }
+   }else{
+     const current=friends.find(f=>f.id===id&&f.state==='accepted');
+     if(!current){await render();return true;}
+     fresh.innerHTML=friendDetail(state,id);
+     const reverse=document.querySelector('[data-reverse-grant]');
+     if(reverse)reverse.replaceWith(fresh.content.querySelector('[data-reverse-grant]'));
+     const form=document.querySelector('[data-op="grant"]');
+     if(form && !form.dataset.edited){
+       form.elements.invite.checked=current.outgoing.invite;
+       form.dataset.revision=String(current.outgoing.revision);
+     }
+   }
+   announce('Friendships and permissions updated.');
+   return true;
+ }catch(error){if(error.status===401)void render();}
+ finally{polling=false;}
+}
+function refreshVisibleView(){
+ const [view]=route();
+ return ['friends','friend'].includes(view)?refreshFriendship():refreshRequests();
+}
+
 let idleDelay=1200;
 async function scheduleRefresh(){
- const changed=await refreshRequests();
+ const changed=await refreshVisibleView();
  idleDelay=changed?1200:Math.min(5000,idleDelay*1.4);
  setTimeout(scheduleRefresh,idleDelay*(0.8+Math.random()*0.4));
 }
 function startUpdates(){
  setInterval(watchConnection,3000);
  setInterval(()=>{if(!document.hidden)void refreshAgentReceipt();},1500);
- document.addEventListener('visibilitychange',refreshRequests);
- window.addEventListener('focus',refreshRequests);
+ document.addEventListener('visibilitychange',refreshVisibleView);
+ window.addEventListener('focus',refreshVisibleView);
  setTimeout(scheduleRefresh,1200);
 }
 void render();

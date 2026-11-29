@@ -6,7 +6,7 @@ import {join} from 'node:path';
 
 const uuid=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const hookLifetime=120_000;
-export const conversationTools=['create_request','list_requests','answer_request','receipt','receipts','schedule_meeting','find_dinner_time','meeting_status'];
+export const conversationTools=['create_request','list_requests','answer_request','receipt','receipts','schedule_meeting','find_dinner_time','meeting_status','practice_decision'];
 const denied=()=>Object.assign(Error('chat_binding_required'),{status:403});
 const digest=value=>createHash('sha256').update(value).digest('hex');
 const hookName=(agentId,tool)=>'mcp__pocketvegas-'+agentId.slice(0,12)+'__'+tool;

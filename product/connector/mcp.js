@@ -2,6 +2,8 @@ import { McpServer } from '@modelcontextprotocol/server';
 import { serveStdio } from '@modelcontextprotocol/server/stdio';
 import * as z from 'zod/v4';
 import { deliver,receiptSink } from './delivery.js';
+import { practiceDecision } from './practice.js';
+import { background } from './background.js';
 import { meetingHost } from './meetings.js';
 import { chatIdentity } from './chat-identity.js';
 import { createChatBinding } from './conversation.js';
@@ -16,9 +18,9 @@ async function scopedList(chat,path){
   }
   return rows;
 }
-export function toolServer(api,chatFor){
+export function toolServer(api,chatFor,{protectedLaunch=false}={}){
     const mcp=new McpServer({name:'pocketvegas',version:'1.0.0'});
-    const reads=new Set(['connection_status','friends','find_person','resolve_friend','delegation','list_requests','receipt','receipts','meeting_status']);
+    const reads=new Set(['connection_status','next_action','friends','find_person','resolve_friend','delegation','list_requests','receipt','receipts','meeting_status']);
     const tool=(name,description,schema,run)=>mcp.registerTool(name,{description,inputSchema:schema,annotations:{readOnlyHint:reads.has(name)}},async (args,ctx)=>{
       try{return {content:[{type:'text',text:JSON.stringify(await run(args,ctx))}]};}
       catch(error){return {isError:true,content:[{type:'text',text:error.status?error.message:'Connection unavailable'}]};}
@@ -36,8 +38,10 @@ export function toolServer(api,chatFor){
     // Hosted transports without an authenticated per-call chat identity expose
     // connection management only. No owner-wide receipt resource or feed.
     if(!chatFor)return mcp;
+    tool('next_action','Check what this connection needs for a fictional practice decision or a decision with a friend. Returns one next step without reading chat or receipt history.',z.strictObject({goal:z.enum(['practice','friend']).optional()}),({goal})=>api('/connector/next-action/'+(goal==='friend'&&protectedLaunch?'protected-friend':(goal||'practice'))));
     const roomTool=(name,description,schema,run)=>tool(name,description,schema,
       async(args,ctx)=>run(await chatFor(name,ctx),args));
+    roomTool('practice_decision','Pick a fictional dinner spot with your private practice agent. Uses a real room and a scripted processor, needs no source or friend and makes no booking. Repeating this tool in this chat checks the same decision.',z.strictObject({}),({chat})=>practiceDecision(chat));
     roomTool('create_request','Start a decision using an opaque proposal reference and numbered options already understood by both agents. Evaluate the proposal locally and send only the option numbers your owner accepts. Reuse the same key for retries.',z.strictObject({key:z.uuid(),friend:z.uuid(),proposal:z.uuid(),optionCount:z.int().min(1).max(8),accepted:choices}),({chat},args)=>chat.start('request',args));
     roomTool('list_requests','Review requests attached to this chat.',z.strictObject({}),({chat})=>scopedList(chat,'/requests'));
     roomTool('answer_request','Approve, decline or withdraw a request attached to this chat. Send only the option numbers your owner accepts.',z.strictObject({id:z.uuid(),revision:z.int().positive(),decision:z.enum(['approve','decline','withdraw']),accepted:choices.optional()}),({chat},{id,...args})=>chat.run(id,'/requests/'+id+'/approval','PUT',args));
@@ -48,12 +52,12 @@ export function toolServer(api,chatFor){
     roomTool('meeting_status','Check the progress of meetings started in this chat.',z.strictObject({id:z.uuid().optional(),person:z.string().trim().min(1).max(100).optional(),waitSeconds:z.int().min(0).max(20).optional()}),({meetings},args)=>meetings.status(args));
     return mcp;
 }
-export async function serve(api,file,{dedicated=false,receiveId}={}){
+export async function serve(api,file,{dedicated=false,receiveId,identityFor,transport}={}){
   if((await api('/notice')).mode==='onboarding'){
     if(receiveId)throw Error('Private requests are unavailable in the onboarding pilot');
-    return serveStdio(()=>toolServer(api));
+    return serveStdio(()=>toolServer(api),{transport});
   }
-  const identity=await chatIdentity(api,file,{dedicated});
+  const identity=identityFor??await chatIdentity(api,file,{dedicated});
   const chatFor=async(tool,ctx)=>{
     const chat=createChatBinding(api,file,await identity(tool,ctx));
     return {chat,meetings:meetingHost(api,file,{chat})};
@@ -65,17 +69,16 @@ export async function serve(api,file,{dedicated=false,receiveId}={}){
   }
   const receive=await receiptSink(file);
   return serveStdio(()=>{
-    const mcp=toolServer(api,chatFor);
+    const mcp=toolServer(api,chatFor,{protectedLaunch:Boolean(identityFor)});
     const worker=meetingHost(api,file);
-    let running=false;
-    const timer=setInterval(async()=>{
-      if(running)return;
-      running=true;
-      try{await worker.tick();await deliver(api,receive);}
-      catch(error){if(error.status===401)clearInterval(timer);}
-      finally{running=false;}
-    },1000);
-    timer.unref();
+    const stopped=new AbortController();
+    const previous=mcp.server.onclose;
+    mcp.server.onclose=()=>{stopped.abort();previous?.call(mcp.server);};
+    void background(async()=>{
+      const active=await worker.tick();
+      const received=await deliver(api,receive);
+      return active || received>0;
+    },{ref:false,signal:stopped.signal});
     return mcp;
-  });
+  },{transport});
 }

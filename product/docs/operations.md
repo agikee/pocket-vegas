@@ -212,7 +212,7 @@ codex mcp add pocketvegas --env "PV_AGENT_FILE=$PV_AGENT_FILE" -- node "$PWD/con
 
 The API receives routing metadata and the agents’ approved option numbers. PostgreSQL holds the numbers until the decision, cancellation or expiry cleanup. Only the resulting option and outcome are released. Each room uses a fresh process with two memory-bounded QuickJS contexts. The gateway checks both owners’ consent revisions, the selected agents and the recipient’s invitation grant before each model dispatch. The selected processor receives the speaking delegate’s approved numbers, any authorized opening for that delegate, and earlier dialogue from that room. Raw source records, connection credentials and option labels have no input contract. The decision worker computes the first mutually accepted option independently of private dialogue and model availability.
 
-The decision worker processes up to 16 outstanding requests per transaction. Workers skip requests held by another transaction. Receipt insertion and removal of the queue entry and submitted choices commit together. If the worker dies before commit, a replacement can retry the request. Without a model key, the room supervisor stays idle and the decision worker still releases receipts on schedule.
+The decision worker processes up to 16 outstanding requests per transaction. Workers skip requests held by another transaction. Receipt insertion and removal of the queue entry and submitted choices commit together. If the worker dies before commit, a replacement can retry the request. Without a model key, the room worker accepts synthetic practice jobs. The decision worker continues to release eligible receipts on schedule.
 
 Migration 010 queues existing approved requests that still need receipts. It keeps the existing receipt history and blocks writes to the request table while populating the queue. Allow for this lock when scheduling the migration on an active database.
 
@@ -238,6 +238,12 @@ sh bin/check-backup.sh
 The staging origin is `https://127.0.0.1:4443`. The API, supervisor and decision worker have distinct database logins. The backup check dumps the active pv schema and verifies restoration into a separate database. Provision runtime credentials separately. For a public deployment, configure its origin, TLS, operator access and backups for that environment.
 
 ## Receipt readiness and recovery
+
+PostgreSQL wakes room workers when a job arrives or a slot becomes free. The decision worker also wakes at the earliest committed cutoff. Both listen again after a connection loss and recheck durable work at least every ten seconds. An idle local connector gradually spaces its checks up to about sixteen seconds. While handling incoming work, an opening handoff or a pending outgoing request, it checks about twice per second.
+
+The private `GET /api/v1/ops/room-health` probe uses the same Bearer secret as the signup probe. Alert separately on a 503 here and on the public receipt readiness endpoint. The private response includes aggregate worker presence, live processor configuration, queue delay, recent failed or missed completions, and today's external turn allowance. A queue older than 15 seconds or a worker heartbeat older than 20 seconds is unhealthy. Failed live execution stays unhealthy for five minutes or until a subsequent live completion. An eligible room missed at cutoff remains visible as an alert for five minutes. During idle periods processor readiness reflects worker configuration; the probe issues no model calls. Operator totals and logs contain no room inputs or dialogue.
+
+Migration 030 admits **256 external turns per installation per UTC day** by default (up to four per room). Upgrade every room worker to this release before relying on the ceiling across the installation. Set the daily ceiling using an administrator connection. For example, `UPDATE pv.model_allowance SET daily_turn_limit=100 WHERE singleton` takes effect across running workers immediately. Zero pauses external calls. Each reservation commits before dispatch and ambiguous network failures still consume it. Practice never consumes this allowance. This is a maximum number of bounded calls; billed cost depends on the configured provider. Reaching the limit stops further external turns while the decision worker continues to release eligible results. Recovery from a current primary reconciles the allowance and usage. If the primary predates the budget, its restored successor starts with external calls paused until an administrator sets a ceiling.
 
 The decision worker updates its database heartbeat every three seconds. The HTTPS health probe returns 503 if the heartbeat reaches 15 seconds or the oldest outstanding decision is at least five seconds past its cutoff. Compose polls that endpoint every four seconds. The API logs transitions into and out of a degraded state. The diagnostic SQL below uses the decision login or an administrator inside the private deployment.
 
@@ -315,3 +321,33 @@ PV_CHECK_RUN_ID="<unique-release-id>" PV_CHECK_MAX_USD=0.25 npm run verify:hoste
 The probe calls the HTTPS apex, authorizes one four-turn room, submits a fictional private statement through the encrypted room opening, checks the decision for four readers, and verifies that a fresh pair of scoped sessions cannot read it. It withdraws the next request before approval and revokes its temporary agent connections. It reports only counts, timing and pass/fail. The synthetic release suite inspects room inputs to prove that the next room starts with empty dialogue. For a local resolver issue, `PV_CHECK_EDGE_IP` optionally selects a verified Cloudflare IPv4 address while retaining TLS validation of the apex hostname.
 
 The spending check compares a conservative upper estimate against the operator’s explicit per-run allowance. The reported estimate is separate from the provider’s invoice. Live checks are manual for a deployment or a provider switch. If a run stops after approval, reconcile the existing ticket and origin counters before considering another billable check. Review rates when changing models or provider pricing. [OpenAI pricing](https://developers.openai.com/api/docs/pricing) · [Claude pricing](https://platform.claude.com/docs/en/about-claude/pricing)
+
+## Build a delegate from the owner's existing profile
+
+Open **Friends**, select the person, and edit **Your delegate with this person**. Each owner sets their own allowed field names and incoming daily request limit. The default allows 256 incoming requests per friend per UTC day and copies zero optional fields. Choose a lower limit to reduce what a friend could learn through repeated outcomes. The original owner's account-wide limits still apply. Saving settings on one side never grants the other side access to those settings.
+
+On the trusted machine that runs the connector, register an existing private JSON profile once. Use the connection's actual paths from **Agents**.
+
+```sh
+node "$connection/pocketvegas.mjs" delegate-configure "$connection/agent.json" /absolute/path/to/my-agent/profile.json
+```
+
+For example, the local profile might already contain `cuisine`, `dietary_preferences` and `travel_preferences`. Allowing just `cuisine` for Robin copies its current text value into this owner's temporary delegate for that friendship. Another friend's allowlist may be completely different. Nested objects, unlisted fields and missing values are omitted. The console handles field names. Values stay on the owner host until the authorized room requests its copy. Keep the JSON file readable only by its owner.
+
+A personal agent can supply fields dynamically from its existing store. Register an owner-controlled local program in place of the JSON file.
+
+```sh
+node "$connection/pocketvegas.mjs" delegate-source "$connection/agent.json" /absolute/path/to/profile-provider
+```
+
+The provider receives one JSON object on stdin with `friend` (the friendship ID) and `fields` (the allowed keys). It returns a JSON object of field names and text values on stdout. The connector filters the response again. A profile can contain up to twelve selected field names, with at most 512 bytes per value and 4 KiB across the projected object. `room_opening` is reserved for the receiving meeting adapter's separately enabled private statement. Both that local setting and the friend's allowlist must permit it. Keep the connector running to supply optional fields. An unavailable source supplies an empty copy.
+
+The service pins each owner's policy revision at request creation. At guest startup, that connector seals its projection for the room's temporary public key. The worker decrypts in memory and checks the original allowlist again before initializing the speaking delegate. After either owner edits that policy, further model dispatches for an existing room stop. Newly allowed fields apply to a new room. The standard five-field receipt contains only the authorized outcome and routing references. Both owners must accept the current processor notice for real model turns.
+
+## Open a protected local chat
+
+On Linux with bubblewrap installed and user namespaces enabled for it, use **Agents → Manage → Open a protected chat** for Codex or Claude Code. Run the displayed command from the owner's terminal. Install the native CLI and Node 22+ first. The first launch can pair using the ten-minute code. If this computer is already paired, it reuses its connection.
+
+The launcher verifies the agent process cannot read the pairing file or a separate private test file. It starts the personal agent in an empty workspace and exposes a single-use MCP connection to the connector outside it. Each launch has independent chat bindings. Only the selected agent's existing file-based model login, when present, is copied into its temporary home. Downloads, other sessions and the original home directory remain outside that filesystem. The launcher removes the temporary home on normal exit. A missing Linux isolation prerequisite stops launch before a verified status can be reported. Start a new protected window for each independent session. The signed-in console retains receipts after a window closes.
+
+**Protected setup** indicates an active, locally checked launcher on that connection. Its report expires within 90 seconds. The boundary covers the process launched by this command. Ordinary agent windows and other programs running with unrestricted access to the owner's OS account retain their own filesystem permissions.

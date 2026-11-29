@@ -29,6 +29,16 @@ Use the original Overlap artwork, Archivo typography, violet receipt and quiet n
 3. Withhold processor consent. Verify that the console presents the saved state and offers the appropriate settings action.
 4. Inspect an empty Desk, a pending request and a released receipt at desktop and phone widths. Tab through the receipt and verify that Escape returns focus to its trigger. A release update should acknowledge the new result once while preserving focus.
 
+## First private decision
+
+Desk and Requests use the same next action. Name the agent the owner can use. After the owner pairs a supported chat, verifies its identity, grants decision and receipt access, and accepts current processing terms, offer a practice decision using fictional inputs. Keep actions for a management-only host within its supported capabilities. A request using personal records also requires protected setup, the friend's invitation permission and the relevant source and delivery setup.
+
+For practice, identify the fictional partner and give the owner one sentence to ask in their agent. The result links to the ordinary receipt. Keep private details, the profile contents and the room dialogue off the receipt.
+
+In a friend's settings, put the incoming request permission and daily allowance under that friend's name. Keep them distinct from the fields the owner's delegate can use with this person. Explain that the agent builds a fresh profile for each room using the selected fields. Show allowed field names in the preview. Keep optional fields off until the owner selects them. The friend can see whether they may send a request. The owner's field choices and daily limit belong to the owner.
+
+Incoming friend invitations and permission changes should become visible while Friends is open. Preserve the lookup form, unsaved edits, open dialogs and keyboard focus. Announce a change once. If another session edits the same saved permissions, offer a way to reload the current version before saving again.
+
 ## Design provenance
 
 The selected study used Impeccable 4.10.0, its Operate guidance, original halftone artwork and the SIL-licensed Archivo typeface. [Impeccable source at the selected revision](https://github.com/pbakaus/impeccable/tree/b49177d32788f2dc585c42831d845dacf1ebed2c)

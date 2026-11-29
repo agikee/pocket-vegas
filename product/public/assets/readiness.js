@@ -1,0 +1,52 @@
+export function agentHostCapabilities(host){
+  const hosted=host==='dots'||host==='muse';
+  const nativeChat=host==='codex'||host==='claude-code';
+  return {hosted,nativeChat,practice:nativeChat,privateDecisions:!hosted};
+}
+
+export const supportsAgentAction=(host,key)=>!agentHostCapabilities(host).hosted||key==='friends'||key==='access';
+
+const hasDecisionScopes=agent=>['requests','receipts'].every(key=>agent.scopes?.includes(key));
+const native=agent=>agentHostCapabilities(agent.host).nativeChat;
+const verified=agent=>agent.state==='linked' && Boolean(agent.verifiedAt);
+const action=(title,detail,label,href,agent)=>({title,detail,label,href,agentId:agent?.id});
+
+export function ownerNextAction(state,intent='auto'){
+  const agents=state.agents||[],friends=state.friends||[];
+  if(!agents.length)return action('Link your agent','Connect the app where you want to ask your first question.','Link an agent','agents/link');
+  const choose=list=>list.find(a=>native(a)&&a.isolationVerified&&hasDecisionScopes(a))||
+    list.find(a=>native(a)&&hasDecisionScopes(a))||list.find(native)||list[0];
+  const connected=agents.filter(verified);
+  const agent=choose(connected.filter(native))||choose(agents.filter(native))||choose(connected)||choose(agents);
+  const manage='agent/'+agent.id;
+  if(!verified(agent)){
+    if(agent.state==='linked')return action('Check connection','Ask '+agent.name+' to check its PocketVegas identity.','Check connection',manage,agent);
+    const label=agent.state==='expired'?'Renew pairing code':'Continue setup';
+    return action(label,'Finish pairing '+agent.name+' in its own app.',label,manage,agent);
+  }
+  if(state.notice?.mode==='onboarding'){
+    if(friends.some(f=>f.state==='accepted'))return action('Manage permissions','Review who may send you private requests.','Manage permissions','friends',agent);
+    return action('Find a friend','Look up their PocketVegas handle to send a friend request.','Find a friend','friends',agent);
+  }
+  if(!native(agent)){
+    const available=agentHostCapabilities(agent.host).hosted?' supports identity and the friend or settings actions you allow.':' needs a dedicated connector for each private decision chat.';
+    return action('Connect a practice chat',agent.name+available+' Connect Codex or Claude Code to try a practice decision.','Link an agent','agents/link',agent);
+  }
+  if(!hasDecisionScopes(agent))return action('Allow decision tools','Give '+agent.name+' permission to create and answer requests and to read decision receipts.','Review allowed actions',manage,agent);
+  if(!state.me?.consent?.allowed)return action('Review processing consent','Choose your current processing preference before opening a room.','Review in Settings','settings',agent);
+  const hasResult=Boolean(state.receipts?.length || state.meetings?.length);
+  if(intent==='friend' || (intent==='auto' && hasResult)){
+    if(!agent.isolationVerified)return action('Finish protected setup','Verify credential isolation on '+agent.name+' before using personal records.','Review protected setup',manage,agent);
+    if(friends.some(f=>f.state==='pending'&&f.direction==='received'))
+      return action('Review your friend requests','Choose who may send you a private request.','Review invitations','friends',agent);
+    if(state.directoryDelegated===false)return action('Review friendship in your console','Check the friend’s invitation permission in Friends.','Open Friends','friends',agent);
+    const allowed=friends.find(f=>f.state==='accepted'&&f.incoming?.invite);
+    if(!allowed)return action('Connect with a friend','Find a friend by handle. They can allow incoming requests when they accept.','Open Friends','friends',agent);
+    if(!agent.sourceReady)return action('Set up your private source','For scheduling, register your private source on the machine running '+agent.name+'.','Review agent setup',manage,agent);
+    const name=allowed.peer.handle?'@'+allowed.peer.handle:allowed.peer.name;
+    if(allowed.canRouteMeeting===true)return {title:'Ask '+agent.name,detail:'Each agent checks availability on its own machine when you ask.',prompt:'Find a time for dinner with '+name+' tomorrow.',agentId:agent.id};
+    if(allowed.canRouteMeeting===false)return action('Receiving connection unavailable','Ask '+name+' to check their receiving agent.','Review permissions','friend/'+allowed.id,agent);
+    return action('Coordinate with '+allowed.peer.name,'Use '+agent.name+' to check '+name+'’s receiving connection before proposing a time.','Review permissions','friend/'+allowed.id,agent);
+  }
+  return {title:'Try a practice decision',detail:'Ask '+agent.name+' in its usual chat. A fictional partner uses sample preferences to return a real decision receipt.',prompt:'Pick a dinner spot with the practice agent.',agentId:agent.id};
+}

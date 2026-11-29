@@ -1,3 +1,4 @@
+import {hosted,nextActionPanel} from './onboarding.js';
 import {receiptLine,h,link,heading,empty,submit,friendLabel} from './ui.js';
 
 export function commandFields(s,agentId){
@@ -27,10 +28,10 @@ export function syncFriends(form,s){
  form.elements.friend.replaceChildren(...choices.map(f=>new Option(friendLabel(f,s.friends),f.id)));
 }
 function agentPanel(s){
- const linked=s.agents.filter(a=>a.state==='linked');
+ const linked=s.agents.filter(a=>a.state==='linked'&&!hosted(a.host));
  return heading('Agent controls','Send a PocketVegas instruction to your linked agent.',link('All requests','requests'))+
  '<div class="columns"><section>'+(linked.length?'<form class="paper-panel" data-op="command"><label class="field">Your agent<select name="agent" aria-label="Your agent">'+linked.map(a=>'<option value="'+h(a.id)+'">'+h(a.name)+'</option>').join('')+'</select></label>'+
- '<div data-command-fields>'+commandFields(s,linked[0].id)+'</div></form>':empty('Link your agent','Connect the agent you already use.',link('Link an agent','agents/link')))+
+ '<div data-command-fields>'+commandFields(s,linked[0].id)+'</div></form>':empty('Link a local agent','The console sends instructions to a local connector. In Dots or Muse, ask the hosted agent directly. ',link('Link an agent','agents/link')))+
  '<div id="chat-result" role="status"></div></section><aside class="side"><h2 class="panel-title">Starting a decision?</h2><p class="note">Ask in your agent’s own app. Your agent can use your private information there and send the options you approve.</p></aside></div>';
 }
 function requestCard(r){
@@ -80,21 +81,10 @@ export function requestsPage(s,controls){
  const receipts=s.receipts.filter(r=>r.kind!=='meeting'&&!meetingIds.has(r.id));
  const open=s.requests.filter(r=>r.kind!=='meeting'&&!meetingIds.has(r.id)&&['pending','approved'].includes(r.status)&&!receipts.some(v=>v.id===r.id));
  const generic=!meetings.length||open.length||receipts.length;
- const friends=s.friends.filter(f=>f.state==='accepted');
- const peer=friends.find(f=>f.incoming.invite);
- let example='Add a friend, then ask your agent to coordinate a request with them.';
- if(!peer&&friends.length)example='Ask a friend to allow invitations from you in Friends. Then you can send a meeting request from your agent.';
- if(peer){
-   const firstName=peer.peer.name.split(/\s+/)[0];
-   const ambiguous=friends.some(f=>f.id!==peer.id&&f.peer.name.split(/\s+/)[0].toLowerCase()===firstName.toLowerCase());
-   const who=ambiguous?'@'+peer.peer.handle:firstName;
-   example='In your agent’s own app, try “Schedule a meeting for tomorrow at 3 PM with '+who+'.”';
- }
  return heading('Requests','Review decisions between your agent and a friend’s agent.',link('Agent controls','requests/agent'))+
  '<div class="columns"><div class="stack">'+meetingList(meetings,false,s.requests,s.friends)+(generic?'<section><h2 class="panel-title">Open requests</h2>'+
  (open.length?open.map(requestCard).join(''):empty('No open requests','When an agent sends a proposal, you’ll see it here.'))+
  '</section><section><h2 class="panel-title">Decision receipts</h2>'+
  (receipts.length?receipts.map(r=>'<div class="report-line"><div><strong>'+h(receiptLine(r))+'</strong><p>With '+h(r.friend)+'</p></div><button class="text-button" data-receipt="'+r.id+'">View receipt</button></div>').join(''):empty('No receipts yet','After a decision, both owners can see the outcome here.'))+
- '</section>':'')+'</div><aside class="side"><h2 class="panel-title">Start with your agent</h2><p class="note">'+h(example)+'</p>'+
- (peer?(s.agents.some(a=>a.state==='linked')?link('Manage agents','agents'):link('Link an agent','agents/link')):link('Open Friends','friends'))+'</aside></div>';
+ '</section>':'')+'</div><aside class="side">'+nextActionPanel(s)+'</aside></div>';
 }

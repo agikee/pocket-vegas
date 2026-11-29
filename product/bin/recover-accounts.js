@@ -72,6 +72,14 @@ async function run() {
       to_char(suspended_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS suspended_at,
       handle FROM pv.owners ORDER BY id`, 'id uuid,email_digest text,password_hash text,google_subject text,verified_at timestamptz,suspended_at timestamptz,handle text');
     await transfer(source, target, hash, 'current_handles', 'SELECT handle FROM pv.reserved_handles ORDER BY handle COLLATE "C"', 'handle text');
+    // Prevent restoration of an older snapshot from replenishing today's external turns.
+    let allowance;
+    if ((await source.query("SELECT to_regclass('pv.model_allowance') AS relation")).rows[0].relation) {
+      await source.query('LOCK TABLE pv.model_allowance IN SHARE MODE');
+      allowance=(await source.query('SELECT daily_turn_limit,usage_day::text AS usage_day,reserved FROM pv.model_allowance WHERE singleton')).rows[0];
+      if(!allowance)throw Error('Missing model budget state');
+      hash.update(JSON.stringify(allowance)+'\n');
+    }
     const actual = hash.digest('hex');
     if (!target) {
       console.log(actual);
@@ -79,6 +87,11 @@ async function run() {
     }
     if (actual !== checkpoint) throw Error('Checkpoint differs from the current primary. Restore remains offline.');
     await target.query(await readFile(new URL('../db/restore-quarantine.sql', import.meta.url), 'utf8'));
+    if ((await target.query("SELECT to_regclass('pv.model_allowance') AS relation")).rows[0].relation) {
+      if(allowance)await target.query('UPDATE pv.model_allowance SET daily_turn_limit=$1,usage_day=$2,reserved=$3 WHERE singleton',
+        [allowance.daily_turn_limit,allowance.usage_day,allowance.reserved]);
+      else await target.query('UPDATE pv.model_allowance SET daily_turn_limit=0 WHERE singleton');
+    }
     // Runtime permissions and reconciliation commit together. The name is strictly validated above.
     // A future cutover can rename this verified clone to pocketvegas. Its PostgreSQL OID survives the rename.
     await target.query('UPDATE pv.recovery_origin SET source_database=(SELECT oid FROM pg_database WHERE datname=current_database())');

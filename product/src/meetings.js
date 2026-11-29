@@ -138,7 +138,8 @@ async function answer(db, actor, id, body, timing) {
     decision:'approve', revision:1, accepted
   }, timing);
   if (found.find_time && body.opening === true)
-    await db.query('UPDATE pv.room_jobs SET expects_opening=true WHERE request_id=$1',[id]);
+    await db.query(`UPDATE pv.room_jobs SET expects_opening=true WHERE request_id=$1 AND EXISTS
+      (SELECT FROM pv.delegate_seats d WHERE d.request_id=$1 AND d.side='receiver' AND 'room_opening'=ANY(d.fields))`,[id]);
   return result;
 }
 
@@ -173,6 +174,7 @@ export async function meetings(db, actor, method, path, body, timing) {
   if (opening) {
     const id=uuid(opening[1]);
     ensure(actor.room?.id===id && actor.room.side==='receiver',404,'not_found');
+    ensure(await row(db,"SELECT 1 FROM pv.delegate_seats WHERE request_id=$1 AND side='receiver' AND 'room_opening'=ANY(fields) AND pv.profile_current($1)",[id]),403,'profile_field_disabled');
     if (method==='GET') {
       const job=await row(db,'SELECT opening_key FROM pv.room_jobs WHERE request_id=$1 AND NOT opening_sent',[id]);
       return {publicKey:job?.opening_key ?? null};

@@ -1,4 +1,5 @@
 import {h,icon,link,time} from './ui.js';
+import {agentHostCapabilities,ownerNextAction,supportsAgentAction} from './readiness.js';
 
 const hosts={
   codex:{name:'Codex',setup:'Register the PocketVegas connector with your Codex app.'},
@@ -9,8 +10,13 @@ const hosts={
   muse:{name:'Meta Muse',setup:'Create a custom connector in Muse using a scoped PocketVegas credential.'}
 };
 export const hostName=host=>hosts[host]?.name||'Your agent';
-export const hosted=host=>host==='dots'||host==='muse';
-export const supportsAction=(host,key)=>host!=='dots'||key==='friends'||key==='access';
+export const hosted=host=>agentHostCapabilities(host).hosted;
+export const supportsAction=supportsAgentAction;
+export function nextActionPanel(state){
+  const step=ownerNextAction(state);
+  const control=step.prompt?'<div class="prompt-line"><span id="next-prompt" tabindex="-1">'+h(step.prompt)+'</span><button type="button" class="secondary" data-copy-setup="next-prompt">Copy prompt</button></div>':link(step.label,step.href);
+  return '<section class="owner-next"><h2 class="panel-title">'+h(step.title)+'</h2><p class="note">'+h(step.detail)+'</p>'+control+'</section>';
+}
 export function loopbackOnly(){
   const {hostname,protocol}=location;
   return protocol!=='https:'||hostname==='localhost'||hostname.endsWith('.localhost')||
@@ -81,9 +87,14 @@ function localCommand(a){
   const file=globalThis.navigator?.userAgent?.includes('Windows')?'"$HOME\\Downloads\\pocketvegas.mjs"':'~/Downloads/pocketvegas.mjs';
   return 'node '+file+' setup '+a.host+' '+location.origin+' '+a.id;
 }
-function commandBlock(command){
-  return '<div class="connect-value"><div class="command-label"><span class="field-label">Run in Terminal</span><button type="button" class="text-button" data-copy-setup="setup-command">Copy command</button></div>'+
-    '<code id="setup-command" tabindex="0">'+h(command)+'</code></div>';
+function commandBlock(command,id='setup-command'){
+  return '<div class="connect-value"><div class="command-label"><span class="field-label">Run in Terminal</span><button type="button" class="text-button" data-copy-setup="'+h(id)+'">Copy command</button></div>'+
+    '<code id="'+h(id)+'" tabindex="0">'+h(command)+'</code></div>';
+}
+function protectedSetup(agent,pairing=false){
+  const command='node ~/Downloads/pocketvegas.mjs protected-chat '+agent.host+' '+location.origin+' '+agent.id;
+  return '<details class="request-details protected-chat"><summary>Open a protected chat</summary><p>On Linux with bubblewrap installed, use your own account. Save the <a href="/connect/pocketvegas.mjs" download="pocketvegas.mjs">current connector</a> to Downloads and start your agent with this command.</p>'+
+    commandBlock(command,pairing?'pair-protected-command':'protected-command')+'<p>'+ (pairing?'Enter the pairing code at the launcher prompt. ':'')+'The launcher checks credential isolation before opening the chat.</p></details>';
 }
 function updateConnector(a){
   const desktop=a.host==='claude-desktop'?'<p>Installed through Desktop Extensions? Download the <a href="/connect/pocketvegas.mcpb" download="pocketvegas.mcpb">updated desktop extension</a> and reopen it in Claude Desktop with this connection’s saved settings.</p>':'';
@@ -135,7 +146,7 @@ export function pairingBody(a,secret,pilot=false){
       '<a class="secondary" href="/connect/pocketvegas.mjs" download="pocketvegas.mjs">Download setup file '+icon('down')+'</a>'+
       commandBlock(command)+codeField(a.pairingCode)+
       '<p class="note">Enter the code at the setup prompt within ten minutes, then reopen '+h(hostName(host))+'. Keep the code out of chat.</p>'+
-      (host==='claude-desktop'?desktopExtension():'');
+      (host==='claude-desktop'?desktopExtension():!pilot&&['codex','claude-code'].includes(host)?protectedSetup(a,true):'');
   }
   return '<div class="connect-steps"><section><h3 class="small-title">'+(host==='muse'?'Authorize Muse':host==='dots'?'Install in ChatGPT':'Pair your agent')+'</h3>'+instructions+
     '</section><section><h3 class="small-title">Verify in your agent</h3>'+verificationPrompt(a,pilot)+'</section></div>'+
@@ -148,6 +159,12 @@ export function connectionPanel(a,pilot=false){
   if(verified){
     next='<p>'+h(a.name)+' called PocketVegas from its agent connection on '+h(time(a.verifiedAt))+'.</p>'+fieldValue('Agent ID',a.id)+chatAccessNote(a,pilot);
     if(hosts[a.host]&&!hosted(a.host))next+=updateConnector(a);
+    if(!pilot && agentHostCapabilities(a.host).nativeChat){
+      next+='<div class="connection-protection"><h3 class="small-title">Private decisions</h3>'+
+        '<p>'+h(a.isolationVerified===true?'Your connector recently verified credential isolation.':'Protected setup required for private records.')+'</p>'+
+        '<p class="note">'+h(a.sourceReady===true?'Your connector has registered its private source. Availability is checked on your agent’s machine when you ask.':'Your connector has yet to register a private source for scheduling.')+'</p>'+
+        protectedSetup(a)+'<button type="button" class="text-button" data-recheck-protection="'+h(a.id)+'">Check setup status</button></div>';
+    }
     if(a.host==='generic')next+='<details class="request-details"><summary>Update connector</summary><p>Replace the connector program on your agent’s machine with the <a href="/connect/pocketvegas.mjs" download="pocketvegas.mjs">current connector</a>. Restart your host with its existing credential file.</p></details>';
   }
   else if(cloudUnavailable(a.host))next='<p>'+h(hostNote(a.host))+'</p>'+(a.host==='dots'?dotsPreview(pilot):'');

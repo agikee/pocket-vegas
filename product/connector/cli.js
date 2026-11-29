@@ -1,7 +1,7 @@
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { homedir } from 'node:os';
-import { setTimeout as delay } from 'node:timers/promises';
+import {background} from './background.js';
 import { randomUUID } from 'node:crypto';
 import { linkDevice,agentApi,poll } from './client.js';
 import { receiptSink,deliver } from './delivery.js';
@@ -19,9 +19,16 @@ try {
     try{for await(const line of input)return line.trim();}finally{input.close();if(terminal)process.stderr.write('\n');}
     throw Error('A pairing code is required');
   }
-  if(cmd==='setup'){
+  if(cmd==='protected-chat'){
+    const {protectedChat}=await import('./protected-chat.js');
+    await protectedChat(args[0],args[1],args[2],readCode);
+  }else if(cmd==='setup'){
     const {setup}=await import('./setup.js');
     await setup(args[0],args[1],args[2],fileURLToPath(import.meta.url),readCode);
+  }else if(cmd==='delegate-configure'||cmd==='delegate-source'){
+    if(args.length<2 || cmd==='delegate-configure'&&args.length!==2)throw Error('Provide the connection file and the absolute local profile file or provider command.');
+    const {configureDelegate}=await import('./profile.js');
+    console.log(JSON.stringify(await configureDelegate(resolve(args[0]),resolve(args[1]),cmd==='delegate-source'?args.slice(2):undefined)));
   }else if(cmd==='claude-pretool'){
     if(args.length!==1)throw Error('Missing connection file');
     const chunks=[];
@@ -68,30 +75,18 @@ try {
       }else if(cmd==='meetings-status'){
         console.log(JSON.stringify(await meetings.status({person:args.slice(1).join(' ')||undefined})));
       }else if(cmd==='meetings-listen'){
-        let wait=1000;
-        for(;;){
-          try{await meetings.tick();wait=1000;}
-          catch(error){if(error.status===401)throw error;wait=Math.min(wait*2,30000);}
-          await delay(wait);
-        }
+        await background(()=>meetings.tick());
       }else throw Error('Unknown meeting command');
     }else if(cmd==='serve'){
       const {meetingHost}=await import('./meetings.js');
       const meetings=meetingHost(api,file);
       const receive=await receiptSink(file);
-      let waitMs=500;
-      for(;;){
-        try{
-          await meetings.tick();
-          const commands=await poll(api);
-          const receipts=await deliver(api,receive);
-          waitMs=commands+receipts>0?500:Math.min(5000,waitMs*1.5);
-        }catch(error){
-          if(error.status===401)throw error;
-          waitMs=Math.min(30000,Math.max(1000,waitMs*2));
-        }
-        await delay(waitMs*(0.8+Math.random()*0.4));
-      }
+      await background(async()=>{
+        const active=await meetings.tick();
+        const commands=await poll(api);
+        const receipts=await deliver(api,receive);
+        return active || commands+receipts>0;
+      });
     }else if(cmd==='chat'){
       let intent;
       try{intent=interpret(args.join(' '),[]);}catch(error){if(error.message!=='choose_exact_friend')throw error;

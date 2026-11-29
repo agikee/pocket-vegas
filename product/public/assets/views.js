@@ -1,6 +1,6 @@
 import {deletionSettings} from './account-actions.js';
 import {receiptLine,h,icon,link,submit,heading,empty,check,field,initials,avatar,bot,consent,time,friendLabel} from './ui.js';
-import {canReceiveRequests,connectionPanel,hostName,hostSelect,hostNote,stateLabel,supportsAction} from './onboarding.js';
+import {nextActionPanel,canReceiveRequests,connectionPanel,hostName,hostSelect,hostNote,stateLabel,supportsAction} from './onboarding.js';
 import {meetingList} from './requests.js';
 export const permissions={friends:'Manage friends and inspect permissions',access:'Change invitation permissions',requests:'Create and answer decision requests',receipts:'Read decision receipts'};
 const fieldNames={invite:'Request invitations'};
@@ -97,21 +97,6 @@ function receiptCard(r){
     '<h3 class="ticket-day">'+h(receiptLine(r))+'</h3><p class="ticket-person">With '+h(r.friend)+'</p></div></div>'+
     '<div class="ticket-bottom"><p>'+icon('lock')+'Only the outcome is shared</p><button class="text-button" data-receipt="'+h(r.id)+'">View receipt '+icon('arrow')+'</button></div></article>';
 }
-function deskNext(s,agent){
-  if(!agent)return empty('Link your agent','Connect the app you already use and choose what it can do.',link('Link an agent','agents/link','primary'));
-  if(!agent.verifiedAt){
-    const action=agent.state==='linked'?'Check connection':agent.state==='expired'?'Renew pairing code':'Continue setup';
-    const detail=agent.state==='linked'?'Ask your agent to verify its PocketVegas connection.':agent.state==='expired'?'The previous pairing code has expired.':'Finish pairing in your agent app.';
-    return empty(action,agent.name+' · '+detail,link(action,'agent/'+agent.id,'primary'));
-  }
-  if(s.friends.some(f=>f.state==='pending'&&f.direction==='received'))
-    return empty('Review your friend requests','Choose which invitations to accept and who may send you private requests.',link('Review invitations','friends','primary'));
-  if(s.friends.some(f=>f.state==='accepted'))
-    return empty('Manage permissions','Review who can send you a request and what each friend allows.',link('Manage permissions','friends','primary'));
-  if(s.friends.some(f=>f.state==='pending'))
-    return empty('Friend request sent','Your invitation is waiting for a reply.',link('View friends','friends','primary'));
-  return empty('Find a friend','Look up their PocketVegas handle to send a friend request.',link('Find a friend','friends','primary'));
-}
 function deskAgents(s){
   return '<section class="desk-agents"><h2 class="section-title">'+(s.agents.length===1?'Your agent':'Your agents')+'</h2>'+
     (s.agents.length?s.agents.map(a=>'<div class="desk-connection">'+bot+'<div><a class="entry-link" href="#agent/'+h(a.id)+'">'+h(a.name)+'</a><p class="note">'+h(stateLabel(a))+
@@ -126,15 +111,14 @@ function resultGuide(r){
 }
 export function desk(s){
   const limited=s.notice.mode==='onboarding';
-  const agent=s.agents.find(a=>a.verifiedAt)||s.agents.find(a=>a.state==='linked')||s.agents.find(a=>a.state==='pairing')||s.agents[0];
   const meetings=s.meetings||[],meetingIds=new Set(meetings.map(m=>m.id));
   const receipt=s.receipts.find(r=>r.kind!=='meeting'&&!meetingIds.has(r.id));
   const latest=meetingList(meetings,true,[],s.friends);
   const decision=receipt?'<div class="section-heading"><h2 class="section-title">Latest decision</h2>'+link('All requests','requests')+'</div>'+receiptCard(receipt):'';
   const result=decision+latest;
   return '<div class="welcome desk-heading"><h1 tabindex="-1">'+h(s.me.name.split(/\s+/)[0])+'’s desk</h1><span class="desk-handle">@'+h(s.me.handle)+'</span></div>'+
-    '<div class="desk-pair receipt-section"><div class="desk-lead">'+(result||'<section class="desk-setup">'+deskNext(s,agent)+'</section>')+'</div>'+
-    '<aside class="desk-aside">'+(receipt?resultGuide(receipt):'')+deskAgents(s)+'</aside></div>'+
+    '<div class="desk-pair receipt-section"><div class="desk-lead">'+(result||'<section class="desk-setup">'+nextActionPanel(s)+'</section>')+'</div>'+
+    '<aside class="desk-aside">'+(receipt?resultGuide(receipt):'')+(result?nextActionPanel(s):'')+deskAgents(s)+'</aside></div>'+
     '<section class="desk-friends"><div class="section-heading"><h2 class="section-title">Friends &amp; permissions</h2>'+link('Manage friends','friends')+'</div>'+
     (limited?'<p class="note availability-note">Permissions are saved. Private requests are unavailable on this installation.</p>':'')+friendTable(s)+'</section>';
 }
@@ -142,7 +126,7 @@ export function friendsPage(s){
   const pending=s.friends.filter(f=>f.state==='pending');
   const invite=f=>{
     const received=f.direction==='received';
-    return '<article class="incoming-friend"><div class="flat-item">'+avatar(f.peer.name)+'<div class="grow">'+personName(f.peer)+
+    return '<article class="incoming-friend" data-invite-row="'+h(f.id)+'"><div class="flat-item">'+avatar(f.peer.name)+'<div class="grow">'+personName(f.peer)+
       '<p>'+(received?'Incoming request':'Waiting for their reply')+'</p></div></div>'+
       (received?check('allow-invites','Allow '+f.peer.name+(s.notice?.mode==='onboarding'?' to send me future private requests':' to send me requests'))+
         '<div class="inline-actions"><button class="primary" data-decision="accepted" data-id="'+h(f.id)+'">Accept</button>'+
@@ -158,7 +142,7 @@ export function friendsPage(s){
   const invitations='<section><h2 class="panel-title">Friend requests</h2>'+
     (pending.length?pending.map(invite).join(''):empty('No pending requests','Friend requests appear here.'))+'</section>';
   const activeOnly=pending.length&&!s.friends.some(f=>f.state==='accepted');
-  return heading('Friends','Find someone by handle and choose who may send you requests.')+'<div class="columns"><div class="stack">'+
+  return heading('Friends','Find someone by handle and choose who may send you requests.')+'<div class="columns"><div class="stack" id="friend-list">'+
     (activeOnly?invitations:list+invitations)+'</div><aside class="side">'+find+own+'</aside></div>';
 }
 export function personMatch(person,s){
@@ -169,15 +153,40 @@ export function personMatch(person,s){
   else if(relationship?.state==='pending')action='<p class="note">Friend request pending.</p>';
   return '<div class="search-match">'+personName(person)+action+'</div>';
 }
+export const profileKeyPattern=/^[a-z][a-z0-9_]{0,31}$/;
+export function profileField(key,selected){
+  const label=key==='room_opening'?'Private opening statement':key;
+  return '<label class="checkline"><input type="checkbox" name="profileField" value="'+h(key)+'" '+(selected?'checked':'')+'><span>'+h(label)+'</span></label>';
+}
+export function profileSummary(fields){
+  if(!fields.length)return 'Only your approved option numbers.';
+  const labels=['Your approved option numbers',...fields.map(key=>key==='room_opening'?'a private opening statement':key)];
+  return new Intl.ListFormat('en',{style:'long',type:'conjunction'}).format(labels)+'.';
+}
+function profileEditor(s,friend){
+  const policy=s.profile,peer=friend.peer.name;
+  if(!policy)return '<section class="direction"><h2 class="panel-title">Your delegate with '+h(peer)+'</h2><p class="note">The profile settings could not be loaded.</p><button type="button" class="secondary" data-retry>Try again</button></section>';
+  const keys=[...new Set(['room_opening',...policy.fields])];
+  return '<form class="direction profile-editor" data-op="friend-profile" data-id="'+h(friend.id)+'" data-revision="'+h(policy.revision)+'">'+
+    '<h2 class="panel-title">Your delegate with '+h(peer)+'</h2><p class="note">When a room starts, your agent builds a new delegate using only the details you allow for '+h(peer)+'. Private values stay with your agent until it prepares that room.</p>'+
+    '<fieldset class="block"><legend>Allowed profile fields</legend><div data-profile-fields>'+keys.map(key=>profileField(key,policy.fields.includes(key))).join('')+'</div></fieldset>'+
+    '<div class="profile-key-entry"><label class="field">Field name<input type="text" name="newField" maxlength="32" placeholder="dining_preferences" autocapitalize="none" autocomplete="off" spellcheck="false" aria-describedby="profile-key-help"></label>'+
+    '<button type="button" class="secondary" data-add-field>Add field</button></div>'+
+    '<p id="profile-key-help" class="note">PocketVegas saves up to 12 field names. Use names from your agent’s local profile and keep private values there.</p>'+
+    '<p class="note profile-preview"><strong>New rooms may use</strong> <span data-profile-summary aria-live="polite">'+h(profileSummary(policy.fields))+'</span></p>'+
+    '<label class="field profile-limit">Daily request limit<input type="number" name="dailyLimit" min="1" max="256" step="1" value="'+h(policy.dailyLimit)+'" required aria-describedby="daily-limit-help"></label>'+
+    '<p id="daily-limit-help" class="note">Maximum requests '+h(peer)+' can start with you per UTC day (1–256).</p>'+
+    '<div class="form-foot">'+submit('Save delegate profile')+'</div></form>';
+}
 export function friendDetail(s,id){
   const f=s.friends.find(x=>x.id===id&&x.state==='accepted');if(!f)return empty('Friend unavailable','Open Friends to see your connections.',link('Friends','friends'));
   const unavailable=s.notice?.mode==='onboarding'?'<p class="note availability-note">Permissions are saved. Private requests are unavailable on this installation.</p>':'';
   return link('All friends','friends','back')+'<div class="welcome desk-heading"><h1 tabindex="-1">'+h(f.peer.name)+'</h1><span class="desk-handle">@'+h(f.peer.handle)+'</span></div>'+unavailable+
-    '<div class="directions"><form class="direction" data-op="grant" data-id="'+h(f.id)+'" data-revision="'+f.outgoing.revision+'"><h2 class="panel-title">Requests to you</h2>'+
+    '<div class="directions"><form class="direction" data-op="grant" data-id="'+h(f.id)+'" data-revision="'+f.outgoing.revision+'"><h2 class="panel-title">Requests from '+h(f.peer.name)+'</h2>'+
     '<p class="note">You control this permission.</p>'+check('invite','Allow '+f.peer.name+' to send me requests',f.outgoing.invite)+
     '<div class="form-foot">'+submit('Save permissions')+'</div></form>'+
-    '<section class="direction readonly"><h2 class="panel-title">Requests to '+h(f.peer.name)+'</h2><p class="note">'+h(f.peer.name)+' controls this permission.</p>'+
-    '<p class="access '+(f.incoming.invite?'yes':'')+'"><i aria-hidden="true"></i>'+(f.incoming.invite?'Allowed':'Off')+'</p></section></div>';
+    '<section class="direction readonly" data-reverse-grant><h2 class="panel-title">Requests to '+h(f.peer.name)+'</h2><p class="note">'+h(f.peer.name)+' controls this permission.</p>'+
+    '<p class="access '+(f.incoming.invite?'yes':'')+'"><i aria-hidden="true"></i>'+(f.incoming.invite?'Allowed':'Off')+'</p></section></div>'+(unavailable?'':profileEditor(s,f));
 }
 function agentScopes(agent,permitted){
   const scopes=agent.scopes.filter(key=>permitted(key)&&supportsAction(agent.host,key));

@@ -43,7 +43,7 @@ async function setupHost(origin,owner,name,host){
       const settings=join(dir,'settings.json');
       const old=JSON.parse(await readFile(settings,'utf8'));
       const group=old.hooks.PreToolUse.find(g=>g.matcher.includes('find_dinner_time'));
-      group.matcher=group.matcher.replace('find_dinner_time|','');
+      group.matcher=group.matcher.replace('find_dinner_time|','').replace('|practice_decision','');
       await writeFile(settings,JSON.stringify(old),{mode:0o600});
       await exec(process.execPath,[program,'setup',host,origin,pending.id],{env,cwd:dir,timeout:20000});
       const updated=JSON.parse(await readFile(settings,'utf8')).hooks.PreToolUse;
@@ -86,6 +86,7 @@ test('two private rooms qualified',async t=>{
       shareRoomOpening:share,adapter:{command:process.execPath,args:[adapter,...(seat===peer?[source]:[])]}}),{mode:0o600});
     await seat.command('meetings-configure',file);
   }
+  await b.call('/friends/'+friend.id+'/profile','PUT',{fields:['room_opening'],revision:1,dailyLimit:20});
   await configure(john,false);await configure(peer,true);
   const johnApi=await agentApi(john.file);
   const notice=await a.call('/notice');

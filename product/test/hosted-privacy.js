@@ -52,7 +52,7 @@ try{
     const owner=client(), identity=await owner('/login','POST',{email,password});assert.equal(identity.handle,handle);
     cleanup.push(()=>owner('/logout','POST',{}));
     const notice=await owner('/notice');
-    assert.equal(notice.processor??(notice.version==='openai-decisions-2'?'OpenAI':''),provider==='openai'?'OpenAI':'Anthropic');
+    assert.equal(notice.processor??(notice.version==='openai-decisions-3'?'OpenAI':''),provider==='openai'?'OpenAI':'Anthropic');
     if(!identity.consent.allowed||identity.consent.version!==notice.version){
       await owner('/consent','PUT',{allowed:true,version:notice.version,revision:identity.consent.revision});
     }
@@ -66,6 +66,8 @@ try{
   let friend=(await a.owner('/friends')).find(f=>f.peer.id===b.identity.id || f.peer.handle===b.identity.handle);
   if(!friend)friend=await a.owner('/friends','POST',{handle:b.identity.handle});
   if(friend.state==='pending')await b.owner('/friends/'+friend.id,'PUT',{decision:'accepted',invite:true,revision:friend.revision});
+  const permissions=await b.owner('/friends/'+friend.id+'/profile');
+  if(!permissions.fields.includes('room_opening'))await b.owner('/friends/'+friend.id+'/profile','PUT',{...permissions,fields:[...permissions.fields,'room_opening']});
   const access=await b.owner('/friends/'+friend.id+'/access');
   if(!access.outgoing.invite)await b.owner('/friends/'+friend.id+'/access','PUT',{revision:access.outgoing.revision,invite:true});
   await b.owner('/me/incoming-agent','PUT',{agentId:b.device.id});

@@ -55,7 +55,7 @@ async function credential(db,id,agent,side,proof,{create=false}={}){
   ensure(seat,403,'conversation_unavailable');
   return {id,token:bearer,expiresAt:seat.expires_at};
 }
-async function start(db,actor,body,timing){
+async function start(db,actor,body,timing,options){
   fields(body,['kind','binding','input']);
   const kind=choice(body.kind,['meeting','request']),proof=binding(body.binding),key=uuid(body.input?.key);
   await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,3))',[actor.owner+'/'+key]);
@@ -66,7 +66,7 @@ async function start(db,actor,body,timing){
   if(existing)ensure(existing.conversation_scoped && existing.kind===kind && existing.binding_hash===digest('binding/'+proof),409,'key_conflict');
   const admit=kind==='meeting'?startMeeting:startRequest;
   const creator=existing?{...actor,room:{id:existing.id}}:actor;
-  const {id}=await admit(db,creator,body.input,timing);
+  const {id}=await admit(db,creator,body.input,timing,options);
   if(!existing){
     const dest=await row(db,'SELECT * FROM pv.conversation_destination($1,$2,$3)',
       [actor.agent.id,uuid(body.input.friend),notice.version]);
@@ -88,11 +88,11 @@ async function inbox(db,actor){
     ORDER BY r.created_at,r.id LIMIT 128`,[actor.agent.id,actor.owner,notice.version]);
   return rows;
 }
-export async function conversationControl(db,actor,method,path,body,timing){
+export async function conversationControl(db,actor,method,path,body,timing,options){
   ensure(actor.agent?.token_hash && !actor.room,403,'paired_connection_required');
   scope(actor,'requests'); scope(actor,'receipts');
   const root='/connector/conversations/';
-  if(path===root+'start' && method==='POST')return start(db,actor,body,timing);
+  if(path===root+'start' && method==='POST')return start(db,actor,body,timing,options);
   if(path===root+'inbox' && method==='GET')return inbox(db,actor);
   const receive=path===root+'receive' && method==='POST';
   const remove=method==='DELETE' && /^\/connector\/conversations\/[^/]+$/.test(path);
@@ -113,7 +113,10 @@ export async function conversationControl(db,actor,method,path,body,timing){
   const result=await credential(db,id,actor.agent.id,side,proof,{create:receive&&r.status==='pending'&&r.accepting});
   if(receive && room.kind==='meeting'){
     const [offer]=await meetingInbox(db,actor,id);
-    if(offer)result.offer=offer;
+    if(offer){
+      const seat=await row(db,"SELECT 'room_opening'=ANY(fields) AS permitted FROM pv.delegate_seats WHERE request_id=$1 AND side='receiver' AND pv.profile_current($1)",[id]);
+      result.offer={...offer,allowOpening:seat?.permitted===true};
+    }
   }
   return result;
 }

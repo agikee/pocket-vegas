@@ -461,3 +461,17 @@ code,.share-code{overflow-wrap:anywhere}.actions-inline{display:flex;gap:10px;fl
 .account-removal summary:focus-visible{outline:3px solid var(--focus);outline-offset:4px}
 .secondary.destructive{color:var(--error);border-color:var(--error)}
 .secondary.destructive:hover:not(:disabled){background:var(--error-surface)}
+
+.owner-next .note,.connection-protection .note{max-width:58ch}
+.owner-next .text-button,.owner-next .prompt-line,.connection-protection,.profile-editor{margin-top:1rem}
+.owner-next .prompt-line{flex-wrap:wrap}
+.owner-next .prompt-line span{min-width:0;overflow-wrap:anywhere}
+.profile-editor{max-width:62ch}
+.profile-editor .block{margin-bottom:1rem}
+.profile-key-entry{display:flex;align-items:flex-end;flex-wrap:wrap;gap:.5rem 1rem}
+.profile-key-entry .field{flex:1 1 12rem;margin:0}
+.profile-key-entry .secondary{margin-bottom:0}
+.profile-limit{max-width:13rem}
+.profile-preview{border-inline-start:2px solid var(--rule);padding-inline-start:.8rem;margin:1rem 0;overflow-wrap:anywhere}
+.profile-preview strong{display:block;color:var(--text)}
+.profile-editor .checkline span{overflow-wrap:anywhere}

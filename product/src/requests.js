@@ -1,3 +1,4 @@
+import {chargeFriend} from './delegate-profiles.js';
 import { chargeOwner } from './admission.js';
 import { scope,notice,ownerOnly } from './auth.js';
 import { ensure,uuid,fields,choice,current } from './input.js';
@@ -20,8 +21,9 @@ async function seat(db,owner,id){
   return agent;
 }
 async function invitation(db,friend,recipient){
-  const grant=await row(db,'SELECT invite FROM pv.grants WHERE friendship=$1 AND owner_id=$2 FOR SHARE',[friend,recipient]);
+  const grant=await row(db,'SELECT invite,daily_limit FROM pv.grants WHERE friendship=$1 AND owner_id=$2 FOR SHARE',[friend,recipient]);
   ensure(grant?.invite,403,'invitation_disabled');
+  return grant.daily_limit;
 }
 async function checkReplay(db,id,agent,accepted){
   const before=await row(db,'SELECT options FROM pv.answers WHERE request_id=$1 AND agent_id=$2',[id,agent]);
@@ -37,7 +39,7 @@ async function admit(db, agent) {
     LIMIT 1 OFFSET 127`,[agent]);
   ensure(!rows.length,429,'outstanding_request_limit');
 }
-async function create(db,actor,b,timing,allowNew){
+async function create(db,actor,b,timing,allowNew,{practice=false}={}){
   ensure(actor.agent,403,'agent_required');
   fields(b,['key','friend','proposal','optionCount','accepted']);
   const key=uuid(b.key),friend=uuid(b.friend),proposal=uuid(b.proposal),count=b.optionCount;
@@ -52,9 +54,11 @@ async function create(db,actor,b,timing,allowNew){
   }
   ensure(allowNew,409,'connector_update_required');
   const f=await relationship(db,actor.owner,friend,true);ensure(f.state==='accepted',403,'invitation_disabled');
-  await invitation(db,f.id,f.peer_id);
+  ensure(practice ? f.practice_for===actor.owner : !f.practice_for,404,'not_found');
+  const friendLimit=await invitation(db,f.id,f.peer_id);
   const sender=await seat(db,actor.owner,actor.agent.id);
   await admit(db,actor.agent.id);
+  await chargeFriend(db,f.id,f.peer_id,friendLimit);
   await chargeOwner(db,actor.owner,'conversation');
   const request=await row(db,`INSERT INTO pv.requests(key,friend,proposal,option_count,sender,recipient,agent_a,consent_a,expires_at)
     VALUES($1,$2,$3,$4,$5,$6,$7,$8,clock_timestamp()+$9*interval '1 second') RETURNING id`,
@@ -64,7 +68,7 @@ async function create(db,actor,b,timing,allowNew){
 }
 // New requests are provisional until the scoped dispatcher stores the sender
 // seat in this transaction. Public POST /requests only recovers an existing ID.
-export function startRequest(db,actor,b,timing=releaseTiming){return create(db,actor,b,timing,true);}
+export function startRequest(db,actor,b,timing=releaseTiming,options){return create(db,actor,b,timing,true,options);}
 async function approve(db,actor,id,b,timing){
   const decision=choice(b?.decision,['approve','decline','withdraw']);
   fields(b,decision==='approve'?['decision','revision','accepted']:['decision','revision']);

@@ -1,11 +1,13 @@
 import { accountAction } from './account-actions.js';
 import { signupHealth } from './signup-health.js';
+import { roomHealth } from './room/health.js';
 import { checkInvitation,invitationDigest } from './admission.js';
 import { checkPilotRoute, checkPilotBody, prunePilotLogins } from './onboarding.js';
 import { hostedRoute,createHostedCredential } from './hosted.js';
 import { dotsClientRegistry,sharedPluginLink } from './dots.js';
 import { agentRoute } from './agent-routes.js';
 import { checkRoomRoute,conversationControl,hasRoomBearer,roomActor } from './conversations.js';
+import { startPractice } from './practice.js';
 import { decisionChanges } from './decision-changes.js';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
@@ -86,6 +88,7 @@ export function createHandler({pool,origin,extra,timing,dotsPluginUrl,fetchDotsM
         checkRoomRoute(who,method,path,b);
         return {data:await agentRoute(db,who,method,path,b,timing)};
       });
+      else if(!pilot && path==='/ops/room-health'&&method==='GET')result=await roomHealth(pool,operatorToken,req.headers.authorization);
       else if(path==='/ops/signup-health'&&method==='GET')result=await signupHealth(pool,verification,operatorToken,req.headers.authorization);
       else if(path==='/notice'&&method==='GET') result={data:{...notice,accountEmailAvailable:!!verification?.send,...(pilot?{mode}:{}),...(signIn?{googleLogin:true}:{}),
         ...(invitationRequired?{signupInvitation:true}:{}),...(verification?{emailSignup:verification.send?'verify':'unavailable'}:{})}};
@@ -130,11 +133,12 @@ export function createHandler({pool,origin,extra,timing,dotsPluginUrl,fetchDotsM
       else result=await transaction(pool,async db=>{
         if(path==='/pair'&&method==='POST')return {data:await pair(db,b)};
         const who=await identify(db,req,origin,path==='/logout');
+        if(path==='/connector/practice'&&method==='POST')return {data:await startPractice(db,who,b,timing)};
         if(path.startsWith('/connector/conversations/'))return {data:await conversationControl(db,who,method,path,b,timing)};
         if(['/me','/me/handle','/me/incoming-agent','/consent','/logout'].includes(path))return account(db,who,path,method,b,origin);
         if(path==='/meetings'||path.startsWith('/meetings/'))return {data:await agentRoute(db,who,method,path,b,timing)};
         if(path.startsWith('/connector/deliveries')||/^\/agents\/[^/]+\/last-delivery$/.test(path))return {data:await agentDelivery(db,who,method,path,b)};
-        if(path==='/people/lookup'||path==='/connector/status'||path==='/connector/delegation'||/^\/friends(?:\/|$)/.test(path)||path.startsWith('/receipts')||path.startsWith('/requests'))
+        if(path.startsWith('/connector/next-action/')||path==='/connector/profile-handoff'||path==='/connector/isolation'||path==='/people/lookup'||path==='/connector/status'||path==='/connector/delegation'||/^\/friends(?:\/|$)/.test(path)||path.startsWith('/receipts')||path.startsWith('/requests'))
           return {data:await agentRoute(db,who,method,path,b,timing)};
         const hosted=/^\/agents\/([^/]+)\/hosted$/.exec(path);
         if(hosted&&method==='POST')return {data:await createHostedCredential(db,who,hosted[1],b,origin)};

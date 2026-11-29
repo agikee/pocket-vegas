@@ -19,7 +19,7 @@ export const notice = Object.freeze({
     'Your agent keeps the private records it consults and the meaning of the options it proposes. When private requests are available, PocketVegas handles request metadata, a temporary conversation and the result released to the participants.',
     ...(modelProvider.id==='anthropic'?['Anthropic receives the room inputs described below. Its API data retention terms apply to those inputs.']:[]),
   ],
-  text:'With permission from both owners, '+modelProvider.name+' can process the speaking agent’s accepted option numbers, an optional private statement from that agent, and the conversation so far. Both owners receive the result. The original records stay with your agent. You can withdraw in Settings to stop future model calls.',
+  text:'With permission from both owners, '+modelProvider.name+' can process the speaking agent’s accepted option numbers, the private profile fields that owner allowed for this friend, an optional permitted opening statement, and the conversation so far. Both owners receive the result. The original records stay with your agent. You can withdraw in Settings to stop future model calls.',
 });
 export const digest = (secret) => createHash('sha256').update(secret).digest('hex');
 export const token = () => randomBytes(32).toString('base64url');

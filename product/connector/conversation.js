@@ -95,6 +95,14 @@ export function createChatBinding(api,file,namespace,{clientForToken}={}){
     await storeGrant(rooms,kind,binding,grant,audience);
     return {id:grant.id};
   }
+  async function startPractice(){
+    const key=scopedKey(namespace,'practice-dinner-v1');
+    const binding=derive(namespace,'practice/'+key).toString('base64url');
+    const audience=await pairingAudience(api,file,clientForToken);
+    const grant=checkGrant(await api('/connector/practice','POST',{key,binding}));
+    await storeGrant(rooms,'practice',binding,grant,audience);
+    return {id:grant.id};
+  }
   async function bindIncoming(id,kind='request'){
     if(!['request','meeting'].includes(kind) || !uuid.test(id))throw denied();
     const folder=join(root,'incoming');
@@ -165,7 +173,7 @@ export function createChatBinding(api,file,namespace,{clientForToken}={}){
     return {revoked:true};
   }
   // Retain the host-only context without including it in JSON or tool output.
-  return Object.defineProperty({start,bindIncoming,run,list,revoke},'namespace',{value:namespace});
+  return Object.defineProperty({start,startPractice,bindIncoming,run,list,revoke},'namespace',{value:namespace});
 }
 
 export async function operatorChat(api,file,options){

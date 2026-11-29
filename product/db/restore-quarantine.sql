@@ -13,7 +13,8 @@ BEGIN
             WHERE encode(sha256(convert_to(o.email,'UTF8')),'hex')<>c.email_digest)
  THEN RAISE EXCEPTION 'Account identity mismatch'; END IF;
  FOR missing IN SELECT id FROM pv.owners EXCEPT SELECT id FROM pg_temp.expected_owners LOOP
-   PERFORM pv.erase_owner_records(missing);
+   -- Erasing a real owner also erases their private synthetic practice peer.
+   IF EXISTS(SELECT FROM pv.owners WHERE id=missing) THEN PERFORM pv.erase_owner_records(missing); END IF;
  END LOOP;
 END $$;
 UPDATE pv.owners o SET password_hash=c.password_hash,google_subject=c.google_subject,
@@ -31,7 +32,9 @@ DELETE FROM pv.hosted_grants;
 UPDATE pv.conversation_seats SET revoked_at=now() WHERE revoked_at IS NULL;
 UPDATE pv.agents SET revoked_at=now(), token_hash=NULL, pairing_hash=NULL, pairing_until=NULL,revision=revision+1
   WHERE revoked_at IS NULL;
-UPDATE pv.grants SET invite=false,revision=revision+1 WHERE invite;
+UPDATE pv.grants SET invite=false,revision=revision+1,profile_fields='{}',profile_revision=profile_revision+1,
+  daily_limit=1 WHERE invite OR cardinality(profile_fields)>0 OR daily_limit>1;
+UPDATE pv.delegate_seats SET public_key=NULL;
 UPDATE pv.friendships SET state='declined',revision=revision+1 WHERE state='pending';
 WITH changed AS (
   UPDATE pv.owners SET consent_allowed=false,consent_rev=consent_rev+1,incoming_agent=NULL,incoming_rev=incoming_rev+1

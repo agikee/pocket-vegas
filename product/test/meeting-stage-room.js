@@ -18,7 +18,7 @@ const scopedPool={async connect(){
   return {
     on:db.on.bind(db),removeListener:db.removeListener.bind(db),release:db.release.bind(db),
     async query(sql,args){
-      if(sql!=='SELECT * FROM pv.claim_room_v2()')return db.query(sql,args);
+      if(sql!=='SELECT * FROM pv.claim_room_v3($1)')return db.query(sql,args);
       await db.query('BEGIN');
       try{
         const result=await db.query(sql,args);

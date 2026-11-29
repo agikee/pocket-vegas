@@ -28,7 +28,7 @@ const transports = {
 
 export function createGateway(provider = modelProvider, send = request, key = process.env[provider.keyEnv]) {
   const transport = transports[provider.id];
-  return async function dispatch(input, {signal}) {
+  async function dispatch(input, {signal}) {
     if (!key?.trim()) throw Error('Provider credential unavailable');
     signal.throwIfAborted();
     const body = JSON.stringify(transport.payload(provider.model, input));
@@ -67,5 +67,6 @@ export function createGateway(provider = modelProvider, send = request, key = pr
     completion.catch(dispatched.reject);
     await dispatched.promise;
     return {completion};
-  };
+  }
+  return Object.assign(dispatch, {externalModel:true});
 }
