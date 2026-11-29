@@ -76,15 +76,49 @@ test('landing walkthrough, two owners, native connector pairing, commands, deleg
   const a = await one.newPage();
   const b = await two.newPage();
 
-  // Verify landing page sandbox walkthrough works cleanly with zero JS console errors
+  // Verify landing page sandbox walkthrough and chapters work cleanly with zero JS console errors
   const pageErrors: string[] = [];
   a.on('pageerror', (err) => pageErrors.push(err.message));
   await a.goto(stack.origin);
   await a.getByRole('heading', { name: /Privacy is essential/ }).waitFor();
+  await a.getByRole('heading', { name: 'First decision and permissions' }).waitFor();
+  await a.getByRole('heading', { name: 'Can I use my agent?' }).waitFor();
+  await a.getByRole('heading', { name: 'Privacy and processing' }).waitFor();
+  const desktopOverflow = await a.evaluate(
+    () => document.documentElement.scrollWidth > window.innerWidth,
+  );
+  assert.equal(desktopOverflow, false, 'Landing page must not overflow horizontally at 1440px');
+  if (process.env.PV_CAPTURE_SCREENSHOT_DIR) {
+    await a.screenshot({
+      path: join(process.env.PV_CAPTURE_SCREENSHOT_DIR, 'landing-1440.png'),
+      fullPage: true,
+    });
+  }
   await a.getByRole('button', { name: 'Both receipts' }).click();
   await a.getByText('Room closed · Dialogue discarded').waitFor();
   await a.getByRole('button', { name: 'Next room', exact: true }).click();
   await a.getByText('prior messages', { exact: true }).waitFor();
+
+  // Check 320px narrow phone landing layout for zero horizontal overflow
+  await b.setViewportSize({ width: 320, height: 680 });
+  await b.goto(stack.origin);
+  await b.getByRole('heading', { name: /Privacy is essential/ }).waitFor();
+  const phoneOverflow = await b.evaluate(
+    () => document.documentElement.scrollWidth > window.innerWidth,
+  );
+  assert.equal(phoneOverflow, false, 'Landing page must not overflow horizontally at 320px');
+  if (process.env.PV_CAPTURE_SCREENSHOT_DIR) {
+    await b.screenshot({
+      path: join(process.env.PV_CAPTURE_SCREENSHOT_DIR, 'landing-320.png'),
+      fullPage: true,
+    });
+  }
+  await b.setViewportSize({ width: 390, height: 844 });
+
+  // Verify HTTP HEAD support on connector download & static assets
+  const headConn = await fetch(stack.origin + '/connect/pocketvegas', { method: 'HEAD' });
+  assert.equal(headConn.status, 200);
+  assert.ok(Number(headConn.headers.get('content-length')) > 0);
   assert.equal(pageErrors.length, 0, `Unexpected page errors: ${pageErrors.join('; ')}`);
 
   // Register two owners (desktop + phone viewport)

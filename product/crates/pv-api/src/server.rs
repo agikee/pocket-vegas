@@ -154,21 +154,28 @@ fn connect_attachment_name(name: &str) -> Option<&'static str> {
     }
 }
 
-async fn serve_asset(state: &AppState, path: &str) -> Result<Response<Body>> {
+async fn serve_asset(state: &AppState, path: &str, head_only: bool) -> Result<Response<Body>> {
     if let Some(name) = path.strip_prefix("/connect/")
         && let Some(download_name) = connect_attachment_name(name)
     {
         let bytes = fs::read(state.connect_dir.join(name))
             .await
             .map_err(|_| Problem::new(503, "connector_build_required"))?;
+        let len = bytes.len();
+        let body = if head_only {
+            Body::empty()
+        } else {
+            Body::from(bytes)
+        };
         let mut resp = Response::builder()
             .status(StatusCode::OK)
             .header(header::CONTENT_TYPE, "application/octet-stream")
+            .header(header::CONTENT_LENGTH, len.to_string())
             .header(
                 header::CONTENT_DISPOSITION,
                 format!("attachment; filename=\"{download_name}\""),
             )
-            .body(Body::from(bytes))
+            .body(body)
             .unwrap();
         apply_security_headers(resp.headers_mut());
         return Ok(resp);
@@ -212,10 +219,17 @@ async fn serve_asset(state: &AppState, path: &str) -> Result<Response<Body>> {
         found.ok_or_else(|| Problem::not_found("not_found"))?
     };
 
+    let len = bytes.len();
+    let body = if head_only {
+        Body::empty()
+    } else {
+        Body::from(bytes)
+    };
     let mut resp = Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, ct)
-        .body(Body::from(bytes))
+        .header(header::CONTENT_LENGTH, len.to_string())
+        .body(body)
         .unwrap();
     apply_security_headers(resp.headers_mut());
     Ok(resp)
@@ -339,8 +353,9 @@ async fn dispatch_inner(
         }
     }
 
-    if !scoped && method == Method::GET && !pathname.starts_with("/api/v1/") {
-        return serve_asset(state, &pathname).await;
+    if !scoped && matches!(method, Method::GET | Method::HEAD) && !pathname.starts_with("/api/v1/")
+    {
+        return serve_asset(state, &pathname, method == Method::HEAD).await;
     }
 
     let path = pathname
