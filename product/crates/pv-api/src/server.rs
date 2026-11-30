@@ -511,7 +511,7 @@ async fn dispatch_inner(
                     .status(st)
                     .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
                     .header(header::CACHE_CONTROL, "no-store")
-                    .header(header::REFERRER_POLICY, "no-referrer")
+                    .header(header::REFERRER_POLICY, "same-origin")
                     .header(header::CONTENT_SECURITY_POLICY, csp)
                     .body(Body::from(html))
                     .unwrap();

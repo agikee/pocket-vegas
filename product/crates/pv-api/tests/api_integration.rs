@@ -536,9 +536,60 @@ async fn end_to_end_decisions_meetings_practice_and_hosted_oauth() {
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .unwrap();
+    // Verify GET /oauth/authorize uses Referrer-Policy: same-origin, cross-site POST is rejected,
+    // and Safari/WebKit Origin: null + Sec-Fetch-Site: same-origin is accepted.
+    let auth_get = http
+        .get(format!("{}/oauth/authorize", env.origin))
+        .query(&[
+            ("client_id", "pocketvegas-dots"),
+            (
+                "redirect_uri",
+                "https://chatgpt.com/connector_platform_oauth_redirect",
+            ),
+            ("response_type", "code"),
+            ("code_challenge_method", "S256"),
+            ("code_challenge", &challenge),
+            ("resource", &format!("{}/mcp", env.origin)),
+            ("state", "xyz123"),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(auth_get.status().as_u16(), 200);
+    assert_eq!(
+        auth_get
+            .headers()
+            .get("referrer-policy")
+            .and_then(|v| v.to_str().ok()),
+        Some("same-origin")
+    );
+
+    let cross_site_auth = http
+        .post(format!("{}/oauth/authorize", env.origin))
+        .header("Origin", "null")
+        .header("Sec-Fetch-Site", "cross-site")
+        .form(&[
+            ("client_id", "pocketvegas-dots"),
+            (
+                "redirect_uri",
+                "https://chatgpt.com/connector_platform_oauth_redirect",
+            ),
+            ("response_type", "code"),
+            ("code_challenge_method", "S256"),
+            ("code_challenge", &challenge),
+            ("resource", &format!("{}/mcp", env.origin)),
+            ("state", "xyz123"),
+            ("pair", dots["pairingCode"].as_str().unwrap()),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cross_site_auth.status().as_u16(), 403);
+
     let auth_resp = http
         .post(format!("{}/oauth/authorize", env.origin))
-        .header("Origin", &env.origin)
+        .header("Origin", "null")
+        .header("Sec-Fetch-Site", "same-origin")
         .form(&[
             ("client_id", "pocketvegas-dots"),
             (
@@ -589,8 +640,19 @@ async fn end_to_end_decisions_meetings_practice_and_hosted_oauth() {
         .await
         .unwrap();
     let access_tok = tok_resp["access_token"].as_str().unwrap();
+    let bad_origin_mcp = http
+        .post(format!("{}/mcp", env.origin))
+        .header("Origin", "https://evil.example")
+        .header("Authorization", format!("Bearer {access_tok}"))
+        .json(&json!({ "jsonrpc": "2.0", "id": 0, "method": "ping" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_origin_mcp.status().as_u16(), 403);
+
     let mcp_resp: Value = http
         .post(format!("{}/mcp", env.origin))
+        .header("Origin", "https://chatgpt.com")
         .header("Authorization", format!("Bearer {access_tok}"))
         .json(&json!({
             "jsonrpc": "2.0",

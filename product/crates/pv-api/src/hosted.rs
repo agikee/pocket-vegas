@@ -293,11 +293,10 @@ pub async fn handle_hosted_route(
         let origin_hdr = headers
             .get(http::header::ORIGIN)
             .and_then(|v| v.to_str().ok());
-        ensure(
-            origin_hdr == Some(state.origin.as_str()),
-            403,
-            "origin_required",
-        )?;
+        let fetch_site = headers.get("sec-fetch-site").and_then(|v| v.to_str().ok());
+        let same_origin_ok = origin_hdr == Some(state.origin.as_str())
+            || (matches!(origin_hdr, None | Some("null")) && fetch_site == Some("same-origin"));
+        ensure(same_origin_ok, 403, "origin_required")?;
         let accepts_html = headers
             .get(http::header::ACCEPT)
             .and_then(|v| v.to_str().ok())
@@ -491,7 +490,11 @@ pub async fn handle_hosted_route(
         .get(http::header::ORIGIN)
         .and_then(|v| v.to_str().ok())
     {
-        ensure(org == state.origin, 403, "origin_required")?;
+        ensure(
+            org == state.origin || org == "https://chatgpt.com",
+            403,
+            "origin_required",
+        )?;
     }
 
     let www_auth = format!(

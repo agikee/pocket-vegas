@@ -843,6 +843,9 @@ export function agentsPage(
       link('Agents', 'agents'),
     );
   }
+  const acceptedFriends = s.friends.filter((f) => f.state === 'accepted');
+  const canDelegateAccess = acceptedFriends.length > 0 || Boolean(a?.accessFriend);
+  const accessEnabled = Boolean(a?.scopes.includes('access'));
   return (
     heading(
       a ? a.name : 'Link an agent',
@@ -876,37 +879,54 @@ export function agentsPage(
         '</p><div data-host-guide></div>') +
     field('Agent name', 'name', 'text', 'required maxlength="60" value="' + h(a?.name || hostName(selectedHost)) + '"') +
     '<fieldset class="block"><legend>Allowed actions</legend>' +
+    (a
+      ? ''
+      : '<p class="note">Recommended actions are selected for this app. Uncheck any you want to keep off.</p>') +
     Object.entries(permissions)
-      .filter(([k]) => permitted(k) && supportsAction(a?.host, k))
-      .map(([k, v]) => check(k, v, a?.scopes.includes(k) ?? false))
-      .join('') +
-    '</fieldset><details class="request-details" data-access-limits ' +
-    (a?.accessFriend ? 'open' : '') +
-    '><summary>Limits for sharing changes</summary><p class="note">Choose one friend and at least one permission this agent can change.</p>' +
-    (!s.friends.some((f) => f.state === 'accepted') ? link('Connect with a friend', 'friends') : '') +
-    '<label class="field">Friend<select name="target" aria-label="Friend"><option value="">Choose a friend</option>' +
-    s.friends
-      .filter((f) => f.state === 'accepted')
-      .map(
-        (f) =>
-          '<option value="' +
-          f.id +
-          '" ' +
-          (a?.accessFriend === f.id ? 'selected' : '') +
-          '>' +
-          h(friendLabel(f, s.friends)) +
-          '</option>',
-      )
-      .join('') +
-    '</select></label>' +
-    Object.entries(fieldNames)
       .filter(
-        ([key]) =>
-          key !== 'profile' || (!pilot && (!a || agentHostCapabilities(a.host).nativeChat)),
+        ([k]) =>
+          permitted(k) &&
+          supportsAction(a?.host, k) &&
+          (k !== 'access' || canDelegateAccess),
       )
-      .map(([k, v]) => check('field-' + k, v, a?.accessFields.includes(k) ?? false))
+      .map(([k, v]) => check(k, v, a ? a.scopes.includes(k) : k !== 'access'))
       .join('') +
-    '</details><div class="form-foot">' +
+    (canDelegateAccess
+      ? ''
+      : '<p class="note scope-after-note">' +
+        (a
+          ? 'After you add a friend, return here to let this agent change permissions for one friend.'
+          : 'After you add a friend, you can return under <strong>Agents&nbsp;→&nbsp;Manage</strong> to let this agent change permissions for one friend.') +
+        '</p>') +
+    '</fieldset>' +
+    (canDelegateAccess
+      ? '<details class="request-details" data-access-limits ' +
+        (accessEnabled ? 'open' : 'hidden') +
+        '><summary>Limits for sharing changes</summary><p class="note">Choose one friend and at least one permission this agent can change.</p>' +
+        '<label class="field">Friend<select name="target" aria-label="Friend"><option value="">Choose a friend</option>' +
+        acceptedFriends
+          .map(
+            (f) =>
+              '<option value="' +
+              f.id +
+              '" ' +
+              (a?.accessFriend === f.id ? 'selected' : '') +
+              '>' +
+              h(friendLabel(f, s.friends)) +
+              '</option>',
+          )
+          .join('') +
+        '</select></label>' +
+        Object.entries(fieldNames)
+          .filter(
+            ([key]) =>
+              key !== 'profile' || (!pilot && (!a || agentHostCapabilities(a.host).nativeChat)),
+          )
+          .map(([k, v]) => check('field-' + k, v, a?.accessFields.includes(k) ?? false))
+          .join('') +
+        '</details>'
+      : '') +
+    '<div class="form-foot">' +
     (a
       ? '<button type="button" class="secondary" data-disconnect="' + a.id + '">Disconnect</button>'
       : '') +

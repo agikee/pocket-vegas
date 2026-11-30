@@ -751,6 +751,23 @@ function report(e: unknown, form?: HTMLFormElement | null): void {
   }
 }
 
+function syncAccessLimits(form: HTMLFormElement, openOnCheck = false): void {
+  const access = formInput(form, 'access');
+  const limits = form.querySelector<HTMLDetailsElement>('[data-access-limits]');
+  if (!limits) return;
+  const enabled = Boolean(access && !access.disabled && access.checked);
+  limits.hidden = !enabled;
+  if (!enabled) {
+    limits.open = false;
+    const alert = form.querySelector('[role="alert"]');
+    if (alert?.textContent === message(new Error('choose_limits'))) {
+      alert.remove();
+    }
+  } else if (openOnCheck) {
+    limits.open = true;
+  }
+}
+
 function updateHostForm(form: HTMLFormElement): void {
   const hostSelectEl = formSelect(form, 'host');
   if (!hostSelectEl) return;
@@ -778,6 +795,7 @@ function updateHostForm(form: HTMLFormElement): void {
     button.textContent = hostSubmitLabel(host);
     button.disabled = cloudUnavailable(host);
   }
+  syncAccessLimits(form, false);
 }
 
 function confirmation(
@@ -1073,14 +1091,8 @@ document.addEventListener('change', (event) => {
     }
     updateHostForm(form);
   }
-  if (
-    input instanceof HTMLInputElement &&
-    input.name === 'access' &&
-    input.checked &&
-    form?.dataset.op === 'agent'
-  ) {
-    const limits = form.querySelector<HTMLDetailsElement>('[data-access-limits]');
-    if (limits) limits.open = true;
+  if (input instanceof HTMLInputElement && input.name === 'access' && form?.dataset.op === 'agent') {
+    syncAccessLimits(form, input.checked);
   }
   if (input.matches('form[data-op=command] select[name=agent]')) {
     const output = $opt<HTMLElement>('chat-result');
@@ -1300,7 +1312,10 @@ document.addEventListener('submit', async (event) => {
       };
       if (scopes.includes('access') && (!accessFriend || !accessFields.length)) {
         const limits = form.querySelector<HTMLDetailsElement>('[data-access-limits]');
-        if (limits) limits.open = true;
+        if (limits) {
+          limits.hidden = false;
+          limits.open = true;
+        }
         const focusEl = form.elements.namedItem(accessFriend ? 'field-invite' : 'target');
         if (focusEl instanceof HTMLElement) focusEl.focus();
         const err: ApiError = new Error('choose_limits');

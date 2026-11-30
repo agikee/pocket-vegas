@@ -551,6 +551,9 @@ code,.share-code{overflow-wrap:anywhere}.actions-inline{display:flex;gap:10px;fl
 .countdown .icon{width:15px;height:15px}
 
 /* Settings status header & CLI hints */
+.set-up .checkline{min-height:44px}
+.scope-after-note{margin-top:10px;max-width:56ch}
+.set-up [data-access-limits]{margin-top:14px;border-bottom:0;padding-bottom:0}
 .panel-head{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px 12px;margin-bottom:8px}
 .panel-head .panel-title{margin:0}
 .state-label.warn{color:var(--warning);border-color:var(--warning)}

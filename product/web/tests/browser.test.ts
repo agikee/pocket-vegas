@@ -141,12 +141,16 @@ test('landing walkthrough, two owners, native connector pairing, commands, deleg
   await a.reload();
   await a.getByRole('link', { name: 'Edit' }).waitFor();
 
-  // Link a Codex agent and verify delegation UI & pairing code renewal
+  // Link a management-only Codex agent and verify delegation UI & pairing code renewal
   await a.locator('nav').getByText('Agents').click();
   await a.getByRole('link', { name: 'Link an agent', exact: true }).first().click();
   await a.getByLabel('Agent name').fill('Cedar');
+  await a.getByLabel('Create and answer decision requests').uncheck();
+  await a.getByLabel('Read decision receipts').uncheck();
+  assert.equal(await a.locator('[data-access-limits]').isHidden(), true);
   await a.getByLabel('Manage friends and inspect permissions').check();
   await a.getByLabel('Manage permissions for one friend').check();
+  assert.equal(await a.locator('[data-access-limits]').isVisible(), true);
   await a.locator('summary').click();
   await a.getByRole('button', { name: 'Create pairing code' }).click();
   assert.equal(
@@ -346,13 +350,32 @@ test('signed-in usability polish: checklist, invite deep link, delegate matrix, 
   await capture(b, 'desk-new-320');
   await b.setViewportSize({ width: 390, height: 844 });
 
-  // 3. Pair & verify Codex agent for Aster (with requests + receipts + friends + access scopes)
+  // 3. With 0 accepted friends, per-friend delegation is deferred and recommended defaults allow 1-click pairing
   await a.locator('nav a[href="#agents"]').click();
   await a.getByRole('link', { name: 'Link an agent', exact: true }).first().click();
+  await a.getByRole('heading', { name: 'Link an agent' }).waitFor();
+  assert.equal(await a.getByLabel('Manage permissions for one friend').count(), 0);
+  assert.equal(await a.locator('[data-access-limits]').count(), 0);
+  assert.equal(await a.locator('.scope-after-note').isVisible(), true);
+  assert.equal(await a.getByLabel('Manage friends and inspect permissions').isChecked(), true);
+  assert.equal(await a.getByLabel('Create and answer decision requests').isChecked(), true);
+  assert.equal(await a.getByLabel('Read decision receipts').isChecked(), true);
+  await capture(a, 'agents-link-0friends-codex-1440');
+
+  // Verify Dots zero-friend view too (desktop & phone)
+  await a.getByLabel('Agent app').selectOption('dots');
+  assert.equal(await a.getByLabel('Manage friends and inspect permissions').isChecked(), true);
+  assert.equal(await a.getByLabel('Manage permissions for one friend').count(), 0);
+  await capture(a, 'agents-link-0friends-dots-1440');
+  await a.getByLabel('Agent app').selectOption('codex');
+
+  await b.locator('nav a[href="#agents"]').click();
+  await b.getByRole('link', { name: 'Link an agent', exact: true }).first().click();
+  await b.getByRole('heading', { name: 'Link an agent' }).waitFor();
+  await capture(b, 'agents-link-0friends-390');
+  await b.locator('nav a[href="#desk"]').click();
+
   await a.getByLabel('Agent name').fill('Cedar');
-  await a.getByLabel('Manage friends and inspect permissions').check();
-  await a.getByLabel('Create and answer decision requests').check();
-  await a.getByLabel('Read decision receipts').check();
   await a.getByRole('button', { name: 'Create pairing code' }).click();
   await a.getByRole('dialog').waitFor();
   await capture(a, 'agents-pairing-1440');
@@ -464,6 +487,15 @@ test('signed-in usability polish: checklist, invite deep link, delegate matrix, 
   await a.locator('nav a[href="#agents"]').click();
   await a.getByRole('heading', { name: 'Agents' }).waitFor();
   await capture(a, 'agents-list-1440');
+  await a.getByRole('link', { name: 'Link an agent', exact: true }).first().click();
+  await a.getByRole('heading', { name: 'Link an agent' }).waitFor();
+  assert.equal(await a.locator('[data-access-limits]').isHidden(), true);
+  await capture(a, 'agents-link-with-friend-unchecked-1440');
+  await a.getByLabel('Manage permissions for one friend').check();
+  assert.equal(await a.locator('[data-access-limits]').isVisible(), true);
+  await capture(a, 'agents-link-with-friend-checked-1440');
+  await a.getByLabel('Manage permissions for one friend').uncheck();
+  assert.equal(await a.locator('[data-access-limits]').isHidden(), true);
   await b.locator('nav a[href="#agents"]').click();
   await b.getByRole('heading', { name: 'Agents' }).waitFor();
   await capture(b, 'agents-list-390');
