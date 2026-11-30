@@ -24,7 +24,7 @@ const hosts: Record<string, HostEntry> = {
   dots: {
     name: 'OpenAI Dots',
     setup:
-      'Install PocketVegas in ChatGPT, then connect your dot. Your dot can check its identity and use the friend and settings permissions you choose.',
+      'Install PocketVegas in ChatGPT, then connect your dot. Your dot can verify its identity, run practice decisions, and manage permitted friends and settings.',
   },
   muse: {
     name: 'Meta Muse',
@@ -111,7 +111,10 @@ export function hostNote(host: string): string {
       ' needs an HTTPS address it can reach. This console is local. Use a reachable PocketVegas deployment to connect this app.'
     );
   }
-  return entry.setup + (hosted(host) ? ' The PocketVegas integration is awaiting a live host test.' : '');
+  return (
+    entry.setup +
+    (host === 'muse' ? ' The PocketVegas integration is awaiting a live host test.' : '')
+  );
 }
 
 export function hostSubmitLabel(host: string): string {
@@ -128,8 +131,8 @@ export function dotsPreview(pilot = false): string {
     '<li>In ChatGPT Plugins, install PocketVegas if your workspace has shared it with you. Otherwise, choose <strong>+ → Add custom MCP server</strong> to create a private plugin using the deployment’s server URL and OAuth.</li>' +
     '<li>Choose Connect in ChatGPT. Enter the one-time code from the PocketVegas console on the PocketVegas authorization page.</li>' +
     '<li>Enable PocketVegas for your dot and ask it for your connected agent name and ID.</li></ol>' +
-    '<p class="note">Your dot can check its identity and manage permitted friends and settings.' +
-    (pilot ? '' : ' Private meeting requests currently require a supported chat in a local agent.') +
+    '<p class="note">Your dot can verify its identity, run practice decisions, and manage permitted friends and settings.' +
+    (pilot ? '' : ' Private friend meetings currently require a local agent.') +
     '</p></details>'
   );
 }
@@ -306,13 +309,143 @@ function otherPlatformLinks(linuxOnly = false): string {
   );
 }
 
-function localCommand(a: Agent): string {
+function installSetupCommand(a: Agent): string {
+  return (
+    'curl -fsSL ' +
+    location.origin +
+    '/install.sh | sh -s -- setup ' +
+    a.host +
+    ' ' +
+    location.origin +
+    ' ' +
+    a.id
+  );
+}
+
+function manualLocalCommand(a: Agent): string {
   return 'chmod +x ~/Downloads/pocketvegas && ~/Downloads/pocketvegas setup ' + a.host + ' ' + location.origin + ' ' + a.id;
 }
 
-function commandBlock(command: string, id = 'setup-command'): string {
+function hostReassure(host: string): string {
+  if (host === 'claude-desktop' || host === 'claude-code') {
+    return 'One command installs the verified binary, registers MCP, and sets up availability—no manual config editing or claude.ai connector needed.';
+  }
+  return 'One command installs the verified binary, registers MCP, and sets up availability—no manual MCP config editing needed.';
+}
+
+function hostRestartStep(host: string): { title: string; detail: string } {
+  if (host === 'claude-desktop') {
+    return {
+      title: 'Quit (Cmd+Q) and reopen Claude Desktop',
+      detail: 'Fully quit the app so Claude Desktop loads the PocketVegas MCP server.',
+    };
+  }
+  if (host === 'claude-code') {
+    return {
+      title: 'Start a new Claude Code session',
+      detail: 'Open a fresh terminal session so Claude Code picks up the hook and MCP server.',
+    };
+  }
+  if (host === 'antigravity') {
+    return {
+      title: 'Reopen Google Antigravity',
+      detail: 'Restart Antigravity and allow the read-only connection_status tool if prompted.',
+    };
+  }
+  return {
+    title: 'Reopen Codex',
+    detail: 'Restart Codex so it loads the PocketVegas MCP server.',
+  };
+}
+
+function manualFallback(a: Agent, pilot: boolean, idPrefix: string): string {
   return (
-    '<div class="connect-value"><div class="command-label"><span class="field-label">Run in Terminal</span><button type="button" class="text-button" data-copy-setup="' +
+    '<details class="request-details manual-fallback"><summary>Manual download &amp; advanced options</summary>' +
+    '<p class="note">Prefer downloading the binary yourself? Save it as <code>pocketvegas</code> in Downloads and run setup manually.</p>' +
+    '<a class="secondary" href="' +
+    h(connectorHref()) +
+    '" download="pocketvegas">' +
+    h(connectorDownloadLabel()) +
+    ' ' +
+    icon('down') +
+    '</a>' +
+    otherPlatformLinks() +
+    commandBlock(manualLocalCommand(a), idPrefix + '-manual-cmd', 'Manual setup command') +
+    (a.host === 'claude-desktop'
+      ? desktopExtension()
+      : !pilot && (a.host === 'codex' || a.host === 'claude-code')
+        ? protectedSetup(a, true)
+        : '') +
+    '<div class="cli-hint-list">' +
+    '<div class="connect-value"><span class="field-label">Background service</span><code>pocketvegas daemon install</code><p class="note">Keep the connector running to answer incoming friend requests.</p></div>' +
+    '<div class="connect-value"><span class="field-label">Diagnostics</span><code>pocketvegas doctor</code><p class="note">Check pairing, connector version, availability, and credential permissions.</p></div>' +
+    '</div></details>'
+  );
+}
+
+function localPairSteps(a: Agent, pilot: boolean, idPrefix: string, linkedOnly = false): string {
+  const verified = a.state === 'linked' && Boolean(a.verifiedAt);
+  const step1State = a.state === 'linked' ? 'done' : 'active';
+  const step2State = verified ? 'done' : a.state === 'linked' ? 'active' : 'upcoming';
+  const step3State = verified ? 'done' : a.state === 'linked' ? 'active' : 'upcoming';
+  const restart = hostRestartStep(a.host);
+  const stepMark = (num: number, state: string): string =>
+    '<span class="step-mark" aria-hidden="true">' + (state === 'done' ? icon('check') : String(num)) + '</span>';
+
+  const step1Body = linkedOnly
+    ? '<strong class="step-title">Paired on your machine</strong><p class="note">Credentials saved and MCP registered for ' +
+      h(hostName(a.host)) +
+      '.</p>'
+    : '<strong class="step-title">Run in Terminal and paste your code</strong>' +
+      commandBlock(installSetupCommand(a), 'setup-command', 'Terminal command') +
+      codeField(a.pairingCode ?? '') +
+      '<p class="note">Paste the code when Terminal prompts (expires in 10 minutes). Keep it out of chat.</p>';
+
+  return (
+    (linkedOnly ? '' : '<p class="note setup-reassure">' + h(hostReassure(a.host)) + '</p>') +
+    '<ol class="pair-steps">' +
+    '<li class="pair-step" data-step-state="' +
+    step1State +
+    '">' +
+    stepMark(1, step1State) +
+    '<div class="step-body">' +
+    step1Body +
+    '</div></li>' +
+    '<li class="pair-step" data-step-state="' +
+    step2State +
+    '">' +
+    stepMark(2, step2State) +
+    '<div class="step-body"><strong class="step-title">' +
+    h(restart.title) +
+    '</strong><p class="note">' +
+    h(restart.detail) +
+    '</p></div></li>' +
+    '<li class="pair-step" data-step-state="' +
+    step3State +
+    '">' +
+    stepMark(3, step3State) +
+    '<div class="step-body"><strong class="step-title">Confirm in chat</strong>' +
+    '<div class="prompt-line"><span id="' +
+    h(idPrefix) +
+    '-verify-prompt" tabindex="-1">Am I connected to PocketVegas?</span>' +
+    '<button type="button" class="secondary" data-copy-setup="' +
+    h(idPrefix) +
+    '-verify-prompt">Copy prompt</button></div>' +
+    '<p class="note">Ask in ' +
+    h(hostName(a.host)) +
+    '. This page updates to Verified automatically when your agent responds.</p>' +
+    '<p class="pair-agent-id">Agent ID <code>' +
+    h(a.id) +
+    '</code></p></div></li></ol>' +
+    manualFallback(a, pilot, idPrefix)
+  );
+}
+
+function commandBlock(command: string, id = 'setup-command', label = 'Run in Terminal'): string {
+  return (
+    '<div class="connect-value"><div class="command-label"><span class="field-label">' +
+    h(label) +
+    '</span><button type="button" class="text-button" data-copy-setup="' +
     h(id) +
     '">Copy command</button></div><code id="' +
     h(id) +
@@ -348,17 +481,17 @@ function updateConnector(a: Agent): string {
       ? '<p>Installed through Desktop Extensions? Download the <a href="/connect/pocketvegas.mcpb" download="pocketvegas.mcpb">updated desktop extension</a> and reopen it in Claude Desktop with this connection’s saved settings.</p>'
       : '';
   return (
-    '<details class="request-details"><summary>Update connector</summary><p>On the machine and user account where you paired, save the latest setup file as <code>pocketvegas</code> in Downloads, replacing the earlier download.</p>' +
-    '<a href="' +
+    '<details class="request-details"><summary>Update connector</summary><p>On the machine and user account where you paired, run this command to verify SHA-256 and update the binary while keeping your saved pairing.</p>' +
+    commandBlock(installSetupCommand(a), 'setup-command', 'Terminal command') +
+    '<p class="note">Or download directly: <a href="' +
     h(connectorHref()) +
     '" download="pocketvegas">' +
     h(connectorDownloadLabel()) +
-    '</a>' +
+    '</a></p>' +
     otherPlatformLinks() +
-    commandBlock(localCommand(a)) +
-    '<p>Run the command, then reopen ' +
+    '<p>Reopen ' +
     h(hostName(a.host)) +
-    '. Setup reuses this connection and its saved pairing.</p>' +
+    ' after updating.</p>' +
     desktop +
     '</details>' +
     cliHelpersDisclosure('agent-cli')
@@ -443,30 +576,10 @@ export function pairingBody(a: Agent, secret?: string, pilot = false): string {
       codeField(a.pairingCode ?? '') +
       '<p class="note">Enter this code at the connector prompt within ten minutes.</p>';
   } else {
-    const command = localCommand(a);
-    instructions =
-      '<p>On the computer that runs ' +
-      h(hostName(host)) +
-      ', save the connector to Downloads. Single native binary—no Node.js or external runtime required.</p>' +
-      '<a class="secondary" href="' +
-      h(connectorHref()) +
-      '" download="pocketvegas">' +
-      h(connectorDownloadLabel()) +
-      ' ' +
-      icon('down') +
-      '</a>' +
-      otherPlatformLinks() +
-      commandBlock(command) +
-      codeField(a.pairingCode ?? '') +
-      '<p class="note">Enter the code at the setup prompt within ten minutes, then reopen ' +
-      h(hostName(host)) +
-      '. Keep the code out of chat.</p>' +
-      cliHelpersDisclosure('pair-cli') +
-      (host === 'claude-desktop'
-        ? desktopExtension()
-        : !pilot && (host === 'codex' || host === 'claude-code')
-          ? protectedSetup(a, true)
-          : '');
+    return (
+      localPairSteps(a, pilot, 'pair', false) +
+      '<div class="form-foot"><button type="button" class="primary" id="pair-done">Check connection</button></div>'
+    );
   }
   return (
     '<div class="connect-steps"><section><h3 class="small-title">' +
@@ -483,7 +596,38 @@ export function pairingBody(a: Agent, secret?: string, pilot = false): string {
   );
 }
 
-export function connectionPanel(a: Agent, pilot = false): string {
+function readinessBar(a: Agent, pilot: boolean, incomingAgentId?: string | null): string {
+  const chip = (ok: boolean, label: string): string =>
+    '<li class="readiness-chip" data-ready="' +
+    (ok ? 'ok' : 'off') +
+    '">' +
+    (ok ? icon('check') : '') +
+    h(label) +
+    '</li>';
+  const items = [chip(true, 'MCP verified')];
+  if (!hosted(a.host)) {
+    items.push(chip(Boolean(a.sourceReady), a.sourceReady ? 'Availability ready' : 'Availability not set'));
+    if (!pilot) {
+      const receiving = incomingAgentId === a.id;
+      items.push(chip(receiving, receiving ? 'Receiving requests' : 'Not receiving requests'));
+      if (agentHostCapabilities(a.host).nativeChat) {
+        items.push(
+          chip(
+            Boolean(a.isolationVerified),
+            a.isolationVerified ? 'Isolation verified' : 'Standard chat',
+          ),
+        );
+      }
+    }
+  }
+  return '<ul class="readiness-bar" aria-label="Connection readiness">' + items.join('') + '</ul>';
+}
+
+export function connectionPanel(
+  a: Agent,
+  pilot = false,
+  incomingAgentId?: string | null,
+): string {
   const closed = a.state === 'expired';
   const verified = a.state === 'linked' && Boolean(a.verifiedAt);
   let next = '';
@@ -494,6 +638,7 @@ export function connectionPanel(a: Agent, pilot = false): string {
       ' called PocketVegas from its agent connection on ' +
       h(time(a.verifiedAt)) +
       '.</p>' +
+      readinessBar(a, pilot, incomingAgentId) +
       fieldValue('Agent ID', a.id) +
       chatAccessNote(a, pilot);
     if (hosts[a.host] && !hosted(a.host)) next += updateConnector(a);
@@ -530,26 +675,22 @@ export function connectionPanel(a: Agent, pilot = false): string {
     next =
       '<p>' + h(hostNote(a.host)) + '</p>' + (a.host === 'dots' ? dotsPreview(pilot) : '');
   } else if (a.state === 'linked') {
-    next =
-      verificationPrompt(a, pilot) +
-      '<button type="button" class="secondary" data-check-agent="' +
-      h(a.id) +
-      '">Check connection</button>';
-    if (a.host === 'muse') {
-      next +=
-        '<p class="note">If the credential was lost before you saved it in Muse, disconnect this agent and link it again to create a new credential.</p>';
-    }
     if (hosts[a.host] && !hosted(a.host)) {
-      next +=
-        '<details class="request-details"><summary>Agent missing its PocketVegas tool?</summary><p>On the machine where you paired, rerun setup and reopen your agent app.</p>' +
-        '<a href="' +
-        h(connectorHref()) +
-        '" download="pocketvegas">' +
-        h(connectorDownloadLabel()) +
-        '</a>' +
-        otherPlatformLinks() +
-        commandBlock(localCommand(a)) +
-        '</details>';
+      next =
+        localPairSteps(a, pilot, 'panel', true) +
+        '<div class="form-foot"><button type="button" class="secondary" data-check-agent="' +
+        h(a.id) +
+        '">Check connection</button></div>';
+    } else {
+      next =
+        verificationPrompt(a, pilot) +
+        '<button type="button" class="secondary" data-check-agent="' +
+        h(a.id) +
+        '">Check connection</button>';
+      if (a.host === 'muse') {
+        next +=
+          '<p class="note">If the credential was lost before you saved it in Muse, disconnect this agent and link it again to create a new credential.</p>';
+      }
     }
   } else if (a.host === 'muse' && !closed) {
     next =

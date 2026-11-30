@@ -320,11 +320,11 @@ pub async fn friends(
     if action.is_none() && method == "PUT" {
         let obj = fields(body, &["decision", "revision"], &["invite"])?;
         let decision = choice(obj.get("decision"), &["accepted", "declined"])?;
-        let mut invite_val = false;
+        let mut explicit_invite: Option<bool> = None;
         if let Some(inv) = obj.get("invite") {
             ensure(decision == "accepted", 400, "invalid_input")?;
-            invite_val = bool_val(Some(inv))?;
-            if invite_val && let Some(a) = &actor.agent {
+            let val = bool_val(Some(inv))?;
+            if val && let Some(a) = &actor.agent {
                 actor.require_scope("access")?;
                 ensure(
                     a.access_friend == Some(f.id) && a.access_fields.iter().any(|k| k == "invite"),
@@ -332,6 +332,7 @@ pub async fn friends(
                     "delegation_limit",
                 )?;
             }
+            explicit_invite = Some(val);
         }
         ensure(f.recipient == actor.owner, 403, "recipient_required")?;
         current_revision(f.revision, obj.get("revision"))?;
@@ -343,9 +344,36 @@ pub async fn friends(
         .await
         .map_err(map_db_err)?;
         if decision == "accepted" {
+            let defaults = db
+                .query(
+                    "SELECT id, default_invite, default_profile_fields \
+                     FROM pv.owners WHERE id IN ($1, $2) ORDER BY id FOR SHARE",
+                    &[&f.sender, &f.recipient],
+                )
+                .await
+                .map_err(map_db_err)?;
+            let find_default = |uid: Uuid| -> (bool, Vec<String>) {
+                defaults
+                    .iter()
+                    .find(|r| r.get::<_, Uuid>("id") == uid)
+                    .map(|r| (r.get("default_invite"), r.get("default_profile_fields")))
+                    .unwrap_or((true, vec![]))
+            };
+            let (sender_invite, sender_fields) = find_default(f.sender);
+            let (recipient_default_invite, recipient_fields) = find_default(f.recipient);
+            let recipient_invite = explicit_invite.unwrap_or(recipient_default_invite);
             db.execute(
-                "INSERT INTO pv.grants(friendship,owner_id,invite) VALUES($1,$2,false),($1,$3,$4)",
-                &[&f.id, &f.sender, &f.recipient, &invite_val],
+                "INSERT INTO pv.grants(friendship,owner_id,invite,profile_fields,profile_inherits_default) \
+                 VALUES($1,$2,$3,$4,true),($1,$5,$6,$7,true)",
+                &[
+                    &f.id,
+                    &f.sender,
+                    &sender_invite,
+                    &sender_fields,
+                    &f.recipient,
+                    &recipient_invite,
+                    &recipient_fields,
+                ],
             )
             .await
             .map_err(map_db_err)?;
@@ -878,6 +906,19 @@ pub async fn pair(db: &Client, body: &Value) -> Result<Value> {
         .map_err(map_db_err)?
         .ok_or_else(|| Problem::unauthorized("invalid_pairing"))?;
     let owner_id: Uuid = row.get("owner_id");
+    let paired_id: Uuid = row.get("id");
+    let paired_scopes: Vec<String> = row.get("scopes");
+    if paired_scopes.iter().any(|s| s == "requests")
+        && paired_scopes.iter().any(|s| s == "receipts")
+    {
+        db.execute(
+            "UPDATE pv.owners SET incoming_agent=$2,incoming_rev=incoming_rev+1 \
+             WHERE id=$1 AND incoming_agent IS NULL",
+            &[&owner_id, &paired_id],
+        )
+        .await
+        .map_err(map_db_err)?;
+    }
     let pub_agent = public_agent_from_row(&row, None, None);
     Ok(json!({
         "agent": pub_agent,

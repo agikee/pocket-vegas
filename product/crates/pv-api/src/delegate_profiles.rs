@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use chrono::Utc;
 use pv_core::error::{Problem, Result, ensure};
 use pv_core::input::{
-    current_revision, fields, i32_range, is_profile_key, is_token43, parse_uuid, uuid_str,
+    bool_val, current_revision, fields, i32_range, is_profile_key, is_token43, parse_uuid, uuid_str,
 };
 use pv_core::model_provider::Notice;
 use pv_core::readiness::agent_host_capabilities;
@@ -46,7 +46,7 @@ pub async fn friend_profile(
     let before = db
         .query_opt(
             &format!(
-                "SELECT profile_fields, profile_revision, daily_limit FROM pv.grants g \
+                "SELECT profile_fields, profile_revision, daily_limit, profile_inherits_default FROM pv.grants g \
                  WHERE friendship=$1 AND owner_id=$2 \
                  AND EXISTS(SELECT FROM pv.friendships f JOIN pv.owners peer \
                    ON peer.id=CASE WHEN f.sender=$2 THEN f.recipient ELSE f.sender END \
@@ -61,25 +61,77 @@ pub async fn friend_profile(
     let prev_fields: Vec<String> = before.get("profile_fields");
     let prev_rev: i32 = before.get("profile_revision");
     let prev_limit: i32 = before.get("daily_limit");
+    let prev_inherits: bool = before.get("profile_inherits_default");
 
-    let format_out = |f: Vec<String>, rev: i32, limit: i32| {
+    let format_out = |f: Vec<String>, rev: i32, limit: i32, inherits: bool| {
         if fields_only {
             json!({ "fields": f, "revision": rev })
         } else {
-            json!({ "fields": f, "revision": rev, "dailyLimit": limit })
+            json!({
+                "fields": f,
+                "revision": rev,
+                "dailyLimit": limit,
+                "inheritsDefault": inherits,
+            })
         }
     };
 
     if method == "GET" {
-        return Ok(format_out(prev_fields, prev_rev, prev_limit));
+        return Ok(format_out(prev_fields, prev_rev, prev_limit, prev_inherits));
     }
     ensure(method == "PUT", 405, "method")?;
     let obj = if fields_only {
         fields(body, &["revision", "fields"], &[])?
     } else {
-        fields(body, &["revision", "fields", "dailyLimit"], &[])?
+        fields(
+            body,
+            &["revision"],
+            &["fields", "dailyLimit", "resetToDefaults"],
+        )?
     };
     current_revision(prev_rev, obj.get("revision"))?;
+
+    let reset_to_defaults = match obj.get("resetToDefaults") {
+        None => false,
+        Some(v) => bool_val(Some(v))?,
+    };
+
+    if reset_to_defaults && !fields_only {
+        let default_fields: Vec<String> = db
+            .query_one(
+                "SELECT default_profile_fields FROM pv.owners WHERE id=$1 FOR SHARE",
+                &[&actor.owner],
+            )
+            .await
+            .map_err(map_db_err)?
+            .get("default_profile_fields");
+        let new_limit: Option<i32> = match obj.get("dailyLimit") {
+            None => None,
+            Some(v) => Some(i32_range(Some(v), 1, 256)?),
+        };
+        if default_fields == prev_fields
+            && prev_inherits
+            && (new_limit.is_none() || new_limit == Some(prev_limit))
+        {
+            return Ok(format_out(prev_fields, prev_rev, prev_limit, prev_inherits));
+        }
+        let updated = db
+            .query_one(
+                "UPDATE pv.grants SET profile_fields=$3, daily_limit=coalesce($4,daily_limit), \
+                 profile_inherits_default=true, profile_revision=profile_revision+1 \
+                 WHERE friendship=$1 AND owner_id=$2 \
+                 RETURNING profile_fields, profile_revision, daily_limit, profile_inherits_default",
+                &[&id, &actor.owner, &default_fields, &new_limit],
+            )
+            .await
+            .map_err(map_db_err)?;
+        return Ok(format_out(
+            updated.get("profile_fields"),
+            updated.get("profile_revision"),
+            updated.get("daily_limit"),
+            updated.get("profile_inherits_default"),
+        ));
+    }
 
     let raw_fields = obj
         .get("fields")
@@ -104,15 +156,21 @@ pub async fn friend_profile(
     };
 
     if allowed == prev_fields && (fields_only || new_limit == Some(prev_limit)) {
-        return Ok(format_out(prev_fields, prev_rev, prev_limit));
+        return Ok(format_out(prev_fields, prev_rev, prev_limit, prev_inherits));
     }
+    let next_inherits = if allowed != prev_fields {
+        false
+    } else {
+        prev_inherits
+    };
 
     let updated = db
         .query_one(
             "UPDATE pv.grants SET profile_fields=$3, daily_limit=coalesce($4,daily_limit), \
-             profile_revision=profile_revision+1 WHERE friendship=$1 AND owner_id=$2 \
-             RETURNING profile_fields, profile_revision, daily_limit",
-            &[&id, &actor.owner, &allowed, &new_limit],
+             profile_inherits_default=$5, profile_revision=profile_revision+1 \
+             WHERE friendship=$1 AND owner_id=$2 \
+             RETURNING profile_fields, profile_revision, daily_limit, profile_inherits_default",
+            &[&id, &actor.owner, &allowed, &new_limit, &next_inherits],
         )
         .await
         .map_err(map_db_err)?;
@@ -120,6 +178,7 @@ pub async fn friend_profile(
         updated.get("profile_fields"),
         updated.get("profile_revision"),
         updated.get("daily_limit"),
+        updated.get("profile_inherits_default"),
     ))
 }
 

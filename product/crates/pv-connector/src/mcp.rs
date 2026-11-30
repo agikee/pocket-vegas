@@ -20,7 +20,7 @@ use crate::friend_permission::{
     PermissionArgs, PrepareOutcome, ReviewDraft, apply_reviewed_permission, console_review,
     prepare_permission,
 };
-use crate::meetings::{MeetingHost, ScheduleArgs, StatusArgs};
+use crate::meetings::{AnswerMeetingArgs, MeetingHost, ScheduleArgs, StatusArgs};
 use crate::practice::practice_decision;
 
 const PROTOCOL_VERSION: &str = "2025-03-26";
@@ -348,12 +348,13 @@ pub fn list_tools_value(has_chat: bool) -> Value {
             ),
             tool_def(
                 "schedule_meeting",
-                "Schedule with an existing friend using their name or @handle and a time such as “tomorrow at 3 PM”. For pending, deciding or agreed, use meeting_status with the ID and waitSeconds 20. Only booked confirms an invitation.",
+                "Schedule with an existing friend using their name or @handle and a time such as “tomorrow at 3 PM”. In agent mode, pass senderAvailable: true after checking your owner’s calendar or confirming in chat. For pending, deciding or agreed, use meeting_status with the ID and waitSeconds 20.",
                 strict_schema(
                     json!({
                         "person": { "type": "string", "minLength": 1, "maxLength": 100 },
                         "when": { "type": "string", "minLength": 1, "maxLength": 100 },
-                        "durationMinutes": { "type": "integer", "minimum": 1, "maximum": 1440 }
+                        "durationMinutes": { "type": "integer", "minimum": 1, "maximum": 1440 },
+                        "senderAvailable": { "type": "boolean" }
                     }),
                     &["person", "when"],
                 ),
@@ -361,11 +362,16 @@ pub fn list_tools_value(has_chat: bool) -> Value {
             ),
             tool_def(
                 "find_dinner_time",
-                "Find a dinner time with a friend on the given date. Each agent checks locally. Use meeting_status for the agreed local time. This action does not book anything.",
+                "Find a dinner time with a friend on the given date. In agent mode, if confirm_availability is returned, check your owner’s calendar tools or chat and call again with availableOptions (1-based option numbers). Use meeting_status for the agreed local time. This action does not book anything.",
                 strict_schema(
                     json!({
                         "person": { "type": "string", "minLength": 1, "maxLength": 100 },
-                        "day": { "type": "string", "maxLength": 10 }
+                        "day": { "type": "string", "maxLength": 10 },
+                        "availableOptions": {
+                            "type": "array",
+                            "items": { "type": "integer", "minimum": 1, "maximum": 8 },
+                            "maxItems": 8
+                        }
                     }),
                     &["person", "day"],
                 ),
@@ -373,7 +379,7 @@ pub fn list_tools_value(has_chat: bool) -> Value {
             ),
             tool_def(
                 "meeting_status",
-                "Check the progress of meetings started in this chat.",
+                "Check the progress of meetings in this chat (including incoming offers awaiting owner confirmation).",
                 strict_schema(
                     json!({
                         "id": { "type": "string", "format": "uuid" },
@@ -383,6 +389,24 @@ pub fn list_tools_value(has_chat: bool) -> Value {
                     &[],
                 ),
                 true,
+            ),
+            tool_def(
+                "answer_meeting",
+                "Answer an incoming meeting or dinner offer awaiting owner confirmation. For fixed-time offers, pass available: true or false. For dinner-time searches, pass acceptedOptions (1-based option numbers from meeting_status).",
+                strict_schema(
+                    json!({
+                        "id": { "type": "string", "format": "uuid" },
+                        "available": { "type": "boolean" },
+                        "acceptedOptions": {
+                            "type": "array",
+                            "items": { "type": "integer", "minimum": 1, "maximum": 8 },
+                            "maxItems": 8
+                        },
+                        "roomOpening": { "type": "string", "minLength": 1, "maxLength": 512 }
+                    }),
+                    &["id"],
+                ),
+                false,
             ),
         ]);
     }
@@ -897,7 +921,11 @@ async fn handle_tool_call(state: &McpState, params: &Value) -> Value {
                 Ok((rows, advice))
             }
             "schedule_meeting" if state.identity.is_some() => {
-                let obj = fields(&raw_args, &["person", "when"], &["durationMinutes"])?;
+                let obj = fields(
+                    &raw_args,
+                    &["person", "when"],
+                    &["durationMinutes", "senderAvailable"],
+                )?;
                 let person = obj
                     .get("person")
                     .and_then(Value::as_str)
@@ -921,6 +949,10 @@ async fn handle_tool_call(state: &McpState, params: &Value) -> Value {
                             as u32,
                     ),
                 };
+                let sender_available = match obj.get("senderAvailable") {
+                    None => None,
+                    Some(v) => Some(bool_val(Some(v))?),
+                };
                 let (_, meetings) = state.chat_for(name, meta).await?;
                 let v = meetings
                     .schedule(ScheduleArgs {
@@ -928,12 +960,14 @@ async fn handle_tool_call(state: &McpState, params: &Value) -> Value {
                         when,
                         duration_minutes,
                         find_time: false,
+                        available_options: None,
+                        sender_available,
                     })
                     .await?;
                 Ok((v, String::new()))
             }
             "find_dinner_time" if state.identity.is_some() => {
-                let obj = fields(&raw_args, &["person", "day"], &[])?;
+                let obj = fields(&raw_args, &["person", "day"], &["availableOptions"])?;
                 let person = obj
                     .get("person")
                     .and_then(Value::as_str)
@@ -948,6 +982,15 @@ async fn handle_tool_call(state: &McpState, params: &Value) -> Value {
                     .filter(|s| s.len() <= 10)
                     .ok_or_else(|| ConnError::with_status(400, "invalid_input"))?
                     .to_string();
+                let available_options = match obj.get("availableOptions") {
+                    None => None,
+                    Some(v) => Some(
+                        parse_choices(Some(v))?
+                            .into_iter()
+                            .map(|n| n as u32)
+                            .collect(),
+                    ),
+                };
                 let (_, meetings) = state.chat_for(name, meta).await?;
                 let v = meetings
                     .schedule(ScheduleArgs {
@@ -955,6 +998,49 @@ async fn handle_tool_call(state: &McpState, params: &Value) -> Value {
                         when: day,
                         duration_minutes: None,
                         find_time: true,
+                        available_options,
+                        sender_available: None,
+                    })
+                    .await?;
+                Ok((v, String::new()))
+            }
+            "answer_meeting" if state.identity.is_some() => {
+                let obj = fields(
+                    &raw_args,
+                    &["id"],
+                    &["available", "acceptedOptions", "roomOpening"],
+                )?;
+                let id = uuid_str(obj.get("id"))?.to_string();
+                let available = match obj.get("available") {
+                    None => None,
+                    Some(v) => Some(bool_val(Some(v))?),
+                };
+                let accepted_options = match obj.get("acceptedOptions") {
+                    None => None,
+                    Some(v) => Some(
+                        parse_choices(Some(v))?
+                            .into_iter()
+                            .map(|n| n as u32)
+                            .collect(),
+                    ),
+                };
+                let room_opening = match obj.get("roomOpening") {
+                    None => None,
+                    Some(v) => Some(
+                        v.as_str()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty() && s.len() <= 512)
+                            .ok_or_else(|| ConnError::with_status(400, "invalid_input"))?
+                            .to_string(),
+                    ),
+                };
+                let (_, meetings) = state.chat_for(name, meta).await?;
+                let v = meetings
+                    .answer_meeting(AnswerMeetingArgs {
+                        id,
+                        available,
+                        accepted_options,
+                        room_opening,
                     })
                     .await?;
                 Ok((v, String::new()))

@@ -63,6 +63,14 @@ pub struct ConsentSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct DefaultSharingPolicy {
+    pub invite: bool,
+    pub fields: Vec<String>,
+    pub revision: i32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PublicOwner {
     pub id: Uuid,
     pub name: String,
@@ -73,6 +81,7 @@ pub struct PublicOwner {
     pub handle_claimed: bool,
     pub incoming_agent_id: Option<Uuid>,
     pub consent: ConsentSummary,
+    pub defaults: DefaultSharingPolicy,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

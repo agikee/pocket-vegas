@@ -400,20 +400,39 @@ function setupChecklist(s: SignedInState, compact: boolean): string {
       ? '<p class="note">' +
         (pendingAgent
           ? 'Finish pairing ' + h(pendingAgent.name) + ' and run the connection check.'
-          : 'Pair Codex, Claude Code, Claude Desktop, or Antigravity.') +
+          : 'Pair Claude Code, Claude Desktop, Codex, Antigravity, or OpenAI Dots.') +
         '</p>' +
         (pendingAgent
           ? link('Finish connecting ' + pendingAgent.name, 'agent/' + pendingAgent.id, ctaClass)
           : link('Link an agent', 'agents/link', ctaClass))
-      : '<p class="note">Pair your agent on this computer.</p>';
+      : '<p class="note">Pair your agent on this computer or connect OpenAI Dots.</p>';
 
+  const practiceAgent = s.agents.find(
+    (a) => a.state === 'linked' && Boolean(a.verifiedAt) && agentHostCapabilities(a.host).practice,
+  );
+  const practiceHasScopes = Boolean(
+    practiceAgent &&
+      practiceAgent.scopes.includes('requests') &&
+      practiceAgent.scopes.includes('receipts'),
+  );
   const step2Body = step2Done
     ? '<p class="note">First decision completed.</p>'
     : active === 2
-      ? '<p class="note">Ask ' +
-        h(verifiedAgent?.name ?? 'your agent') +
-        ' in its usual chat. A synthetic partner returns a real five-field receipt.</p>' +
-        '<div class="prompt-line"><span id="next-prompt" tabindex="-1">Pick a dinner spot with the practice agent.</span><button type="button" class="secondary" data-copy-setup="next-prompt">Copy prompt</button></div>'
+      ? practiceAgent
+        ? !practiceHasScopes
+          ? '<p class="note">Allow ' +
+            h(practiceAgent.name) +
+            ' to start requests and read receipts to run a practice room.</p>' +
+            link('Review allowed actions', 'agent/' + practiceAgent.id, ctaClass)
+          : '<p class="note">Ask ' +
+            h(practiceAgent.name) +
+            ' in chat. A synthetic partner returns a real five-field receipt.</p>' +
+            '<div class="prompt-line"><span id="next-prompt" tabindex="-1">Pick a dinner spot with the practice agent.</span><button type="button" class="secondary" data-copy-setup="next-prompt">Copy prompt</button></div>'
+        : '<p class="note">Muse handles identity and friend settings. To try a practice room, link Claude Code, Claude Desktop, Codex, Antigravity, or OpenAI Dots—or skip ahead and add a friend.</p>' +
+          '<div class="step-actions">' +
+          link('Link a practice-ready agent', 'agents/link', ctaClass) +
+          link('Add a friend', 'friends', 'text-button') +
+          '</div>'
       : '<p class="note">Run a private practice decision before adding friends.</p>';
 
   const step3Body = step3Done
@@ -518,19 +537,30 @@ export function friendsPage(s: SignedInState): string {
       (received ? 'Incoming request' : 'Waiting for their reply') +
       '</p></div></div>' +
       (received
-        ? check(
-            'allow-invites',
-            'Allow ' +
-              f.peer.name +
-              (s.notice.mode === 'onboarding'
-                ? ' to send me future private requests'
-                : ' to send me requests'),
-          ) +
-          '<div class="inline-actions"><button class="primary" data-decision="accepted" data-id="' +
-          h(f.id) +
-          '">Accept</button><button class="secondary" data-decision="declined" data-id="' +
-          h(f.id) +
-          '">Decline</button></div>'
+        ? (() => {
+            const defaultInvite = s.me.defaults?.invite !== false;
+            return (
+              check(
+                'allow-invites',
+                'Allow ' +
+                  f.peer.name +
+                  (s.notice.mode === 'onboarding'
+                    ? ' to send me future private requests'
+                    : ' to send me requests'),
+                defaultInvite,
+              ) +
+              '<p class="note incoming-default-note">' +
+              (defaultInvite
+                ? 'Uses your default sharing rules—you can restrict any friend anytime.'
+                : 'Defaults to off per your sharing rules in Settings—check to allow this friend.') +
+              '</p>' +
+              '<div class="inline-actions"><button class="primary" data-decision="accepted" data-id="' +
+              h(f.id) +
+              '">Accept</button><button class="secondary" data-decision="declined" data-id="' +
+              h(f.id) +
+              '">Decline</button></div>'
+            );
+          })()
         : '') +
       '</article>'
     );
@@ -589,11 +619,21 @@ export function personMatch(person: PeerInfo, s: SignedInState): string {
 
 export const profileKeyPattern = /^[a-z][a-z0-9_]{0,31}$/;
 
+export const DEFAULT_PROFILE_KEYS = [
+  'dining_preferences',
+  'dietary_preferences',
+  'cuisine',
+  'budget',
+  'pv_free_busy',
+] as const;
+
 const profileFieldDescriptions: Record<string, string> = {
-  pv_free_busy: 'Only “free” or “busy”',
-  room_opening: 'One adapter-supplied note at room start',
   dining_preferences: 'Food and restaurant preferences',
   dietary_preferences: 'Restrictions and allergies',
+  cuisine: 'Favorite cuisines and dishes',
+  budget: 'Price range preferences',
+  pv_free_busy: 'Only “free” or “busy”',
+  room_opening: 'One adapter-supplied note at room start',
 };
 
 function profileLabel(key: string): string {
@@ -640,15 +680,8 @@ function profileEditor(s: SignedInState, friend: Friend): string {
       '</h2><p class="note">The profile settings could not be loaded.</p><button type="button" class="secondary" data-retry>Try again</button></section>'
     );
   }
-  const keys = [
-    ...new Set([
-      'pv_free_busy',
-      'room_opening',
-      'dining_preferences',
-      'dietary_preferences',
-      ...policy.fields,
-    ]),
-  ];
+  const keys = [...new Set([...DEFAULT_PROFILE_KEYS, 'room_opening', ...policy.fields])];
+  const inheritsDefault = policy.inheritsDefault === true;
   const delegated = s.agents.find(
     (agent) =>
       agent.state === 'linked' &&
@@ -669,11 +702,23 @@ function profileEditor(s: SignedInState, friend: Friend): string {
     h(friend.id) +
     '" data-revision="' +
     h(policy.revision) +
-    '"><div class="delegate-header"><h2 class="panel-title">Your delegate with ' +
+    '"><div class="delegate-header"><div class="panel-head"><h2 class="panel-title">Your delegate with ' +
     h(peer) +
-    '</h2><p class="note">Applies to new rooms until changed. ' +
-    h(peer) +
-    ' never sees your field list or daily limit.</p>' +
+    '</h2><span class="state-label' +
+    (inheritsDefault ? '' : ' custom') +
+    '">' +
+    (inheritsDefault ? 'Using default rules' : 'Custom restrictions') +
+    '</span></div><p class="note">' +
+    (inheritsDefault
+      ? 'Inherits your default rules from <a href="#settings">Settings</a>. Uncheck any field to restrict ' +
+        h(peer) +
+        '—they never see your field list or daily limit.'
+      : 'Custom restrictions apply to new rooms with ' +
+        h(peer) +
+        ' until changed or reset. ' +
+        h(peer) +
+        ' never sees your field list or daily limit.') +
+    '</p>' +
     inChat +
     '</div><div class="delegate-matrix"><div class="delegate-controls">' +
     '<fieldset class="block"><legend>Allowed delegate fields</legend><div class="field-grid" data-profile-fields>' +
@@ -700,7 +745,7 @@ function profileEditor(s: SignedInState, friend: Friend): string {
     h(peer) +
     ' or the room</p><ul class="boundary-list">' +
     '<li>Unchecked fields and raw local records</li>' +
-    '<li>Option labels and private questions</li>' +
+    '<li>Raw event titles, option labels, and private questions</li>' +
     '<li>Room dialogue on the receipt (five fields only)</li>' +
     '<li>Your field list and daily cap (<span data-limit-preview>' +
     h(policy.dailyLimit) +
@@ -708,6 +753,11 @@ function profileEditor(s: SignedInState, friend: Friend): string {
     '</ul></div><p class="note boundary-processor">With both owners’ consent, the external model processor receives the permitted inputs above and room dialogue.</p></aside>' +
     '</div><div class="form-foot">' +
     submit('Save delegate profile') +
+    (!inheritsDefault
+      ? '<button type="button" class="secondary" data-reset-friend-profile="' +
+        h(friend.id) +
+        '">Reset to default rules</button>'
+      : '') +
     '</div></form>'
   );
 }
@@ -856,7 +906,7 @@ export function agentsPage(
         : 'Choose your app and what it can do on your behalf.',
       link('All agents', 'agents'),
     ) +
-    (a ? connectionPanel(a, pilot) : '') +
+    (a ? connectionPanel(a, pilot, s.me.incomingAgentId) : '') +
     (!pilot && a && canReceiveRequests(a)
       ? '<section class="connection-routing"><h2 class="small-title">Incoming requests</h2><p class="note">' +
         (s.me.incomingAgentId === a.id
@@ -939,6 +989,12 @@ export function settings(s: SignedInState): string {
   const me = s.me;
   const agreement = me.agreement;
   const renew = me.consent.version !== s.notice.version;
+  const defaults = me.defaults ?? {
+    invite: true,
+    fields: [...DEFAULT_PROFILE_KEYS],
+    revision: 1,
+  };
+  const defaultKeys = [...new Set([...DEFAULT_PROFILE_KEYS, ...defaults.fields])];
   return (
     heading('Settings', 'Manage your account and privacy preferences.') +
     '<div class="columns settings-layout"><div class="stack"><section class="paper-panel"><h2 class="panel-title">Public handle</h2>' +
@@ -953,6 +1009,27 @@ export function settings(s: SignedInState): string {
     '<div class="form-foot">' +
     submit('Save handle') +
     '</div></form></details></section>' +
+    '<form class="paper-panel default-rules" data-op="default-rules" data-revision="' +
+    h(defaults.revision) +
+    '"><div class="panel-head"><h2 class="panel-title">Default sharing rules</h2><span class="state-label' +
+    (defaults.invite ? ' on' : '') +
+    '">' +
+    (defaults.invite ? 'Requests on' : 'Requests off') +
+    '</span></div><p class="note">Applies to new friends and friends still using default rules. Friends with custom restrictions stay restricted. Raw event titles and local secrets are never shared.</p>' +
+    check(
+      'defaultInvite',
+      'Allow accepted friends to send me requests by default',
+      defaults.invite,
+    ) +
+    '<fieldset class="block"><legend>Default delegate fields</legend><div class="field-grid" data-profile-fields>' +
+    defaultKeys.map((key) => profileField(key, defaults.fields.includes(key))).join('') +
+    '</div></fieldset><details class="request-details"><summary>Add a default field by name</summary>' +
+    '<div class="profile-key-entry"><label class="field">Field name<input type="text" name="newField" maxlength="32" placeholder="neighborhood" autocapitalize="none" autocomplete="off" spellcheck="false" aria-describedby="default-key-help"></label>' +
+    '<button type="button" class="secondary" data-add-field>Add field</button></div>' +
+    '<p id="default-key-help" class="note">Use a lowercase field name from your agent’s profile.</p></details>' +
+    '<div class="form-foot">' +
+    submit('Save default rules') +
+    '</div></form>' +
     '<form class="paper-panel" data-op="consent" data-revision="' +
     me.consent.revision +
     '"><div class="panel-head"><h2 class="panel-title">External model processing</h2><span class="state-label' +

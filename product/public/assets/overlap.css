@@ -572,3 +572,45 @@ code,.share-code{overflow-wrap:anywhere}.actions-inline{display:flex;gap:10px;fl
   .visibility-summary{padding:15px}
   .field-grid{grid-template-columns:1fr}
 }
+
+/* Simplified 3-step pairing flow & verified readiness status bar */
+dialog{width:min(540px,calc(100vw - 32px))}
+.setup-reassure{margin:6px 0 14px;color:var(--copy);max-width:56ch}
+.pair-steps{list-style:none;margin:0;padding:0}
+.pair-step{display:grid;grid-template-columns:26px minmax(0,1fr);gap:12px;align-items:start;padding:14px 0;border-top:1px solid var(--rule)}
+.pair-step:first-child{border-top:0;padding-top:4px}
+.pair-step .step-body{min-width:0}
+.pair-step[data-step-state="done"] .step-mark{border-color:var(--success);background:var(--success-surface);color:var(--success)}
+.pair-step[data-step-state="done"] .step-mark .icon{width:15px;height:15px}
+.pair-step[data-step-state="active"] .step-mark{border-color:var(--accent);color:var(--accent)}
+.pair-step[data-step-state="done"] .step-title,.pair-step[data-step-state="upcoming"] .step-title{color:var(--muted);font-weight:580}
+.pair-step[data-step-state="active"] .step-title{color:var(--text);font-weight:650;font-size:15px}
+.pair-step .step-title{display:block;line-height:1.35}
+.pair-step .connect-value,.pair-step .connect-copy,.pair-step .prompt-line{margin-top:10px}
+.pair-step .prompt-line{border-top:0;padding-top:0}
+.pair-agent-id{margin-top:10px;font-size:13px;color:var(--muted);overflow-wrap:anywhere}
+.pair-agent-id code{color:var(--copy)}
+.manual-fallback{margin-top:14px}
+.manual-fallback>*+*{margin-top:12px}
+
+.readiness-bar{list-style:none;margin:14px 0 16px;padding:0;display:flex;flex-wrap:wrap;gap:8px}
+.readiness-chip{display:inline-flex;align-items:center;gap:6px;padding:5px 10px;border-radius:5px;border:1px solid var(--rule);background:var(--raised);color:var(--muted);font-size:12px;font-weight:600;line-height:1.3}
+.readiness-chip::before{content:"";width:7px;height:7px;border-radius:50%;border:1.5px solid var(--control-line);flex:none}
+.readiness-chip[data-ready="ok"]{background:var(--success-surface);border-color:var(--control-line);color:var(--success)}
+.readiness-chip[data-ready="ok"]::before{display:none}
+.readiness-chip .icon{width:14px;height:14px;flex:none}
+
+/* Allow-by-default friend inheritance, reset action & Settings default rules */
+.incoming-default-note{margin:-4px 0 12px 26px}
+.state-label.custom{color:var(--copper);border-color:var(--copper);background:var(--copper-surface)}
+.profile-editor .form-foot{flex-wrap:wrap;gap:10px 12px}
+.default-rules .block{margin-top:14px}
+.default-rules .checkline{min-height:44px;margin-top:12px}
+.default-rules .request-details{border-bottom:0;padding-bottom:0}
+.step-actions{display:flex;align-items:center;flex-wrap:wrap;gap:6px 16px;margin-top:8px}
+.step-actions .text-button,.step-actions .primary,.step-actions .secondary{margin-top:0}
+
+@media(max-width:460px){
+  .profile-editor .form-foot>button{width:100%}
+  .incoming-default-note{margin-left:0}
+}

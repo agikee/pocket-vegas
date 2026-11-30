@@ -15,7 +15,7 @@ use pv_connector::meetings::{MeetingHost, StatusArgs, parse_meeting_sentence};
 use pv_connector::private_record::{check_private_mode, home_dir};
 use pv_connector::profile::configure_delegate;
 use pv_connector::protected_chat::{protected_chat, run_internal_probe, run_internal_relay};
-use pv_connector::setup::{build_mcpb, ensure_device, setup};
+use pv_connector::setup::{SetupOptions, build_mcpb, ensure_device, setup_with_options};
 use pv_connector::updater::run_update;
 use pv_connector::wizards::{run_init_calendar, run_init_profile};
 use serde_json::Value;
@@ -113,12 +113,60 @@ async fn run() -> Result<()> {
             return protected_chat(host, origin, id, read_code_from_stdin).await;
         }
         "setup" => {
-            let (Some(host), Some(origin), Some(id)) = (args.first(), args.get(1), args.get(2))
-            else {
-                return Err(ConnError::new("Use setup HOST ORIGIN AGENT_ID"));
+            let mut opts = SetupOptions::default();
+            let mut pos: Vec<&str> = Vec::new();
+            let mut i = 0;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--defaults" | "-y" | "--yes" => {
+                        opts.defaults = true;
+                        i += 1;
+                    }
+                    "--daemon" => {
+                        opts.install_daemon = Some(true);
+                        i += 1;
+                    }
+                    "--no-daemon" => {
+                        opts.install_daemon = Some(false);
+                        i += 1;
+                    }
+                    "--calendar" => {
+                        let v = args.get(i + 1).ok_or_else(|| {
+                            ConnError::new("--calendar requires agent, macos-calendar, or caldav")
+                        })?;
+                        if !matches!(v.as_str(), "agent" | "macos-calendar" | "caldav") {
+                            return Err(ConnError::new(
+                                "--calendar must be agent, macos-calendar, or caldav",
+                            ));
+                        }
+                        opts.calendar = Some(v.clone());
+                        i += 2;
+                    }
+                    "--tz" => {
+                        let v = args
+                            .get(i + 1)
+                            .ok_or_else(|| ConnError::new("--tz requires an IANA time zone"))?;
+                        opts.time_zone = Some(v.clone());
+                        i += 2;
+                    }
+                    other if other.starts_with('-') => {
+                        return Err(ConnError::new(format!(
+                            "Unknown setup flag: {other}. Use setup [--defaults] [--calendar agent|macos-calendar|caldav] [--tz IANA_TZ] [--daemon|--no-daemon] HOST ORIGIN AGENT_ID"
+                        )));
+                    }
+                    other => {
+                        pos.push(other);
+                        i += 1;
+                    }
+                }
+            }
+            let (Some(host), Some(origin), Some(id)) = (pos.first(), pos.get(1), pos.get(2)) else {
+                return Err(ConnError::new(
+                    "Use setup [--defaults] [--calendar agent|macos-calendar|caldav] [--tz IANA_TZ] [--daemon|--no-daemon] HOST ORIGIN AGENT_ID",
+                ));
             };
             let exe = std::env::current_exe()?;
-            return setup(host, origin, id, &exe, read_code_from_stdin).await;
+            return setup_with_options(host, origin, id, &exe, opts, read_code_from_stdin).await;
         }
         "delegate-configure" | "delegate-source" => {
             if args.len() < 2 || (cmd == "delegate-configure" && args.len() != 2) {

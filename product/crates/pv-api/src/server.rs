@@ -274,6 +274,9 @@ fi
 
 echo "Installed PocketVegas connector to $DEST_DIR/pocketvegas (SHA-256 verified)."
 if [ "$#" -gt 0 ]; then
+  if [ ! -t 0 ] && [ -r /dev/tty ]; then
+    exec "$DEST_DIR/pocketvegas" "$@" </dev/tty
+  fi
   exec "$DEST_DIR/pocketvegas" "$@"
 fi
 case ":$PATH:" in
@@ -872,7 +875,7 @@ async fn dispatch_inner(
         }
         if matches!(
             path_owned.as_str(),
-            "/me" | "/me/handle" | "/me/incoming-agent" | "/consent" | "/logout"
+            "/me" | "/me/handle" | "/me/incoming-agent" | "/me/defaults" | "/consent" | "/logout"
         ) {
             return account(
                 db,

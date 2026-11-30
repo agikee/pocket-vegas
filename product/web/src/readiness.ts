@@ -10,10 +10,16 @@ export interface HostCapabilities {
 export function agentHostCapabilities(host: string | undefined): HostCapabilities {
   const hosted = host === 'dots' || host === 'muse';
   const nativeChat = host === 'codex' || host === 'claude-code';
-  return { hosted, nativeChat, practice: nativeChat, privateDecisions: !hosted };
+  const practice = ['codex', 'claude-code', 'claude-desktop', 'antigravity', 'dots'].includes(
+    host ?? '',
+  );
+  return { hosted, nativeChat, practice, privateDecisions: !hosted };
 }
 
 export function supportsAgentAction(host: string | undefined, key: string): boolean {
+  if (host === 'dots') {
+    return key === 'friends' || key === 'access' || key === 'requests' || key === 'receipts';
+  }
   return !agentHostCapabilities(host).hosted || key === 'friends' || key === 'access';
 }
 
@@ -24,6 +30,7 @@ export type OwnerNextStep =
 const hasDecisionScopes = (agent: Agent): boolean =>
   ['requests', 'receipts'].every((key) => agent.scopes.includes(key));
 const native = (agent: Agent): boolean => agentHostCapabilities(agent.host).nativeChat;
+const canPractice = (agent: Agent): boolean => agentHostCapabilities(agent.host).practice;
 const verified = (agent: Agent): boolean => agent.state === 'linked' && Boolean(agent.verifiedAt);
 
 function action(
@@ -50,13 +57,17 @@ export function ownerNextAction(state: AppState, intent: 'auto' | 'friend' = 'au
   const choose = (list: Agent[]): Agent | undefined =>
     list.find((a) => native(a) && a.isolationVerified && hasDecisionScopes(a)) ??
     list.find((a) => native(a) && hasDecisionScopes(a)) ??
+    list.find((a) => canPractice(a) && hasDecisionScopes(a)) ??
     list.find(native) ??
+    list.find(canPractice) ??
     list[0];
 
   const connected = agents.filter(verified);
   const agent =
     choose(connected.filter(native)) ??
+    choose(connected.filter(canPractice)) ??
     choose(agents.filter(native)) ??
+    choose(agents.filter(canPractice)) ??
     choose(connected) ??
     choose(agents);
   if (!agent) {
@@ -100,13 +111,15 @@ export function ownerNextAction(state: AppState, intent: 'auto' | 'friend' = 'au
       agent,
     );
   }
-  if (!native(agent)) {
+  if (!canPractice(agent)) {
     const available = agentHostCapabilities(agent.host).hosted
       ? ' supports identity and the friend or settings actions you allow.'
       : ' needs a dedicated connector for each private decision chat.';
     return action(
       'Connect a practice chat',
-      agent.name + available + ' Connect Codex or Claude Code to try a practice decision.',
+      agent.name +
+        available +
+        ' Connect Claude Code, Claude Desktop, Codex, Antigravity, or OpenAI Dots to try a practice decision.',
       'Link an agent',
       'agents/link',
       agent,
@@ -132,7 +145,17 @@ export function ownerNextAction(state: AppState, intent: 'auto' | 'friend' = 'au
   }
   const hasResult = Boolean(state.receipts?.length || state.meetings?.length);
   if (intent === 'friend' || (intent === 'auto' && hasResult)) {
-    if (!agent.isolationVerified) {
+    if (agentHostCapabilities(agent.host).hosted) {
+      return action(
+        'Link a local agent for private meetings',
+        agent.name +
+          ' can manage friends and run practice decisions. Link a local agent on your computer to coordinate private friend requests.',
+        'Link an agent',
+        'agents/link',
+        agent,
+      );
+    }
+    if (native(agent) && !agent.isolationVerified) {
       return action(
         'Finish protected setup',
         'Verify credential isolation on ' + agent.name + ' before using personal records.',

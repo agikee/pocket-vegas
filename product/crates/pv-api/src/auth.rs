@@ -1,14 +1,18 @@
+use std::collections::BTreeSet;
+
 use chrono::{DateTime, Utc};
 use deadpool_postgres::Pool;
 use http::HeaderMap;
 use pv_core::crypto::{digest_hex, encode_password, random_token, verify_password};
 use pv_core::error::{Problem, Result, ensure};
 use pv_core::input::{
-    bool_val, current_revision, fields, is_token43, is_valid_email, parse_handle, string_val,
-    uuid_str,
+    bool_val, current_revision, fields, is_profile_key, is_token43, is_valid_email, parse_handle,
+    string_val, uuid_str,
 };
 use pv_core::model_provider::Notice;
-use pv_core::types::{Actor, AgentRecord, AgreementRecord, ConsentSummary, PublicOwner};
+use pv_core::types::{
+    Actor, AgentRecord, AgreementRecord, ConsentSummary, DefaultSharingPolicy, PublicOwner,
+};
 use pv_db::{map_db_err, pg_constraint, transaction};
 use serde_json::{Value, json};
 use tokio::sync::Semaphore;
@@ -138,6 +142,11 @@ pub fn public_owner_from_row(
             version: consent_version,
             revision: o.get("consent_rev"),
             effective_at: decided_at,
+        },
+        defaults: DefaultSharingPolicy {
+            invite: o.get("default_invite"),
+            fields: o.get("default_profile_fields"),
+            revision: o.get("default_profile_revision"),
         },
     }
 }
@@ -533,6 +542,68 @@ pub async fn account(
         )
         .await
         .map_err(map_db_err)?;
+        return Box::pin(account(db, actor, "/me", "GET", &json!({}), origin, notice)).await;
+    }
+
+    if path == "/me/defaults" && method == "PUT" {
+        let obj = fields(body, &["revision", "invite", "fields"], &[])?;
+        let invite_default = bool_val(obj.get("invite"))?;
+        let raw_fields = obj
+            .get("fields")
+            .and_then(Value::as_array)
+            .ok_or_else(Problem::invalid_input)?;
+        ensure(raw_fields.len() <= 12, 400, "invalid_input")?;
+        let mut set = BTreeSet::new();
+        for item in raw_fields {
+            let k = item.as_str().ok_or_else(Problem::invalid_input)?;
+            ensure(
+                is_profile_key(k)
+                    && k != "constructor"
+                    && k != "prototype"
+                    && k != "pv_independent_fields",
+                400,
+                "invalid_input",
+            )?;
+            ensure(set.insert(k.to_string()), 400, "invalid_input")?;
+        }
+        let next_fields: Vec<String> = set.into_iter().collect();
+
+        let cur = db
+            .query_one(
+                "SELECT default_invite, default_profile_fields, default_profile_revision \
+                 FROM pv.owners WHERE id=$1 FOR UPDATE",
+                &[&actor.owner],
+            )
+            .await
+            .map_err(map_db_err)?;
+        let cur_rev: i32 = cur.get("default_profile_revision");
+        let cur_invite: bool = cur.get("default_invite");
+        let cur_fields: Vec<String> = cur.get("default_profile_fields");
+        current_revision(cur_rev, obj.get("revision"))?;
+
+        if cur_invite != invite_default || cur_fields != next_fields {
+            db.execute(
+                "UPDATE pv.owners SET default_invite=$2, default_profile_fields=$3, \
+                 default_profile_revision=default_profile_revision+1 WHERE id=$1",
+                &[&actor.owner, &invite_default, &next_fields],
+            )
+            .await
+            .map_err(map_db_err)?;
+            db.execute(
+                "UPDATE pv.grants g \
+                 SET profile_fields=$2, profile_revision=profile_revision+1 \
+                 WHERE g.owner_id=$1 AND g.profile_inherits_default=true \
+                   AND g.profile_fields IS DISTINCT FROM $2 \
+                   AND EXISTS( \
+                     SELECT FROM pv.friendships f \
+                     JOIN pv.owners peer ON peer.id=CASE WHEN f.sender=$1 THEN f.recipient ELSE f.sender END \
+                     WHERE f.id=g.friendship AND f.state='accepted' AND peer.practice_for IS NULL \
+                   )",
+                &[&actor.owner, &next_fields],
+            )
+            .await
+            .map_err(map_db_err)?;
+        }
         return Box::pin(account(db, actor, "/me", "GET", &json!({}), origin, notice)).await;
     }
 

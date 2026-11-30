@@ -39,11 +39,146 @@ pub struct MeetingProfileConfig {
     pub time_zone: String,
     #[serde(rename = "durationMinutes")]
     pub duration_minutes: u32,
-    pub adapter: AdapterConfig,
+    #[serde(default)]
+    pub mode: Option<String>,
+    #[serde(default)]
+    pub adapter: Option<AdapterConfig>,
     #[serde(rename = "dinnerTimes", default)]
     pub dinner_times: Option<Vec<String>>,
     #[serde(rename = "shareRoomOpening", default)]
     pub share_room_opening: Option<bool>,
+}
+
+impl MeetingProfileConfig {
+    pub fn effective_mode(&self) -> &str {
+        match self.mode.as_deref() {
+            Some("agent") => "agent",
+            Some("macos-calendar") => "macos-calendar",
+            Some("caldav") => "caldav",
+            Some("command") => "command",
+            _ => {
+                if self.adapter.is_some() {
+                    "command"
+                } else {
+                    "agent"
+                }
+            }
+        }
+    }
+
+    pub fn is_agent_mode(&self) -> bool {
+        self.effective_mode() == "agent"
+    }
+
+    pub fn has_booking_adapter(&self) -> bool {
+        self.adapter.is_some() && matches!(self.effective_mode(), "caldav" | "command")
+    }
+}
+
+pub fn detect_local_timezone() -> String {
+    if let Ok(tz) = std::env::var("TZ") {
+        let trimmed = tz.trim().trim_start_matches(':');
+        if trimmed.parse::<Tz>().is_ok() {
+            return trimmed.to_string();
+        }
+    }
+    if let Ok(link) = fs::read_link("/etc/localtime") {
+        let s = link.to_string_lossy();
+        if let Some((_, rest)) = s.split_once("zoneinfo/") {
+            let trimmed = rest.trim_start_matches('/');
+            if trimmed.parse::<Tz>().is_ok() {
+                return trimmed.to_string();
+            }
+        }
+    }
+    if let Ok(contents) = fs::read_to_string("/etc/timezone") {
+        let trimmed = contents.trim();
+        if trimmed.parse::<Tz>().is_ok() {
+            return trimmed.to_string();
+        }
+    }
+    "America/Los_Angeles".to_string()
+}
+
+pub fn parse_macos_calendar_output(raw: &str) -> Result<bool> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "free" => Ok(true),
+        "busy" => Ok(false),
+        _ => Err(ConnError::new(
+            "Private availability has not been confirmed.",
+        )),
+    }
+}
+
+pub async fn macos_calendar_free_busy(slot: &MeetingSlot) -> Result<bool> {
+    if let Ok(mock) = std::env::var("PV_MACOS_CALENDAR_MOCK")
+        && !mock.trim().is_empty()
+    {
+        return parse_macos_calendar_output(&mock);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        // Strictly read-only free/busy overlap check against local Apple Calendar.
+        // Event titles, notes, locations, and attendees never leave this process.
+        let jxa = r#"
+function run(argv) {
+  var start = new Date(argv[0]);
+  var end = new Date(start.getTime() + Number(argv[1]) * 60000);
+  var app = Application('Calendar');
+  var cals = app.calendars();
+  for (var i = 0; i < cals.length; i++) {
+    var evs = cals[i].events.whose({ _and: [ { startDate: { _lt: end } }, { endDate: { _gt: start } } ] })();
+    if (evs.length > 0) return 'busy';
+  }
+  return 'free';
+}
+"#;
+        let output = tokio::time::timeout(
+            Duration::from_secs(15),
+            Command::new("/usr/bin/osascript")
+                .args([
+                    "-l",
+                    "JavaScript",
+                    "-e",
+                    jxa,
+                    &slot.start,
+                    &slot.duration_minutes.to_string(),
+                ])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await
+        .map_err(|_| ConnError::new("macOS Calendar availability check timed out."))?
+        .map_err(|_| ConnError::new("macOS Calendar is unavailable."))?;
+        if !output.status.success() {
+            return Err(ConnError::new("macOS Calendar is unavailable."));
+        }
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        parse_macos_calendar_output(&stdout)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = slot;
+        Err(ConnError::new(
+            "macOS Calendar integration is only available on macOS.",
+        ))
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct PendingIncomingMeeting {
+    id: String,
+    friend: String,
+    proposal: String,
+    #[serde(rename = "findTime")]
+    find_time: bool,
+    slots: Vec<MeetingSlot>,
+    #[serde(rename = "allowOpening", default)]
+    allow_opening: bool,
+    scoped: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -113,19 +248,41 @@ struct PendingOpening {
 fn validate_config(raw: Option<Value>) -> Result<MeetingProfileConfig> {
     let val = raw.ok_or_else(|| {
         ConnError::new(
-            "Meeting settings require a time zone, preferred duration and an absolute adapter command with args.",
+            "Meeting settings require a time zone, preferred duration, and valid integration mode.",
         )
     })?;
     let cfg: MeetingProfileConfig = serde_json::from_value(val).map_err(|_| {
         ConnError::new(
-            "Meeting settings require a time zone, preferred duration and an absolute adapter command with args.",
+            "Meeting settings require a time zone, preferred duration, and valid integration mode.",
         )
     })?;
-    if !(1..=1440).contains(&cfg.duration_minutes) || !Path::new(&cfg.adapter.command).is_absolute()
+    if !(1..=1440).contains(&cfg.duration_minutes) {
+        return Err(ConnError::new(
+            "Meeting duration must be between 1 and 1440 minutes.",
+        ));
+    }
+    if let Some(ref mode) = cfg.mode
+        && !matches!(
+            mode.as_str(),
+            "agent" | "macos-calendar" | "caldav" | "command"
+        )
     {
         return Err(ConnError::new(
-            "Meeting settings require a time zone, preferred duration and an absolute adapter command with args.",
+            "Meeting mode must be agent, macos-calendar, caldav, or command.",
         ));
+    }
+    let effective = cfg.effective_mode();
+    if matches!(effective, "caldav" | "command") {
+        let Some(ref adapter) = cfg.adapter else {
+            return Err(ConnError::new(
+                "Meeting settings require an absolute adapter command with args.",
+            ));
+        };
+        if !Path::new(&adapter.command).is_absolute() {
+            return Err(ConnError::new(
+                "Meeting settings require an absolute adapter command with args.",
+            ));
+        }
     }
     cfg.time_zone
         .parse::<Tz>()
@@ -168,8 +325,15 @@ async fn check_availability(
     slot: &MeetingSlot,
     peer: &Value,
 ) -> Result<bool> {
+    if config.effective_mode() == "macos-calendar" {
+        return macos_calendar_free_busy(slot).await;
+    }
+    let adapter = config
+        .adapter
+        .as_ref()
+        .ok_or_else(|| ConnError::new("Private availability has not been confirmed."))?;
     let res = run_adapter(
-        &config.adapter,
+        adapter,
         &json!({ "op": "availability", "slot": slot, "peer": peer }),
     )
     .await?;
@@ -241,6 +405,16 @@ pub struct ScheduleArgs {
     pub when: String,
     pub duration_minutes: Option<u32>,
     pub find_time: bool,
+    pub available_options: Option<Vec<u32>>,
+    pub sender_available: Option<bool>,
+}
+
+#[derive(Debug, Clone)]
+pub struct AnswerMeetingArgs {
+    pub id: String,
+    pub available: Option<bool>,
+    pub accepted_options: Option<Vec<u32>>,
+    pub room_opening: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -301,16 +475,97 @@ impl MeetingHost {
     pub async fn configure(&self, path: &Path) -> Result<Value> {
         let raw: Option<Value> = get_private(path)?;
         let config = validate_config(raw)?;
+        self.save_and_register_config(&config).await
+    }
+
+    async fn save_and_register_config(&self, config: &MeetingProfileConfig) -> Result<Value> {
         let key = active_key(&self.base)?;
         self.api
             .put("/meetings/key", &json!({ "publicKey": key.public_key }))
             .await?;
-        save_private(&self.base, "profile.json", &config, true)?;
+        save_private(&self.base, "profile.json", config, true)?;
         Ok(json!({
             "configured": true,
+            "mode": config.effective_mode(),
             "timeZone": config.time_zone,
             "durationMinutes": config.duration_minutes,
         }))
+    }
+
+    pub async fn configure_mode(
+        &self,
+        mode: &str,
+        time_zone: Option<&str>,
+        duration_minutes: Option<u32>,
+        dinner_times: Option<Vec<String>>,
+    ) -> Result<Value> {
+        if !matches!(mode, "agent" | "macos-calendar") {
+            return Err(ConnError::new(
+                "Use configure_mode with 'agent' or 'macos-calendar'.",
+            ));
+        }
+        let tz = time_zone
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(detect_local_timezone);
+        tz.parse::<Tz>()
+            .map_err(|_| ConnError::new("Invalid time zone."))?;
+        let duration = duration_minutes.unwrap_or(60);
+        if !(1..=1440).contains(&duration) {
+            return Err(ConnError::new(
+                "Meeting duration must be between 1 and 1440 minutes.",
+            ));
+        }
+        let config = MeetingProfileConfig {
+            time_zone: tz,
+            duration_minutes: duration,
+            mode: Some(mode.to_string()),
+            adapter: None,
+            dinner_times: dinner_times.or_else(|| {
+                Some(vec![
+                    "18:00".to_string(),
+                    "19:00".to_string(),
+                    "20:00".to_string(),
+                ])
+            }),
+            share_room_opening: None,
+        };
+        self.save_and_register_config(&config).await
+    }
+
+    async fn ensure_profile(&self) -> Result<MeetingProfileConfig> {
+        if let Some(cfg) = self.read_profile()? {
+            return Ok(cfg);
+        }
+        let _ = self.configure_mode("agent", None, None, None).await?;
+        self.read_profile()?
+            .ok_or_else(|| ConnError::new("Unable to initialize default meeting settings."))
+    }
+
+    fn pending_dir(&self) -> PathBuf {
+        self.base.join("pending")
+    }
+
+    fn pending_path(&self, id: &str) -> PathBuf {
+        self.pending_dir().join(format!("{id}.json"))
+    }
+
+    fn format_candidates(slots: &[MeetingSlot], time_zone: &str) -> Vec<Value> {
+        slots
+            .iter()
+            .enumerate()
+            .map(|(i, s)| {
+                let local_time =
+                    format_local_time(&s.start, time_zone).unwrap_or_else(|| s.start.clone());
+                json!({
+                    "option": i + 1,
+                    "start": s.start,
+                    "durationMinutes": s.duration_minutes,
+                    "localTime": local_time,
+                })
+            })
+            .collect()
     }
 
     pub fn receive_dinners(&self) -> Result<()> {
@@ -399,12 +654,7 @@ impl MeetingHost {
     }
 
     pub async fn schedule(&self, args: ScheduleArgs) -> Result<Value> {
-        let Some(config) = self.read_profile()? else {
-            return Ok(json!({
-                "status": "setup_required",
-                "message": "Connect your private availability and booking provider on this agent.",
-            }));
-        };
+        let config = self.ensure_profile().await?;
         let resolved = self
             .api
             .post("/friends/resolve", &json!({ "query": args.person.trim() }))
@@ -477,15 +727,34 @@ impl MeetingHost {
             None => {
                 let accepted_opt = if let Some(ref slots) = slots_opt {
                     let mut accepted = Vec::new();
-                    for (i, candidate) in slots.iter().enumerate() {
-                        match check_availability(&config, candidate, &peer).await {
-                            Ok(true) => accepted.push((i + 1) as u32),
-                            Ok(false) => {}
-                            Err(_) => {
-                                return Ok(json!({
-                                    "status": "source_unavailable",
-                                    "next": "Your agent couldn’t check your availability. Reconnect your availability source to this agent, then try again.",
-                                }));
+                    if config.is_agent_mode() {
+                        let Some(ref provided) = args.available_options else {
+                            return Ok(json!({
+                                "status": "confirm_availability",
+                                "friend": peer_name,
+                                "timeZone": config.time_zone,
+                                "candidates": Self::format_candidates(slots, &config.time_zone),
+                                "next": "Check your owner’s calendar tools or ask which of these times work, then call find_dinner_time again with availableOptions (for example [1, 2]).",
+                            }));
+                        };
+                        let max_opt = slots.len() as u32;
+                        for &n in provided {
+                            if n >= 1 && n <= max_opt && !accepted.contains(&n) {
+                                accepted.push(n);
+                            }
+                        }
+                        accepted.sort_unstable();
+                    } else {
+                        for (i, candidate) in slots.iter().enumerate() {
+                            match check_availability(&config, candidate, &peer).await {
+                                Ok(true) => accepted.push((i + 1) as u32),
+                                Ok(false) => {}
+                                Err(_) => {
+                                    return Ok(json!({
+                                        "status": "source_unavailable",
+                                        "next": "Your agent couldn’t check your availability. Reconnect your availability source to this agent, then try again.",
+                                    }));
+                                }
                             }
                         }
                     }
@@ -500,22 +769,49 @@ impl MeetingHost {
                     Some(accepted)
                 } else {
                     let s = slot_opt.as_ref().unwrap();
-                    match check_availability(&config, s, &peer).await {
-                        Ok(true) => None,
-                        Ok(false) => {
-                            return Ok(json!({
-                                "status": "declined",
-                                "reason": "sender_unavailable",
-                                "friend": peer_name,
-                                "slot": s,
-                                "next": "That time doesn’t work for you. Would you like to suggest another?",
-                            }));
+                    if config.is_agent_mode() {
+                        match args.sender_available {
+                            Some(true) => None,
+                            Some(false) => {
+                                return Ok(json!({
+                                    "status": "declined",
+                                    "reason": "sender_unavailable",
+                                    "friend": peer_name,
+                                    "slot": s,
+                                    "next": "That time doesn’t work for you. Would you like to suggest another?",
+                                }));
+                            }
+                            None => {
+                                let local_time = format_local_time(&s.start, &config.time_zone)
+                                    .unwrap_or_else(|| s.start.clone());
+                                return Ok(json!({
+                                    "status": "confirm_availability",
+                                    "friend": peer_name,
+                                    "slot": s,
+                                    "timeZone": config.time_zone,
+                                    "localTime": local_time,
+                                    "next": "Check your owner’s calendar tools (or confirm with your owner) that this time works, then call schedule_meeting again with senderAvailable: true.",
+                                }));
+                            }
                         }
-                        Err(_) => {
-                            return Ok(json!({
-                                "status": "source_unavailable",
-                                "next": "Your agent couldn’t check your availability. Reconnect your availability source to this agent, then try again.",
-                            }));
+                    } else {
+                        match check_availability(&config, s, &peer).await {
+                            Ok(true) => None,
+                            Ok(false) => {
+                                return Ok(json!({
+                                    "status": "declined",
+                                    "reason": "sender_unavailable",
+                                    "friend": peer_name,
+                                    "slot": s,
+                                    "next": "That time doesn’t work for you. Would you like to suggest another?",
+                                }));
+                            }
+                            Err(_) => {
+                                return Ok(json!({
+                                    "status": "source_unavailable",
+                                    "next": "Your agent couldn’t check your availability. Reconnect your availability source to this agent, then try again.",
+                                }));
+                            }
                         }
                     }
                 };
@@ -582,6 +878,16 @@ impl MeetingHost {
                 })
                 .await;
         }
+        if let Some(ref slot) = record.slot {
+            save_private(
+                &self.base.join("times"),
+                &format!("{id}.json"),
+                &TimeMapping {
+                    slots: vec![slot.clone()],
+                },
+                false,
+            )?;
+        }
         let result = room
             .run(&id, &format!("/meetings/{id}"), "GET", None)
             .await?;
@@ -646,9 +952,27 @@ impl MeetingHost {
                     },
                     false,
                 )?;
+                let allow_opening = item.get("allowOpening").and_then(Value::as_bool) == Some(true);
+                if config.is_agent_mode() {
+                    save_private(
+                        &self.pending_dir(),
+                        &format!("{id}.json"),
+                        &PendingIncomingMeeting {
+                            id: id.to_string(),
+                            friend: friend.to_string(),
+                            proposal: proposal.to_string(),
+                            find_time: true,
+                            slots,
+                            allow_opening,
+                            scoped: scoped_chat.is_some(),
+                        },
+                        true,
+                    )?;
+                    return Ok(());
+                }
+
                 let mut accepted = Vec::new();
                 let mut opening: Option<String> = None;
-                let allow_opening = item.get("allowOpening").and_then(Value::as_bool) == Some(true);
                 let share_pref = config.share_room_opening == Some(true);
                 let now = Utc::now();
 
@@ -659,28 +983,41 @@ impl MeetingHost {
                     if !is_future {
                         continue;
                     }
-                    let res = run_adapter(
-                        &config.adapter,
-                        &json!({ "op": "availability", "slot": candidate, "peer": { "id": friend } }),
-                    )
-                    .await?;
-                    let avail = res
-                        .get("available")
-                        .and_then(Value::as_bool)
-                        .ok_or_else(|| {
+                    let (avail, candidate_opening) = if config.effective_mode() == "macos-calendar"
+                    {
+                        (macos_calendar_free_busy(candidate).await?, None)
+                    } else {
+                        let adapter = config.adapter.as_ref().ok_or_else(|| {
                             ConnError::new("Private availability has not been confirmed.")
                         })?;
+                        let res = run_adapter(
+                            adapter,
+                            &json!({ "op": "availability", "slot": candidate, "peer": { "id": friend } }),
+                        )
+                        .await?;
+                        let av =
+                            res.get("available")
+                                .and_then(Value::as_bool)
+                                .ok_or_else(|| {
+                                    ConnError::new("Private availability has not been confirmed.")
+                                })?;
+                        let open_txt = res
+                            .get("roomOpening")
+                            .and_then(Value::as_str)
+                            .map(str::to_string);
+                        (av, open_txt)
+                    };
                     if avail {
                         accepted.push((i + 1) as u32);
                     }
                     if allow_opening
                         && share_pref
                         && opening.is_none()
-                        && let Some(text) = res.get("roomOpening").and_then(Value::as_str)
+                        && let Some(text) = candidate_opening
                         && !text.trim().is_empty()
                         && text.len() <= 512
                     {
-                        opening = Some(text.to_string());
+                        opening = Some(text);
                     }
                 }
 
@@ -710,6 +1047,44 @@ impl MeetingHost {
                 }
             }
             SealedMeetingPayload::Single(slot) => {
+                save_private(
+                    &self.base.join("times"),
+                    &format!("{id}.json"),
+                    &TimeMapping {
+                        slots: vec![slot.clone()],
+                    },
+                    false,
+                )?;
+                if config.is_agent_mode() {
+                    if scoped_chat.is_some() {
+                        let receiving = match get_private::<ReceivingChatRecord>(
+                            &self.base.join("receiving-chat.json"),
+                        )? {
+                            Some(sel) => ChatBinding::new(
+                                self.api.clone(),
+                                self.file.clone(),
+                                sel.namespace,
+                            )?,
+                            None => operator_chat(self.api.clone(), &self.file)?,
+                        };
+                        receiving.bind_incoming(id, "meeting").await?;
+                    }
+                    save_private(
+                        &self.pending_dir(),
+                        &format!("{id}.json"),
+                        &PendingIncomingMeeting {
+                            id: id.to_string(),
+                            friend: friend.to_string(),
+                            proposal: proposal.to_string(),
+                            find_time: false,
+                            slots: vec![slot],
+                            allow_opening: false,
+                            scoped: scoped_chat.is_some(),
+                        },
+                        true,
+                    )?;
+                    return Ok(());
+                }
                 let is_future = DateTime::parse_from_rfc3339(&slot.start)
                     .map(|dt| dt.with_timezone(&Utc) > Utc::now())
                     .unwrap_or(false);
@@ -727,6 +1102,105 @@ impl MeetingHost {
             }
         }
         Ok(())
+    }
+
+    pub async fn answer_meeting(&self, args: AnswerMeetingArgs) -> Result<Value> {
+        let config = self.ensure_profile().await?;
+        let mut pending: Option<PendingIncomingMeeting> =
+            get_private(&self.pending_path(&args.id))?;
+        if pending.is_none() {
+            let _ = self.inbox(&config, true).await;
+            let _ = self.inbox(&config, false).await;
+            pending = get_private(&self.pending_path(&args.id))?;
+        }
+        let Some(offer) = pending else {
+            return Err(ConnError::with_status(404, "meeting_not_pending"));
+        };
+
+        let answer_path = format!("/meetings/{}/answer", offer.id);
+        let scoped_chat = if offer.scoped {
+            let access =
+                receive_meeting_for_worker(self.api.clone(), &self.file, &offer.id).await?;
+            Some(access.chat)
+        } else {
+            None
+        };
+
+        let result_body = if offer.find_time {
+            let max_opt = offer.slots.len() as u32;
+            let mut accepted = Vec::new();
+            if let Some(ref opts) = args.accepted_options {
+                for &n in opts {
+                    if n >= 1 && n <= max_opt && !accepted.contains(&n) {
+                        accepted.push(n);
+                    }
+                }
+                accepted.sort_unstable();
+            } else if args.available == Some(false) {
+                // Explicit decline across all candidate slots
+            } else {
+                return Err(ConnError::with_status(400, "accepted_options_required"));
+            }
+            let opening_text = args
+                .room_opening
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| offer.allow_opening && !s.is_empty() && s.len() <= 512)
+                .map(str::to_string);
+            let share = opening_text.is_some() && scoped_chat.is_some();
+            let body = json!({ "accepted": accepted, "opening": share });
+            match scoped_chat.as_ref() {
+                Some(c) => {
+                    c.run(&offer.id, &answer_path, "PUT", Some(&body)).await?;
+                }
+                None => {
+                    self.api.put(&answer_path, &body).await?;
+                }
+            }
+            if share && let (Some(c), Some(text)) = (scoped_chat.as_ref(), opening_text) {
+                let mut guard = self.openings.lock().await;
+                guard.insert(
+                    offer.id.clone(),
+                    PendingOpening {
+                        chat: c.clone(),
+                        text,
+                        until: Instant::now() + Duration::from_secs(65),
+                    },
+                );
+            }
+            json!({
+                "id": offer.id,
+                "status": "answered",
+                "accepted": accepted,
+                "next": "Your availability was submitted. Check meeting_status after the release window to see the agreed time.",
+            })
+        } else {
+            let avail = args
+                .available
+                .ok_or_else(|| ConnError::with_status(400, "available_required"))?;
+            let body = json!({ "available": avail });
+            match scoped_chat.as_ref() {
+                Some(c) => {
+                    c.run(&offer.id, &answer_path, "PUT", Some(&body)).await?;
+                }
+                None => {
+                    self.api.put(&answer_path, &body).await?;
+                }
+            }
+            json!({
+                "id": offer.id,
+                "status": "answered",
+                "available": avail,
+                "next": if avail {
+                    "Your availability was submitted. Check meeting_status after the release window for the confirmed result."
+                } else {
+                    "You declined this time."
+                },
+            })
+        };
+
+        let _ = remove_private(&self.pending_path(&offer.id));
+        Ok(result_body)
     }
 
     async fn inbox(&self, config: &MeetingProfileConfig, scoped: bool) -> Result<bool> {
@@ -812,6 +1286,9 @@ impl MeetingHost {
         }
 
         if status == "agreed" {
+            if !config.has_booking_adapter() {
+                return self.remove_active(stem);
+            }
             let auth = call(&format!("{path}/book"), "POST", Some(&json!({}))).await?;
             if auth.get("authorized").and_then(Value::as_bool) != Some(true)
                 || auth.get("key").and_then(Value::as_str) != Some(id.as_str())
@@ -829,8 +1306,11 @@ impl MeetingHost {
                     .map(|dt| dt.with_timezone(&Utc) > Utc::now())
                     .unwrap_or(false);
                 let op = if is_future { "book" } else { "lookup_booking" };
+                let adapter = config.adapter.as_ref().ok_or_else(|| {
+                    ConnError::new("The owner’s private provider is unavailable.")
+                })?;
                 let conf = run_adapter(
-                    &config.adapter,
+                    adapter,
                     &json!({ "op": op, "key": id, "slot": slot, "peer": record.peer }),
                 )
                 .await?;
@@ -944,23 +1424,86 @@ impl MeetingHost {
         Ok(profiles > 0 || has_openings || b1 || b2 || b3)
     }
 
+    fn list_pending_incoming(&self) -> Result<Vec<PendingIncomingMeeting>> {
+        let dir = self.pending_dir();
+        let entries = match fs::read_dir(&dir) {
+            Ok(rd) => rd,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+            Err(e) => return Err(e.into()),
+        };
+        let mut out = Vec::new();
+        for ent in entries.flatten() {
+            let p = ent.path();
+            if p.extension().and_then(|s| s.to_str()) == Some("json")
+                && let Ok(Some(item)) = get_private::<PendingIncomingMeeting>(&p)
+            {
+                out.push(item);
+            }
+        }
+        Ok(out)
+    }
+
+    fn describe_pending_offer(offer: &PendingIncomingMeeting, tz: &str) -> Value {
+        if offer.find_time {
+            json!({
+                "id": offer.id,
+                "friendId": offer.friend,
+                "direction": "received",
+                "findTime": true,
+                "status": "awaiting_owner_confirmation",
+                "timeZone": tz,
+                "candidates": Self::format_candidates(&offer.slots, tz),
+                "next": "Check your owner’s calendar tools or ask which of these times work, then call answer_meeting with this id and acceptedOptions.",
+            })
+        } else {
+            let slot = offer.slots.first().cloned();
+            let local_time = slot
+                .as_ref()
+                .map(|s| format_local_time(&s.start, tz).unwrap_or_else(|| s.start.clone()));
+            json!({
+                "id": offer.id,
+                "friendId": offer.friend,
+                "direction": "received",
+                "findTime": false,
+                "status": "awaiting_owner_confirmation",
+                "slot": slot,
+                "timeZone": tz,
+                "localTime": local_time,
+                "next": "Check your owner’s calendar tools or ask if this time works, then call answer_meeting with this id and available: true or false.",
+            })
+        }
+    }
+
     pub async fn status(&self, args: StatusArgs) -> Result<Value> {
         let include_legacy = self.chat.is_none();
         let scope = match &self.chat {
             Some(c) => c.clone(),
             None => operator_chat(self.api.clone(), &self.file)?,
         };
-        let raw = meeting_status(&self.api, &args, Some(&scope), include_legacy).await?;
-        let time_zone = self.read_profile()?.map(|c| c.time_zone);
+        let profile = self.read_profile()?;
+        let has_booking_adapter = profile.as_ref().is_some_and(|c| c.has_booking_adapter());
+        let time_zone = profile.as_ref().map(|c| c.time_zone.clone());
+        if let Some(ref cfg) = profile
+            && cfg.is_agent_mode()
+        {
+            let _ = self.inbox(cfg, true).await;
+            let _ = self.inbox(cfg, false).await;
+        }
+        let raw = meeting_status(
+            &self.api,
+            &args,
+            Some(&scope),
+            include_legacy,
+            has_booking_adapter,
+        )
+        .await?;
 
         let describe = |item: Value| {
             let scope = scope.clone();
             let base = self.base.clone();
+            let pending_dir = self.pending_dir();
             let tz = time_zone.clone();
             async move {
-                if item.get("findTime").and_then(Value::as_bool) != Some(true) {
-                    return Ok::<Value, ConnError>(with_next_step(item, false));
-                }
                 let id = item
                     .get("id")
                     .and_then(Value::as_str)
@@ -972,6 +1515,45 @@ impl MeetingHost {
                     .unwrap_or("")
                     .to_string();
                 let friend = item.get("friend").cloned().unwrap_or(Value::Null);
+
+                if st == "pending"
+                    && !id.is_empty()
+                    && let Ok(Some(offer)) = get_private::<PendingIncomingMeeting>(
+                        &pending_dir.join(format!("{id}.json")),
+                    )
+                {
+                    let tz_s = tz.clone().unwrap_or_else(detect_local_timezone);
+                    let mut v = Self::describe_pending_offer(&offer, &tz_s);
+                    if !friend.is_null()
+                        && let Some(obj) = v.as_object_mut()
+                    {
+                        obj.insert("friend".into(), friend);
+                    }
+                    return Ok::<Value, ConnError>(v);
+                }
+
+                if item.get("findTime").and_then(Value::as_bool) != Some(true) {
+                    if st == "agreed" && !has_booking_adapter {
+                        let mapping: Option<TimeMapping> =
+                            get_private(&base.join("times").join(format!("{id}.json")))?;
+                        let slot = mapping.and_then(|m| m.slots.into_iter().next());
+                        let tz_s = tz.unwrap_or_else(detect_local_timezone);
+                        let local_time = slot.as_ref().map(|s| {
+                            format_local_time(&s.start, &tz_s).unwrap_or_else(|| s.start.clone())
+                        });
+                        return Ok(json!({
+                            "id": id,
+                            "friend": friend,
+                            "status": "agreed_ready_to_book",
+                            "slot": slot,
+                            "timeZone": tz_s,
+                            "localTime": local_time,
+                            "next": "Both sides agreed on this time. Create the calendar invitation using your calendar tool (or share the confirmed time with your owner).",
+                        }));
+                    }
+                    return Ok(with_next_step(item, false));
+                }
+
                 let result = json!({ "id": id, "friend": friend, "status": st });
                 if st == "agreed" {
                     let receipt = scope
@@ -1014,8 +1596,21 @@ impl MeetingHost {
 
         if let Value::Array(arr) = raw {
             let mut out = Vec::with_capacity(arr.len());
+            let mut seen_ids = std::collections::HashSet::new();
             for item in arr {
-                out.push(describe(item).await?);
+                let d = describe(item).await?;
+                if let Some(id) = d.get("id").and_then(Value::as_str) {
+                    seen_ids.insert(id.to_string());
+                }
+                out.push(d);
+            }
+            if args.id.is_none() && args.person.is_none() {
+                let tz_s = time_zone.unwrap_or_else(detect_local_timezone);
+                for offer in self.list_pending_incoming()? {
+                    if !seen_ids.contains(&offer.id) {
+                        out.push(Self::describe_pending_offer(&offer, &tz_s));
+                    }
+                }
             }
             Ok(Value::Array(out))
         } else {
@@ -1029,6 +1624,7 @@ pub async fn meeting_status(
     args: &StatusArgs,
     chat: Option<&ChatBinding>,
     include_legacy: bool,
+    wait_for_booking: bool,
 ) -> Result<Value> {
     let mut friend_id: Option<String> = None;
     if let Some(ref person) = args.person {
@@ -1103,7 +1699,7 @@ pub async fn meeting_status(
         let settled = items.iter().all(|item| {
             let st = item.get("status").and_then(Value::as_str).unwrap_or("");
             let ft = item.get("findTime").and_then(Value::as_bool) == Some(true);
-            if ft {
+            if ft || !wait_for_booking {
                 !matches!(st, "pending" | "deciding")
             } else {
                 !matches!(st, "pending" | "deciding" | "agreed")
@@ -1147,6 +1743,8 @@ pub fn parse_meeting_sentence(sentence: &str) -> Result<ScheduleArgs> {
                     when: day.to_string(),
                     duration_minutes: None,
                     find_time: true,
+                    available_options: None,
+                    sender_available: None,
                 });
             }
         }
@@ -1175,6 +1773,8 @@ pub fn parse_meeting_sentence(sentence: &str) -> Result<ScheduleArgs> {
                         when: when.to_string(),
                         duration_minutes: None,
                         find_time: false,
+                        available_options: None,
+                        sender_available: None,
                     });
                 }
             }

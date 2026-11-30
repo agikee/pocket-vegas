@@ -369,12 +369,17 @@ print('BWRAP_PRACTICE_OK')
         send_a({'jsonrpc': '2.0', 'id': 1, 'method': 'initialize', 'params': {'protocolVersion': '2025-03-26', 'capabilities': {'elicitation': {}}, 'clientInfo': {'name': 'codex', 'version': '1.0'}}})
         assert 'result' in json.loads(p_a.stdout.readline())
 
+        # Verify allow-by-default inheritance, then restrict via in-chat elicitation!
+        st0, prof_a_initial, _ = api_call(origin, f'/friends/{friend_id}/profile', 'GET', cookie=cookie_a)
+        assert st0 == 200 and prof_a_initial.get('inheritsDefault') is True, prof_a_initial
+        assert 'cuisine' in prof_a_initial['fields'] and 'pv_free_busy' in prof_a_initial['fields'], prof_a_initial
+
         send_a({'jsonrpc': '2.0', 'id': 2, 'method': 'tools/call', 'params': {
             'name': 'edit_friend_permission',
             'arguments': {
                 'person': '@robin_iso',
-                'allow': ['cuisine', 'free/busy'],
-                'keepPrivate': ['appointment details'],
+                'allow': ['cuisine'],
+                'keepPrivate': ['free/busy', 'appointment details'],
                 'appliesTo': 'future_decisions',
             },
             '_meta': {'threadId': thread_alice_1},
@@ -386,7 +391,8 @@ print('BWRAP_PRACTICE_OK')
         perm_res = json.loads(json.loads(p_a.stdout.readline())['result']['content'][0]['text'])
         assert perm_res.get('status') == 'saved', perm_res
         st, prof_a_saved, _ = api_call(origin, f'/friends/{friend_id}/profile', 'GET', cookie=cookie_a)
-        assert st == 200 and prof_a_saved['fields'] == ['cuisine', 'pv_free_busy'], prof_a_saved
+        assert st == 200 and prof_a_saved.get('inheritsDefault') is False, prof_a_saved
+        assert 'cuisine' in prof_a_saved['fields'] and 'pv_free_busy' not in prof_a_saved['fields'], prof_a_saved
 
         send_a({'jsonrpc': '2.0', 'id': 3, 'method': 'tools/call', 'params': {
             'name': 'find_dinner_time',

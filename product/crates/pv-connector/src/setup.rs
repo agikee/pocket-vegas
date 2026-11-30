@@ -1,5 +1,5 @@
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{self, BufRead, IsTerminal, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -10,9 +10,12 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, DateTime as ZipDateTime, ZipWriter};
 
 use crate::chat_identity::CONVERSATION_TOOLS;
-use crate::client::{ApiClient, link_device, validate_origin};
+use crate::client::{ApiClient, agent_api, link_device, validate_origin};
+use crate::daemon::install_daemon;
 use crate::error::{ConnError, Result};
+use crate::meetings::{MeetingHost, detect_local_timezone};
 use crate::private_record::{append_extension_path, ensure_private_dir, home_dir};
+use crate::wizards::{run_init_calendar, run_init_profile};
 
 const LOCAL_HOSTS: &[&str] = &["codex", "claude-code", "claude-desktop", "antigravity"];
 
@@ -153,7 +156,12 @@ fn register_claude_binding(name: &str, program: &Path, file: &Path) -> Result<()
 
     let matcher_for = |tools: &[&str]| format!("^mcp__{name}__({})$", tools.join("|"));
     let matcher = matcher_for(CONVERSATION_TOOLS);
-    let prior1: Vec<&str> = CONVERSATION_TOOLS
+    let prior0: Vec<&str> = CONVERSATION_TOOLS
+        .iter()
+        .copied()
+        .filter(|&t| t != "answer_meeting")
+        .collect();
+    let prior1: Vec<&str> = prior0
         .iter()
         .copied()
         .filter(|&t| t != "edit_friend_permission")
@@ -169,6 +177,7 @@ fn register_claude_binding(name: &str, program: &Path, file: &Path) -> Result<()
         .filter(|&t| t != "find_dinner_time")
         .collect();
     let previous = [
+        matcher_for(&prior0),
         matcher_for(&prior1),
         matcher_for(&prior2),
         matcher_for(&prior3),
@@ -380,6 +389,48 @@ where
     Ok(loc)
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct SetupOptions {
+    pub defaults: bool,
+    pub calendar: Option<String>,
+    pub time_zone: Option<String>,
+    pub install_daemon: Option<bool>,
+}
+
+fn host_restart_instruction(host: &str) -> &'static str {
+    match host {
+        "claude-desktop" => {
+            "Quit Claude Desktop completely (Cmd+Q), reopen it, then ask: Am I connected to PocketVegas?"
+        }
+        "claude-code" => {
+            "Open a new Claude Code terminal session, then ask: Am I connected to PocketVegas?"
+        }
+        "codex" => "Reopen Codex, then ask: Am I connected to PocketVegas?",
+        "antigravity" => "Reopen Google Antigravity, then ask: Am I connected to PocketVegas?",
+        _ => "Restart or reopen your agent app, then ask: Am I connected to PocketVegas?",
+    }
+}
+
+fn prompt_tty(label: &str, default: &str) -> Result<String> {
+    if default.is_empty() {
+        print!("{label}: ");
+    } else {
+        print!("{label} [{default}]: ");
+    }
+    io::stdout().flush()?;
+    let mut line = String::new();
+    let n = io::stdin().lock().read_line(&mut line)?;
+    if n == 0 {
+        return Ok(default.to_string());
+    }
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        Ok(default.to_string())
+    } else {
+        Ok(trimmed.to_string())
+    }
+}
+
 pub async fn setup<F, Fut>(
     host: &str,
     origin: &str,
@@ -391,18 +442,188 @@ where
     F: FnOnce() -> Fut,
     Fut: std::future::Future<Output = Result<String>>,
 {
+    setup_with_options(
+        host,
+        origin,
+        id,
+        source_binary,
+        SetupOptions {
+            defaults: true,
+            ..Default::default()
+        },
+        read_code,
+    )
+    .await
+}
+
+pub async fn setup_with_options<F, Fut>(
+    host: &str,
+    origin: &str,
+    id: &str,
+    source_binary: &Path,
+    options: SetupOptions,
+    read_code: F,
+) -> Result<()>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Result<String>>,
+{
     let loc = ensure_device(host, origin, id, read_code).await?;
     let bytes = fs::read(source_binary)?;
     save_atomic(&loc.program, &bytes, 0o700)?;
+    #[cfg(target_os = "macos")]
+    {
+        let _ = Command::new("xattr")
+            .args(["-d", "com.apple.quarantine"])
+            .arg(&loc.program)
+            .output();
+    }
     if let Err(err) = register_host(host, id, &loc) {
         return Err(ConnError::new(format!(
             "Paired. Open or install {host} and rerun the same setup command. {}",
             err.message
         )));
     }
-    println!(
-        "Restart or reopen {host}, then ask: Am I connected to PocketVegas? Use connection_status."
-    );
+
+    let interactive = !options.defaults && io::stdin().is_terminal() && io::stdout().is_terminal();
+    let api = agent_api(&loc.file)?;
+    let meetings = MeetingHost::new(api, loc.file.clone(), None);
+    let meeting_profile_path = append_extension_path(&loc.file, ".meetings").join("profile.json");
+
+    let mut availability_summary = String::from("already configured");
+    let mut daemon_summary = String::from("skipped (run `pocketvegas daemon install` anytime)");
+
+    let configure_calendar = options.calendar.is_some() || !meeting_profile_path.exists();
+    if configure_calendar {
+        let detected_tz = options
+            .time_zone
+            .clone()
+            .unwrap_or_else(detect_local_timezone);
+        let chosen_mode = if let Some(ref c) = options.calendar {
+            c.clone()
+        } else if interactive {
+            println!();
+            let tz = prompt_tty("Time zone (IANA)", &detected_tz)?;
+            println!("Availability & calendar integration:");
+            println!(
+                "  1) Original agent (Recommended — uses your agent’s own tools & chat, no passwords)"
+            );
+            if cfg!(target_os = "macos") {
+                println!(
+                    "  2) macOS Calendar (local free/busy check only; event titles never leave your Mac)"
+                );
+                println!("  3) CalDAV (iCloud, Fastmail, Nextcloud, or custom HTTPS)");
+            } else {
+                println!("  2) CalDAV (iCloud, Fastmail, Nextcloud, or custom HTTPS)");
+            }
+            let choice_str = prompt_tty("Choose", "1")?;
+            let mode = match (cfg!(target_os = "macos"), choice_str.trim()) {
+                (true, "2") | (_, "macos-calendar") => "macos-calendar",
+                (true, "3") | (false, "2") | (_, "caldav") => "caldav",
+                _ => "agent",
+            };
+            if mode == "caldav" {
+                match run_init_calendar(&loc.file, &loc.program).await {
+                    Ok(_) => availability_summary = "caldav".to_string(),
+                    Err(err) => {
+                        eprintln!(
+                            "CalDAV setup skipped ({}); falling back to agent mode.",
+                            err.message
+                        );
+                        if let Ok(res) = meetings
+                            .configure_mode("agent", Some(&tz), None, None)
+                            .await
+                        {
+                            let t = res["timeZone"].as_str().unwrap_or(&tz);
+                            availability_summary = format!("agent (timeZone: {t})");
+                        }
+                    }
+                }
+                String::new()
+            } else {
+                match meetings.configure_mode(mode, Some(&tz), None, None).await {
+                    Ok(res) => {
+                        let m = res["mode"].as_str().unwrap_or(mode);
+                        let t = res["timeZone"].as_str().unwrap_or(&tz);
+                        availability_summary = format!("{m} (timeZone: {t})");
+                    }
+                    Err(err) => {
+                        availability_summary = format!("deferred ({})", err.message);
+                    }
+                }
+                String::new()
+            }
+        } else {
+            "agent".to_string()
+        };
+
+        if !chosen_mode.is_empty() {
+            if chosen_mode == "caldav" {
+                let _ = run_init_calendar(&loc.file, &loc.program).await;
+                availability_summary = "caldav".to_string();
+            } else {
+                match meetings
+                    .configure_mode(&chosen_mode, Some(&detected_tz), None, None)
+                    .await
+                {
+                    Ok(res) => {
+                        let m = res["mode"].as_str().unwrap_or(&chosen_mode);
+                        let t = res["timeZone"].as_str().unwrap_or(&detected_tz);
+                        availability_summary = format!("{m} (timeZone: {t})");
+                    }
+                    Err(err) => {
+                        availability_summary = format!("deferred ({})", err.message);
+                    }
+                }
+            }
+        }
+    } else if let Ok(Some(v)) = crate::private_record::get_private::<Value>(&meeting_profile_path) {
+        let m = v.get("mode").and_then(Value::as_str).unwrap_or("command");
+        let t = v.get("timeZone").and_then(Value::as_str).unwrap_or("UTC");
+        availability_summary = format!("{m} (timeZone: {t})");
+    }
+
+    if interactive {
+        let delegate_path = append_extension_path(&loc.file, ".delegate.json");
+        if !delegate_path.exists() {
+            let ans = prompt_tty(
+                "Add quick dining/dietary/budget preferences now? [y/N]",
+                "N",
+            )?;
+            if matches!(ans.to_ascii_lowercase().as_str(), "y" | "yes")
+                && let Err(err) = run_init_profile(&loc.file)
+            {
+                eprintln!("Profile setup skipped: {}", err.message);
+            }
+        }
+    }
+
+    let want_daemon = match options.install_daemon {
+        Some(v) => v,
+        None if interactive => {
+            let ans = prompt_tty(
+                "Install background service so incoming friend requests work while chat is closed? [Y/n]",
+                "Y",
+            )?;
+            !matches!(ans.to_ascii_lowercase().as_str(), "n" | "no")
+        }
+        None => false,
+    };
+    if want_daemon {
+        match install_daemon(&loc.file, &loc.program) {
+            Ok(_) => daemon_summary = "installed and running".to_string(),
+            Err(err) => daemon_summary = format!("skipped ({})", err.message),
+        }
+    }
+
+    println!();
+    println!("PocketVegas setup complete:");
+    println!("  [OK] Credentials (mode 0600): {}", loc.file.display());
+    println!("  [OK] MCP server registered automatically for {host} (no manual config needed)");
+    println!("  [OK] Availability & meeting key: {availability_summary}");
+    println!("  [OK] Background service: {daemon_summary}");
+    println!();
+    println!("Next: {}", host_restart_instruction(host));
     Ok(())
 }
 

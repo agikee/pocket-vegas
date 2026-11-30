@@ -32,6 +32,7 @@ pub const CONVERSATION_TOOLS: &[&str] = &[
     "schedule_meeting",
     "find_dinner_time",
     "meeting_status",
+    "answer_meeting",
     "practice_decision",
     "edit_friend_permission",
 ];

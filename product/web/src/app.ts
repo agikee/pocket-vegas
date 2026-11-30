@@ -612,7 +612,7 @@ function report(e: unknown, form?: HTMLFormElement | null): void {
   if (
     code === 'stale_revision' &&
     form &&
-    ['friend-profile', 'grant'].includes(form.dataset.op ?? '') &&
+    ['friend-profile', 'grant', 'default-rules'].includes(form.dataset.op ?? '') &&
     form.isConnected
   ) {
     let feedback = form.querySelector<HTMLElement>('[role="alert"]');
@@ -1268,6 +1268,21 @@ document.addEventListener('submit', async (event) => {
       await api('/me/incoming-agent', 'PUT', { agentId: val('agent') || null });
       announce(val('agent') ? 'Receiving agent saved.' : 'Receiving agent cleared.');
     }
+    if (op === 'default-rules') {
+      const newField = formInput(form, 'newField');
+      if (newField?.value.trim() && !addProfileField(form)) return;
+      const fields = selectedProfileFields(form);
+      if (fields.length > 12) {
+        report(new Error('profile_fields_limit'), form);
+        return;
+      }
+      await api('/me/defaults', 'PUT', {
+        revision: Number(form.dataset.revision),
+        invite: d.has('defaultInvite'),
+        fields,
+      });
+      announce('Default sharing rules saved.');
+    }
     if (op === 'friend-profile') {
       const newField = formInput(form, 'newField');
       if (newField?.value.trim() && !addProfileField(form)) return;
@@ -1398,6 +1413,25 @@ document.addEventListener('click', async (event) => {
       addProfileField(el.form);
       return;
     }
+    if (el instanceof HTMLButtonElement && el.dataset.resetFriendProfile && el.form) {
+      const friendId = el.dataset.resetFriendProfile;
+      const rev = Number(el.form.dataset.revision);
+      el.disabled = true;
+      try {
+        await api('/friends/' + friendId + '/profile', 'PUT', {
+          revision: rev,
+          resetToDefaults: true,
+        });
+        announce('Reset to default sharing rules.');
+        await render();
+        document
+          .querySelector<HTMLElement>('form[data-op="friend-profile"] button[type=submit]')
+          ?.focus({ preventScroll: true });
+      } finally {
+        if (el.isConnected) el.disabled = false;
+      }
+      return;
+    }
     if (el instanceof HTMLButtonElement && el.hasAttribute('data-google-start')) {
       el.disabled = true;
       try {
@@ -1519,7 +1553,7 @@ document.addEventListener('click', async (event) => {
         }
         state.agents = agents;
         const open = panel.querySelector<HTMLDetailsElement>('.protected-chat')?.open ?? false;
-        panel.outerHTML = connectionPanel(agent, pilot());
+        panel.outerHTML = connectionPanel(agent, pilot(), state.me?.incomingAgentId);
         const next = document.querySelector<HTMLElement>('.connection-panel');
         const prot = next?.querySelector<HTMLDetailsElement>('.protected-chat');
         if (open && prot) prot.open = true;
@@ -1658,7 +1692,7 @@ function refreshConnectionPanel(agent: Agent): void {
     return;
   }
   const checking = panel.querySelector('[data-check-agent]') === document.activeElement;
-  panel.outerHTML = connectionPanel(agent, pilot());
+  panel.outerHTML = connectionPanel(agent, pilot(), state.me?.incomingAgentId);
   if (checking) {
     const title = document.querySelector<HTMLElement>('.connection-panel h2');
     if (title) {

@@ -41,6 +41,12 @@ export interface OwnerAgreement {
   acceptedAt: string;
 }
 
+export interface DefaultSharingPolicy {
+  invite: boolean;
+  fields: string[];
+  revision: number;
+}
+
 export interface Owner {
   id: string;
   name: string;
@@ -51,6 +57,7 @@ export interface Owner {
   incomingAgentId?: string | null;
   consent: OwnerConsent;
   agreement?: OwnerAgreement | null;
+  defaults?: DefaultSharingPolicy;
 }
 
 export interface PeerInfo {
@@ -127,6 +134,7 @@ export interface DelegateProfilePolicy {
   revision: number;
   fields: string[];
   dailyLimit: number;
+  inheritsDefault?: boolean;
 }
 
 export interface GooglePending {

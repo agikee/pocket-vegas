@@ -20,7 +20,10 @@ use pv_connector::chat_identity::attest_claude_call;
 use pv_connector::client::{agent_api, link_device};
 use pv_connector::mcp::serve_stream;
 use pv_connector::meeting_slot::resolve_slot;
-use pv_connector::meetings::parse_meeting_sentence;
+use pv_connector::meetings::{
+    AnswerMeetingArgs, MeetingHost, ScheduleArgs, StatusArgs, parse_macos_calendar_output,
+    parse_meeting_sentence,
+};
 use pv_connector::profile::configure_delegate;
 use pv_connector::setup::build_mcpb;
 use pv_core::model_provider::{Notice, OPENAI_PROVIDER};
@@ -422,10 +425,10 @@ async fn mcp_chat_isolation_permission_elicitation_and_practice_decision() {
         .await;
     assert_eq!(init["result"]["serverInfo"]["name"], "pocketvegas");
 
-    // 2. tools/list has all 19 tools
+    // 2. tools/list has all 21 tools (including answer_meeting)
     let listed = mcp.request("tools/list", json!({})).await;
     let tools = listed["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 20);
+    assert_eq!(tools.len(), 21);
 
     let chat1 = Uuid::new_v4().to_string();
     let chat2 = Uuid::new_v4().to_string();
@@ -472,8 +475,8 @@ async fn mcp_chat_isolation_permission_elicitation_and_practice_decision() {
             "edit_friend_permission",
             json!({
                 "person": "@robin_mcp",
-                "allow": ["cuisine", "free/busy"],
-                "keepPrivate": ["appointment details"],
+                "allow": ["cuisine"],
+                "keepPrivate": ["free/busy", "appointment details"],
                 "appliesTo": "future_decisions"
             }),
             json!({ "threadId": chat1 }),
@@ -484,14 +487,14 @@ async fn mcp_chat_isolation_permission_elicitation_and_practice_decision() {
         serde_json::from_str(res_cancel["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(body_cancel["status"], "cancelled");
 
-    // 6. edit_friend_permission: user accepts elicitation -> saved on API!
+    // 6. edit_friend_permission: user accepts elicitation -> restriction saved on API!
     let res_save = mcp
         .call_tool_with_elicitation(
             "edit_friend_permission",
             json!({
                 "person": "@robin_mcp",
-                "allow": ["cuisine", "free/busy"],
-                "keepPrivate": ["appointment details"],
+                "allow": ["cuisine"],
+                "keepPrivate": ["free/busy", "appointment details"],
                 "appliesTo": "future_decisions"
             }),
             json!({ "threadId": chat1 }),
@@ -507,7 +510,9 @@ async fn mcp_chat_isolation_permission_elicitation_and_practice_decision() {
         .get(&format!("/friends/{fid}/profile-fields"))
         .await
         .unwrap();
-    assert_eq!(saved_pf["fields"], json!(["cuisine", "pv_free_busy"]));
+    let saved_fields = saved_pf["fields"].as_array().unwrap();
+    assert!(saved_fields.iter().any(|v| v == "cuisine"));
+    assert!(!saved_fields.iter().any(|v| v == "pv_free_busy"));
 
     // 7. Chat isolation: create_request in chat1 is invisible in chat2!
     let created = mcp
@@ -890,6 +895,8 @@ async fn two_agent_dinner_search_end_to_end_with_sealed_slots() {
             when: "2030-06-15".to_string(),
             duration_minutes: None,
             find_time: true,
+            available_options: None,
+            sender_available: None,
         })
         .await
         .unwrap();
@@ -1183,4 +1190,255 @@ async fn daemon_doctor_wizards_and_verified_update_cli() {
     let uninst_json: Value = serde_json::from_slice(&uninst.stdout).unwrap();
     assert_eq!(uninst_json["removed"], true);
     assert!(!unit_path.exists());
+}
+
+#[tokio::test]
+async fn agent_mode_scheduling_incoming_answer_meeting_and_guided_setup_defaults() {
+    assert!(parse_macos_calendar_output("free\n").unwrap());
+    assert!(!parse_macos_calendar_output("BUSY").unwrap());
+    assert!(parse_macos_calendar_output("unexpected").is_err());
+
+    let env = TestEnv::start(55496).await;
+    let mut a = OwnerHttp::new(&env.origin);
+    let mut b = OwnerHttp::new(&env.origin);
+    a.signup("AgentMode Alice", "am_alice").await;
+    b.signup("AgentMode Bob", "am_bob").await;
+
+    // Friendship uses allow-by-default (invite=true on both sides without explicit flag).
+    let f = a
+        .call("POST", "/friends", Some(json!({ "handle": "@am_bob" })))
+        .await;
+    let fid = f["id"].as_str().unwrap().to_string();
+    b.call(
+        "PUT",
+        &format!("/friends/{fid}"),
+        Some(json!({ "decision": "accepted", "revision": 1 })),
+    )
+    .await;
+
+    let ag_a = a
+        .call(
+            "POST",
+            "/agents",
+            Some(json!({
+                "name": "Alice Desktop",
+                "host": "claude-desktop",
+                "scopes": ["friends", "requests", "receipts"]
+            })),
+        )
+        .await;
+    let ag_b = b
+        .call(
+            "POST",
+            "/agents",
+            Some(json!({
+                "name": "Bob Desktop",
+                "host": "claude-desktop",
+                "scopes": ["friends", "requests", "receipts"]
+            })),
+        )
+        .await;
+
+    // 1. Run `pocketvegas setup --defaults` CLI for Alice (macOS/Linux fake HOME)
+    let fake_home_a = env.dir.join("home-a");
+    let fake_home_b = env.dir.join("home-b");
+    fs::create_dir_all(&fake_home_a).unwrap();
+    fs::create_dir_all(&fake_home_b).unwrap();
+    let bin = env!("CARGO_BIN_EXE_pocketvegas");
+
+    let run_setup = |home: &PathBuf, aid: &str, code: &str| {
+        let bin = bin.to_string();
+        let origin = env.origin.clone();
+        let home = home.clone();
+        let aid = aid.to_string();
+        let code = code.to_string();
+        async move {
+            let mut child = tokio::process::Command::new(&bin)
+                .args([
+                    "setup",
+                    "--defaults",
+                    "--tz",
+                    "UTC",
+                    "claude-desktop",
+                    &origin,
+                    &aid,
+                ])
+                .env("HOME", &home)
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut stdin = child.stdin.take().unwrap();
+            stdin
+                .write_all(format!("{code}\n").as_bytes())
+                .await
+                .unwrap();
+            drop(stdin);
+            let out = child.wait_with_output().await.unwrap();
+            assert!(
+                out.status.success(),
+                "setup failed: stdout={} stderr={}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stdout).to_string()
+        }
+    };
+
+    let aid_a = ag_a["id"].as_str().unwrap();
+    let aid_b = ag_b["id"].as_str().unwrap();
+    let out_a = run_setup(&fake_home_a, aid_a, ag_a["pairingCode"].as_str().unwrap()).await;
+    assert!(out_a.contains("MCP server registered automatically for claude-desktop"));
+    assert!(out_a.contains("Availability & meeting key: agent (timeZone: UTC)"));
+    let _out_b = run_setup(&fake_home_b, aid_b, ag_b["pairingCode"].as_str().unwrap()).await;
+
+    // Both owners should have incomingAgentId auto-selected on pair!
+    let me_a = a.call("GET", "/me", None).await;
+    let me_b = b.call("GET", "/me", None).await;
+    assert_eq!(me_a["incomingAgentId"], ag_a["id"]);
+    assert_eq!(me_b["incomingAgentId"], ag_b["id"]);
+
+    let file_a = fake_home_a
+        .join(".config/pocketvegas/connections")
+        .join(aid_a)
+        .join("agent.json");
+    let file_b = fake_home_b
+        .join(".config/pocketvegas/connections")
+        .join(aid_b)
+        .join("agent.json");
+
+    let host_a = MeetingHost::new(agent_api(&file_a).unwrap(), file_a.clone(), None);
+    let host_b = MeetingHost::new(agent_api(&file_b).unwrap(), file_b.clone(), None);
+
+    // 2. Agent-mode find_dinner_time: never returns setup_required!
+    //    First call without availableOptions -> returns confirm_availability + 3 local slots.
+    let prompt_slots = host_a
+        .schedule(ScheduleArgs {
+            person: "@am_bob".to_string(),
+            when: "2030-07-10".to_string(),
+            duration_minutes: None,
+            find_time: true,
+            available_options: None,
+            sender_available: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(prompt_slots["status"], "confirm_availability");
+    assert_eq!(prompt_slots["candidates"].as_array().unwrap().len(), 3);
+
+    //    Second call with availableOptions=[1, 2] -> seals & sends to Bob!
+    let started_dinner = host_a
+        .schedule(ScheduleArgs {
+            person: "@am_bob".to_string(),
+            when: "2030-07-10".to_string(),
+            duration_minutes: None,
+            find_time: true,
+            available_options: Some(vec![1, 2]),
+            sender_available: None,
+        })
+        .await
+        .unwrap();
+    let dinner_id = started_dinner["id"].as_str().unwrap().to_string();
+    assert_eq!(started_dinner["status"], "pending");
+
+    // 3. Bob (also in agent mode!) checks meeting_status -> sees awaiting_owner_confirmation
+    //    with the 3 decrypted local candidates, then calls answer_meeting([2, 3])!
+    let bob_list = host_b.status(StatusArgs::default()).await.unwrap();
+    let pending_bob = bob_list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == dinner_id)
+        .expect("Bob should see incoming dinner awaiting confirmation");
+    assert_eq!(pending_bob["status"], "awaiting_owner_confirmation");
+    assert_eq!(pending_bob["candidates"].as_array().unwrap().len(), 3);
+
+    let bob_ans = host_b
+        .answer_meeting(AnswerMeetingArgs {
+            id: dinner_id.clone(),
+            available: None,
+            accepted_options: Some(vec![2, 3]),
+            room_opening: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(bob_ans["status"], "answered");
+    assert_eq!(bob_ans["accepted"], json!([2, 3]));
+
+    // Release decision & confirm both sides agree on option 2 (19:00 UTC)
+    tokio::time::sleep(Duration::from_millis(2000)).await;
+    let dec_pool = env.settings(DbRole::Decision).build_pool().unwrap();
+    let decided = decide_due(&dec_pool, 16).await.unwrap();
+    assert_eq!(decided.len(), 1);
+
+    let a_done = host_a
+        .status(StatusArgs {
+            id: Some(dinner_id.clone()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(a_done["status"], "agreed");
+    assert_eq!(a_done["slot"]["start"], "2030-07-10T19:00:00.000Z");
+
+    // 4. Agent-mode fixed-time schedule_meeting -> confirm_availability -> answer_meeting -> agreed_ready_to_book
+    let ask_fixed = host_a
+        .schedule(ScheduleArgs {
+            person: "@am_bob".to_string(),
+            when: "2030-07-11 at 3 PM".to_string(),
+            duration_minutes: Some(45),
+            find_time: false,
+            available_options: None,
+            sender_available: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(ask_fixed["status"], "confirm_availability");
+
+    let send_fixed = host_a
+        .schedule(ScheduleArgs {
+            person: "@am_bob".to_string(),
+            when: "2030-07-11 at 3 PM".to_string(),
+            duration_minutes: Some(45),
+            find_time: false,
+            available_options: None,
+            sender_available: Some(true),
+        })
+        .await
+        .unwrap();
+    let fixed_id = send_fixed["id"].as_str().unwrap().to_string();
+    assert_eq!(send_fixed["status"], "pending");
+
+    let fixed_ans = host_b
+        .answer_meeting(AnswerMeetingArgs {
+            id: fixed_id.clone(),
+            available: Some(true),
+            accepted_options: None,
+            room_opening: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(fixed_ans["status"], "answered");
+    assert_eq!(fixed_ans["available"], true);
+
+    tokio::time::sleep(Duration::from_millis(2000)).await;
+    let decided2 = decide_due(&dec_pool, 16).await.unwrap();
+    assert_eq!(decided2.len(), 1);
+
+    let ready_to_book = host_a
+        .status(StatusArgs {
+            id: Some(fixed_id),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(ready_to_book["status"], "agreed_ready_to_book");
+    assert_eq!(ready_to_book["slot"]["durationMinutes"], 45);
+    assert!(
+        ready_to_book["localTime"]
+            .as_str()
+            .unwrap()
+            .contains("3:00 PM")
+    );
 }

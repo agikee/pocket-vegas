@@ -1239,3 +1239,412 @@ async fn sse_events_manifest_installer_and_immutable_hashed_assets() {
         "unexpected SSE payload: {ev_text}"
     );
 }
+
+#[tokio::test]
+async fn default_allow_friend_restrictions_auto_incoming_and_dots_practice() {
+    let env = TestEnv::start(55488, AppMode::Full, false, false).await;
+    let mut a = ApiClient::new(&env.origin, None);
+    let mut b = ApiClient::new(&env.origin, None);
+    let mut c = ApiClient::new(&env.origin, None);
+
+    let owner_a = a.signup("Default Alice", "def_alice").await;
+    let _owner_b = b.signup("Default Bob", "def_bob").await;
+    let _owner_c = c.signup("Default Carol", "def_carol").await;
+
+    // 1. New owners start with allow-by-default sharing rules.
+    assert_eq!(owner_a["defaults"]["invite"], true);
+    assert_eq!(owner_a["defaults"]["revision"], 1);
+    assert_eq!(
+        owner_a["defaults"]["fields"],
+        json!([
+            "budget",
+            "cuisine",
+            "dietary_preferences",
+            "dining_preferences",
+            "pv_free_busy"
+        ])
+    );
+
+    // 2. First paired local agent with requests+receipts auto-selects as incoming_agent;
+    //    second local agent does not hijack an existing selection.
+    let ag1 = a
+        .ok(
+            "POST",
+            "/agents",
+            Some(json!({
+                "name": "Alice Claude",
+                "host": "claude-code",
+                "scopes": ["friends", "requests", "receipts"]
+            })),
+        )
+        .await;
+    let ag2 = a
+        .ok(
+            "POST",
+            "/agents",
+            Some(json!({
+                "name": "Alice Codex",
+                "host": "codex",
+                "scopes": ["friends", "requests", "receipts"]
+            })),
+        )
+        .await;
+    let mut anon = ApiClient::new(&env.origin, None);
+    let pair1 = anon
+        .ok(
+            "POST",
+            "/pair",
+            Some(
+                json!({ "code": ag1["pairingCode"], "agentId": ag1["id"], "host": "claude-code" }),
+            ),
+        )
+        .await;
+    let me_after_1 = a.ok("GET", "/me", None).await;
+    assert_eq!(me_after_1["incomingAgentId"], ag1["id"]);
+
+    let _pair2 = anon
+        .ok(
+            "POST",
+            "/pair",
+            Some(json!({ "code": ag2["pairingCode"], "agentId": ag2["id"], "host": "codex" })),
+        )
+        .await;
+    let me_after_2 = a.ok("GET", "/me", None).await;
+    assert_eq!(me_after_2["incomingAgentId"], ag1["id"]);
+
+    // 3. Accepting a friend without explicit `invite` defaults to invite=true + inherited fields
+    //    on BOTH sides; explicit `invite: false` is still honored.
+    let f1 = a
+        .ok("POST", "/friends", Some(json!({ "handle": "@def_bob" })))
+        .await;
+    let fid1 = f1["id"].as_str().unwrap().to_string();
+    let f1_acc = b
+        .ok(
+            "PUT",
+            &format!("/friends/{fid1}"),
+            Some(json!({ "decision": "accepted", "revision": 1 })),
+        )
+        .await;
+    assert_eq!(f1_acc["outgoing"]["invite"], true);
+    assert_eq!(f1_acc["incoming"]["invite"], true);
+
+    let f2 = a
+        .ok("POST", "/friends", Some(json!({ "handle": "@def_carol" })))
+        .await;
+    let fid2 = f2["id"].as_str().unwrap().to_string();
+    let f2_acc = c
+        .ok(
+            "PUT",
+            &format!("/friends/{fid2}"),
+            Some(json!({ "decision": "accepted", "revision": 1, "invite": false })),
+        )
+        .await;
+    assert_eq!(f2_acc["outgoing"]["invite"], false);
+    assert_eq!(f2_acc["incoming"]["invite"], true);
+
+    let prof1 = a.ok("GET", &format!("/friends/{fid1}/profile"), None).await;
+    assert_eq!(prof1["inheritsDefault"], true);
+    assert_eq!(prof1["fields"].as_array().unwrap().len(), 5);
+
+    // 4. Restricting friend 1 flips inheritsDefault=false; updating global defaults
+    //    propagates ONLY to inheriting friend 2, never broadening friend 1.
+    let restricted = a
+        .ok(
+            "PUT",
+            &format!("/friends/{fid1}/profile"),
+            Some(json!({
+                "revision": prof1["revision"],
+                "fields": ["dining_preferences"],
+                "dailyLimit": 10
+            })),
+        )
+        .await;
+    assert_eq!(restricted["inheritsDefault"], false);
+    assert_eq!(restricted["fields"], json!(["dining_preferences"]));
+
+    let updated_me = a
+        .ok(
+            "PUT",
+            "/me/defaults",
+            Some(json!({
+                "revision": 1,
+                "invite": true,
+                "fields": ["dining_preferences", "neighborhood", "pv_free_busy"]
+            })),
+        )
+        .await;
+    assert_eq!(updated_me["defaults"]["revision"], 2);
+    assert_eq!(
+        updated_me["defaults"]["fields"],
+        json!(["dining_preferences", "neighborhood", "pv_free_busy"])
+    );
+
+    let prof1_after = a.ok("GET", &format!("/friends/{fid1}/profile"), None).await;
+    assert_eq!(prof1_after["inheritsDefault"], false);
+    assert_eq!(prof1_after["fields"], json!(["dining_preferences"]));
+
+    let prof2_after = a.ok("GET", &format!("/friends/{fid2}/profile"), None).await;
+    assert_eq!(prof2_after["inheritsDefault"], true);
+    assert_eq!(
+        prof2_after["fields"],
+        json!(["dining_preferences", "neighborhood", "pv_free_busy"])
+    );
+
+    // 5. Resetting friend 1 restores current global defaults and re-enables inheritance.
+    let reset1 = a
+        .ok(
+            "PUT",
+            &format!("/friends/{fid1}/profile"),
+            Some(json!({
+                "revision": prof1_after["revision"],
+                "resetToDefaults": true
+            })),
+        )
+        .await;
+    assert_eq!(reset1["inheritsDefault"], true);
+    assert_eq!(
+        reset1["fields"],
+        json!(["dining_preferences", "neighborhood", "pv_free_busy"])
+    );
+
+    // 6. Pair a local agent for Bob (auto-selecting Bob's incoming_agent) and start
+    //    a scoped local conversation on ag1 so we can prove Dots cannot see it.
+    let ag_b = b
+        .ok(
+            "POST",
+            "/agents",
+            Some(json!({
+                "name": "Bob Claude",
+                "host": "claude-code",
+                "scopes": ["friends", "requests", "receipts"]
+            })),
+        )
+        .await;
+    anon.ok(
+        "POST",
+        "/pair",
+        Some(json!({ "code": ag_b["pairingCode"], "agentId": ag_b["id"], "host": "claude-code" })),
+    )
+    .await;
+    let mut local_a = ApiClient::new(&env.origin, Some(pair1["token"].as_str().unwrap().into()));
+    let scoped = local_a
+        .ok(
+            "POST",
+            "/connector/conversations/start",
+            Some(json!({
+                "kind": "request",
+                "binding": random_token(),
+                "input": {
+                    "key": Uuid::new_v4(),
+                    "friend": fid1,
+                    "proposal": Uuid::new_v4(),
+                    "optionCount": 3,
+                    "accepted": [1, 2],
+                }
+            })),
+        )
+        .await;
+    let scoped_id = scoped["id"].as_str().unwrap().to_string();
+
+    // 7. Hosted OpenAI Dots with requests+receipts can run practice_decision end-to-end
+    //    through pv-room and read its own receipt without seeing scoped local chats.
+    let dots = a
+        .ok(
+            "POST",
+            "/agents",
+            Some(json!({
+                "name": "Alice Dot",
+                "host": "dots",
+                "scopes": ["friends", "requests", "receipts"]
+            })),
+        )
+        .await;
+    let verifier = random_token();
+    let challenge = sha256_b64url(&verifier);
+    let http = Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let auth_resp = http
+        .post(format!("{}/oauth/authorize", env.origin))
+        .header("Origin", &env.origin)
+        .form(&[
+            ("client_id", "pocketvegas-dots"),
+            (
+                "redirect_uri",
+                "https://chatgpt.com/connector_platform_oauth_redirect",
+            ),
+            ("response_type", "code"),
+            ("code_challenge_method", "S256"),
+            ("code_challenge", &challenge),
+            ("resource", &format!("{}/mcp", env.origin)),
+            ("state", "dotsprac"),
+            ("pair", dots["pairingCode"].as_str().unwrap()),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(auth_resp.status().as_u16(), 303);
+    let code = url::Url::parse(
+        auth_resp
+            .headers()
+            .get("location")
+            .unwrap()
+            .to_str()
+            .unwrap(),
+    )
+    .unwrap()
+    .query_pairs()
+    .find(|(k, _)| k == "code")
+    .unwrap()
+    .1
+    .into_owned();
+    let tok_resp: Value = http
+        .post(format!("{}/oauth/token", env.origin))
+        .form(&[
+            ("grant_type", "authorization_code"),
+            ("client_id", "pocketvegas-dots"),
+            (
+                "redirect_uri",
+                "https://chatgpt.com/connector_platform_oauth_redirect",
+            ),
+            ("code", &code),
+            ("code_verifier", &verifier),
+            ("resource", &format!("{}/mcp", env.origin)),
+        ])
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let access_tok = tok_resp["access_token"].as_str().unwrap().to_string();
+
+    let call_dots_mcp = |http: Client,
+                         origin: String,
+                         tok: String,
+                         id: i64,
+                         method: String,
+                         params: Value| async move {
+        http.post(format!("{origin}/mcp"))
+            .header("Origin", "https://chatgpt.com")
+            .header("Authorization", format!("Bearer {tok}"))
+            .json(&json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }))
+            .send()
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()
+    };
+
+    let listed = call_dots_mcp(
+        http.clone(),
+        env.origin.clone(),
+        access_tok.clone(),
+        1,
+        "tools/list".into(),
+        json!({}),
+    )
+    .await;
+    let tool_names: Vec<&str> = listed["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .collect();
+    assert!(tool_names.contains(&"practice_decision"));
+    assert!(tool_names.contains(&"list_requests"));
+    assert!(tool_names.contains(&"receipts"));
+
+    let prac_start = call_dots_mcp(
+        http.clone(),
+        env.origin.clone(),
+        access_tok.clone(),
+        2,
+        "tools/call".into(),
+        json!({ "name": "practice_decision", "arguments": {} }),
+    )
+    .await;
+    assert_ne!(
+        prac_start["result"]["isError"], true,
+        "prac_start: {prac_start}"
+    );
+    let prac_payload: Value =
+        serde_json::from_str(prac_start["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(prac_payload["practice"], true);
+    assert_eq!(prac_payload["status"], "awaiting_result");
+    let prac_id = prac_payload["id"].as_str().unwrap().to_string();
+
+    // Run real pv-room practice sandbox + decision release
+    let gw = Arc::new(HttpModelGateway::new(OPENAI_PROVIDER, None).unwrap());
+    let (_sd_tx, sd_rx) = watch::channel(false);
+    let m = run_next_room(
+        &env.settings(DbRole::Room),
+        &RunRoomOptions {
+            provider: gw,
+            model_provider: OPENAI_PROVIDER,
+            practice_only: true,
+            guest_bin: None,
+            shutdown: sd_rx,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(m.is_some(), "Dots practice room should run in pv-room");
+    tokio::time::sleep(Duration::from_millis(2400)).await;
+    let dec_pool = env.settings(DbRole::Decision).build_pool().unwrap();
+    let decided = decide_due(&dec_pool, 16).await.unwrap();
+    assert_eq!(decided.len(), 1);
+
+    let prac_done = call_dots_mcp(
+        http.clone(),
+        env.origin.clone(),
+        access_tok.clone(),
+        3,
+        "tools/call".into(),
+        json!({ "name": "practice_decision", "arguments": { "id": prac_id } }),
+    )
+    .await;
+    let done_payload: Value =
+        serde_json::from_str(prac_done["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(done_payload["status"], "released");
+    assert_eq!(done_payload["dinnerSpot"], "Cedar Café");
+    assert_eq!(done_payload["receipt"]["outcome"], "agreed");
+    assert_eq!(done_payload["receipt"]["option"], 2);
+
+    // Dots list_requests & receipts show the Dots practice run and NEVER expose scoped local chats.
+    let reqs_res = call_dots_mcp(
+        http.clone(),
+        env.origin.clone(),
+        access_tok.clone(),
+        4,
+        "tools/call".into(),
+        json!({ "name": "list_requests", "arguments": {} }),
+    )
+    .await;
+    let reqs_list: Value =
+        serde_json::from_str(reqs_res["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let req_ids: Vec<&str> = reqs_list
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|r| r["id"].as_str())
+        .collect();
+    assert!(req_ids.contains(&prac_id.as_str()));
+    assert!(!req_ids.contains(&scoped_id.as_str()));
+
+    let rcpt_res = call_dots_mcp(
+        http,
+        env.origin.clone(),
+        access_tok,
+        5,
+        "tools/call".into(),
+        json!({ "name": "receipts", "arguments": {} }),
+    )
+    .await;
+    let rcpts: Value =
+        serde_json::from_str(rcpt_res["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(rcpts.as_array().unwrap().len(), 1);
+    assert_eq!(rcpts[0]["id"], prac_id);
+}

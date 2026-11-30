@@ -11,7 +11,9 @@ use uuid::Uuid;
 
 use crate::auth::agent_record_from_row;
 use crate::conversations::{conversation_control, room_actor};
-use crate::requests::requests;
+use crate::requests::{approve_request, requests, start_request};
+
+const PRACTICE_VENUES: [&str; 3] = ["Juniper Kitchen", "Cedar Café", "Harbor Noodles"];
 
 async fn ensure_partner(db: &Client, owner: Uuid, notice: &Notice) -> Result<(Actor, Uuid)> {
     let lock_key = owner.to_string();
@@ -169,7 +171,10 @@ pub async fn start_practice(
     let ok_host = actor.agent.as_ref().is_some_and(|a| {
         a.token_hash.is_some()
             && actor.room.is_none()
-            && matches!(a.host.as_str(), "codex" | "claude-code")
+            && matches!(
+                a.host.as_str(),
+                "codex" | "claude-code" | "claude-desktop" | "antigravity"
+            )
     });
     ensure(ok_host, 403, "practice_host_required")?;
     actor.require_scope("requests")?;
@@ -268,4 +273,163 @@ pub async fn start_practice(
     }
 
     Ok(sender)
+}
+
+fn practice_options_json() -> Value {
+    json!([
+        format!("1. {}", PRACTICE_VENUES[0]),
+        format!("2. {}", PRACTICE_VENUES[1]),
+        format!("3. {}", PRACTICE_VENUES[2]),
+    ])
+}
+
+/// Start or inspect a real practice room from a hosted OpenAI Dots MCP connection.
+/// Uses the same synthetic practice partner, `pv.practice_runs` gate, and scripted
+/// `pv-room-guest` sandbox as native connectors without touching local scoped chats.
+pub async fn hosted_practice_decision(
+    db: &Client,
+    actor: &Actor,
+    args: &Value,
+    timing: ReleaseTiming,
+    notice: &Notice,
+) -> Result<Value> {
+    let obj = fields(args, &[], &["id"])?;
+    let agent = actor
+        .agent
+        .as_ref()
+        .filter(|a| a.host == "dots" && actor.room.is_none())
+        .ok_or_else(|| Problem::forbidden("practice_host_required"))?;
+    actor.require_scope("requests")?;
+    actor.require_scope("receipts")?;
+
+    let lookup_id: Option<Uuid> = match obj.get("id") {
+        None => None,
+        Some(v) => Some(uuid_str(Some(v))?),
+    };
+
+    if let Some(req_id) = lookup_id {
+        if let Some(row) = db
+            .query_opt(
+                "SELECT id, friend, proposal, option, outcome FROM pv.released_receipt($1,$2,$3,NULL)",
+                &[&actor.owner, &Some(agent.id), &req_id],
+            )
+            .await
+            .map_err(map_db_err)?
+        {
+            let outcome: String = row.get("outcome");
+            let option: Option<i32> = row.get("option");
+            let receipt = json!({
+                "id": row.get::<_, Uuid>("id"),
+                "friend": row.get::<_, String>("friend"),
+                "proposal": row.get::<_, Uuid>("proposal"),
+                "option": option,
+                "outcome": outcome,
+            });
+            let mut out = serde_json::Map::new();
+            out.insert("practice".into(), Value::Bool(true));
+            out.insert("status".into(), Value::String("released".to_string()));
+            out.insert("receipt".into(), receipt);
+            out.insert("options".into(), practice_options_json());
+            if outcome == "agreed"
+                && let Some(opt) = option
+                && (1..=3).contains(&opt)
+            {
+                out.insert(
+                    "dinnerSpot".into(),
+                    Value::String(PRACTICE_VENUES[(opt - 1) as usize].to_string()),
+                );
+            }
+            return Ok(Value::Object(out));
+        }
+
+        let req = db
+            .query_opt(
+                "SELECT r.id, r.status, r.release_at FROM pv.requests r \
+                 JOIN pv.practice_runs p ON p.request_id=r.id \
+                 WHERE r.id=$1 AND r.sender=$2 AND r.agent_a=$3 AND NOT r.conversation_scoped",
+                &[&req_id, &actor.owner, &agent.id],
+            )
+            .await
+            .map_err(map_db_err)?
+            .ok_or_else(|| Problem::not_found("not_found"))?;
+        let release_at: Option<chrono::DateTime<chrono::Utc>> = req.get("release_at");
+        return Ok(json!({
+            "practice": true,
+            "status": "awaiting_result",
+            "id": req.get::<_, Uuid>("id"),
+            "releaseAt": release_at,
+            "options": practice_options_json(),
+            "next": "The practice room is finishing and will release its five-field receipt shortly. Call practice_decision again with this id (or call receipts) to read the agreed dinner spot.",
+        }));
+    }
+
+    // Reuse an already in-flight practice decision for this Dot instead of spawning duplicates.
+    if let Some(active) = db
+        .query_opt(
+            "SELECT r.id, r.release_at FROM pv.requests r \
+             JOIN pv.practice_runs p ON p.request_id=r.id \
+             WHERE r.sender=$1 AND r.agent_a=$2 AND NOT r.conversation_scoped \
+               AND r.status='approved' AND r.release_at>clock_timestamp() \
+             ORDER BY r.created_at DESC LIMIT 1",
+            &[&actor.owner, &agent.id],
+        )
+        .await
+        .map_err(map_db_err)?
+    {
+        let release_at: Option<chrono::DateTime<chrono::Utc>> = active.get("release_at");
+        return Ok(json!({
+            "practice": true,
+            "status": "awaiting_result",
+            "id": active.get::<_, Uuid>("id"),
+            "releaseAt": release_at,
+            "options": practice_options_json(),
+            "next": "A practice room is already running and releases its five-field receipt shortly. Call practice_decision with this id (or call receipts) once released.",
+        }));
+    }
+
+    let practice_timing = ReleaseTiming {
+        intake_seconds: timing.intake_seconds,
+        decision_seconds: timing.decision_seconds.min(8.0),
+        release_seconds: timing.release_seconds.min(10.0),
+    };
+    let (peer_actor, friend_id) = ensure_partner(db, actor.owner, notice).await?;
+    let key = Uuid::new_v4();
+    let req_body = json!({
+        "key": key,
+        "proposal": key,
+        "friend": friend_id,
+        "optionCount": 3,
+        "accepted": [1, 2],
+    });
+    let req_id = start_request(db, actor, &req_body, practice_timing, notice, true).await?;
+    db.execute(
+        "INSERT INTO pv.practice_runs(request_id) VALUES($1)",
+        &[&req_id],
+    )
+    .await
+    .map_err(map_db_err)?;
+
+    let approve_body = json!({
+        "decision": "approve",
+        "revision": 1,
+        "accepted": [2, 3],
+    });
+    let approved = approve_request(
+        db,
+        &peer_actor,
+        &req_id.to_string(),
+        &approve_body,
+        practice_timing,
+        notice,
+    )
+    .await?;
+
+    Ok(json!({
+        "practice": true,
+        "status": "awaiting_result",
+        "id": req_id,
+        "releaseAt": approved.get("releaseAt"),
+        "options": practice_options_json(),
+        "next": "Your practice room has started with a synthetic partner (no real friend contacted and nothing booked). Call practice_decision with this id in about 10 seconds—or call receipts—to read the agreed dinner spot.",
+    }))
 }

@@ -219,6 +219,7 @@ pub async fn run_init_calendar_with_io<R: BufRead, W: Write>(
     save_private(parent, "caldav.json", &caldav_cfg, true)?;
 
     let meetings_cfg = json!({
+        "mode": "caldav",
         "timeZone": tz,
         "durationMinutes": duration_minutes,
         "dinnerTimes": dinner_times,

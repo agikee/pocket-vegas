@@ -347,12 +347,18 @@ pub async fn run_doctor(agent_file: &Path) -> Result<Value> {
         match get_private::<Value>(&meetings_path) {
             Ok(Some(v)) => {
                 let tz = v.get("timeZone").and_then(Value::as_str).unwrap_or("UTC");
+                let mode = v.get("mode").and_then(Value::as_str).unwrap_or("command");
                 let cmd = v
                     .get("adapter")
                     .and_then(|a| a.get("command"))
                     .and_then(Value::as_str)
                     .unwrap_or("");
-                if !cmd.is_empty() && !Path::new(cmd).is_file() {
+                if matches!(mode, "agent" | "macos-calendar") {
+                    checks.push(CheckItem::ok(
+                        "calendar",
+                        format!("Meeting availability configured (mode: {mode}, timeZone: {tz})"),
+                    ));
+                } else if !cmd.is_empty() && !Path::new(cmd).is_file() {
                     checks.push(CheckItem::fail(
                         "calendar",
                         format!("Calendar adapter executable missing: {cmd}"),
@@ -362,7 +368,7 @@ pub async fn run_doctor(agent_file: &Path) -> Result<Value> {
                 } else {
                     checks.push(CheckItem::ok(
                         "calendar",
-                        format!("Meeting availability configured (timeZone: {tz})"),
+                        format!("Meeting availability configured (mode: {mode}, timeZone: {tz})"),
                     ));
                 }
             }
@@ -378,8 +384,9 @@ pub async fn run_doctor(agent_file: &Path) -> Result<Value> {
     } else {
         checks.push(CheckItem::warn(
             "calendar",
-            "No local calendar adapter configured yet",
-            "Run `pocketvegas init-calendar` to enable automatic dinner/meeting availability checks.".to_string(),
+            "No local availability configuration yet (defaults to agent mode on first meeting)",
+            "Re-run `pocketvegas setup` or `pocketvegas init-calendar` to pick a calendar integration."
+                .to_string(),
         ));
     }
 

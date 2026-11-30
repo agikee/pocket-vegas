@@ -12,15 +12,22 @@ pub struct HostCapabilities {
 pub fn agent_host_capabilities(host: &str) -> HostCapabilities {
     let hosted = matches!(host, "dots" | "muse");
     let native_chat = matches!(host, "codex" | "claude-code");
+    let practice = matches!(
+        host,
+        "codex" | "claude-code" | "claude-desktop" | "antigravity" | "dots"
+    );
     HostCapabilities {
         hosted,
         native_chat,
-        practice: native_chat,
+        practice,
         private_decisions: !hosted,
     }
 }
 
 pub fn supports_agent_action(host: &str, key: &str) -> bool {
+    if host == "dots" {
+        return matches!(key, "friends" | "access" | "requests" | "receipts");
+    }
     !agent_host_capabilities(host).hosted || matches!(key, "friends" | "access")
 }
 
@@ -94,6 +101,10 @@ fn is_native(agent: &ReadinessAgent) -> bool {
     agent_host_capabilities(&agent.host).native_chat
 }
 
+fn is_practice(agent: &ReadinessAgent) -> bool {
+    agent_host_capabilities(&agent.host).practice
+}
+
 fn is_verified(agent: &ReadinessAgent) -> bool {
     agent.state == "linked" && agent.verified_at.is_some()
 }
@@ -124,7 +135,13 @@ fn choose_agent<'a>(list: &[&'a ReadinessAgent]) -> Option<&'a ReadinessAgent> {
                 .copied()
                 .find(|a| is_native(a) && has_decision_scopes(a))
         })
+        .or_else(|| {
+            list.iter()
+                .copied()
+                .find(|a| is_practice(a) && has_decision_scopes(a))
+        })
         .or_else(|| list.iter().copied().find(|a| is_native(a)))
+        .or_else(|| list.iter().copied().find(|a| is_practice(a)))
         .or_else(|| list.first().copied())
 }
 
@@ -195,7 +212,7 @@ pub fn owner_next_action(state: &ReadinessState, intent: &str) -> NextAction {
         );
     }
 
-    if !is_native(agent) {
+    if !is_practice(agent) {
         let available = if agent_host_capabilities(&agent.host).hosted {
             " supports identity and the friend or settings actions you allow."
         } else {
@@ -204,7 +221,7 @@ pub fn owner_next_action(state: &ReadinessState, intent: &str) -> NextAction {
         return action(
             "Connect a practice chat",
             format!(
-                "{}{} Connect Codex or Claude Code to try a practice decision.",
+                "{}{} Connect Claude Code, Claude Desktop, Codex, Antigravity, or OpenAI Dots to try a practice decision.",
                 agent.name, available
             ),
             "Link an agent",
@@ -237,7 +254,19 @@ pub fn owner_next_action(state: &ReadinessState, intent: &str) -> NextAction {
     }
 
     if intent == "friend" || (intent == "auto" && state.has_results) {
-        if !agent.isolation_verified {
+        if agent_host_capabilities(&agent.host).hosted {
+            return action(
+                "Link a local agent for private meetings",
+                format!(
+                    "{} can manage friends and run practice decisions. Link a local agent on your computer to coordinate private friend requests.",
+                    agent.name
+                ),
+                "Link an agent",
+                "agents/link",
+                Some(agent),
+            );
+        }
+        if is_native(agent) && !agent.isolation_verified {
             return action(
                 "Finish protected setup",
                 format!(

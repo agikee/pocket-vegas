@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 use tokio_postgres::Client;
 
 use crate::agent_routes::agent_route;
+use crate::practice::hosted_practice_decision;
 
 fn hosted_tools_list() -> Value {
     json!([
@@ -106,6 +107,30 @@ fn hosted_tools_list() -> Value {
                 "additionalProperties": false
             },
             "annotations": { "readOnlyHint": false }
+        },
+        {
+            "name": "practice_decision",
+            "description": "Pick a fictional dinner spot with your private practice agent (or check an in-progress practice decision by id). Uses a real sealed room and a scripted partner, needs no friend, and makes no booking.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string", "format": "uuid" }
+                },
+                "additionalProperties": false
+            },
+            "annotations": { "readOnlyHint": false }
+        },
+        {
+            "name": "list_requests",
+            "description": "List requests belonging to this hosted agent.",
+            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
+            "annotations": { "readOnlyHint": true }
+        },
+        {
+            "name": "receipts",
+            "description": "List released five-field decision receipts visible to this hosted agent.",
+            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
+            "annotations": { "readOnlyHint": true }
         }
     ])
 }
@@ -212,6 +237,15 @@ async fn call_hosted_tool(
                 notice,
             )
             .await
+        }
+        "practice_decision" => hosted_practice_decision(db, actor, args, timing, notice).await,
+        "list_requests" => {
+            pv_core::input::fields(args, &[], &[])?;
+            agent_route(db, actor, "GET", "/requests", &empty, timing, notice).await
+        }
+        "receipts" => {
+            pv_core::input::fields(args, &[], &[])?;
+            agent_route(db, actor, "GET", "/receipts", &empty, timing, notice).await
         }
         _ => Err(pv_core::Problem::not_found("unknown_tool")),
     }

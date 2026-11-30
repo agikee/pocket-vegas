@@ -245,7 +245,7 @@ test('landing walkthrough, two owners, native connector pairing, commands, deleg
 
   // Edit delegate profile fields in Friends -> Edit
   await a.getByText('Add a field by name').click();
-  await a.getByLabel('Field name').fill('cuisine');
+  await a.getByLabel('Field name').fill('neighborhood');
   await a.getByRole('button', { name: 'Add field' }).click();
   await a.getByRole('button', { name: 'Save delegate profile' }).click();
   await a.getByText('Delegate profile saved.').waitFor();
@@ -378,7 +378,15 @@ test('signed-in usability polish: checklist, invite deep link, delegate matrix, 
   await a.getByLabel('Agent name').fill('Cedar');
   await a.getByRole('button', { name: 'Create pairing code' }).click();
   await a.getByRole('dialog').waitFor();
+  assert.equal(await a.locator('.pair-steps .pair-step').count(), 3);
+  assert.match(
+    (await a.locator('#setup-command').textContent()) ?? '',
+    /^curl -fsSL .*\/install\.sh \| sh -s -- setup codex /,
+  );
   await capture(a, 'agents-pairing-1440');
+  await a.locator('.manual-fallback > summary').click();
+  await capture(a, 'agents-pairing-manual-1440');
+  await a.locator('.manual-fallback > summary').click();
 
   const pairingCode = await a.getByLabel('One-time pairing code').inputValue();
   const agentFile = join(stack.dir, 'connector', 'cedar-polish.json');
@@ -396,7 +404,14 @@ test('signed-in usability polish: checklist, invite deep link, delegate matrix, 
   });
   await mcp.callTool('connection_status');
   await a.getByRole('heading', { name: 'Connection verified' }).waitFor({ timeout: 5000 });
+  assert.equal(await a.locator('.readiness-bar .readiness-chip[data-ready="ok"]').first().textContent(), 'MCP verified');
+  assert.match((await a.locator('.readiness-bar').textContent()) ?? '', /Receiving requests/);
   await capture(a, 'agent-manage-1440');
+  await a.setViewportSize({ width: 390, height: 844 });
+  await capture(a, 'agent-manage-390');
+  await a.setViewportSize({ width: 320, height: 680 });
+  await capture(a, 'agent-manage-320');
+  await a.setViewportSize({ width: 1440, height: 900 });
 
   // Verify Desk checklist advanced to "1 of 3" and Copy prompt shows "Copied ✓"
   await a.locator('nav a[href="#desk"]').click();
@@ -444,6 +459,12 @@ test('signed-in usability polish: checklist, invite deep link, delegate matrix, 
 
   // Owner A's #friends tab receives incoming request LIVE via SSE without reload!
   await a.getByRole('button', { name: 'Accept', exact: true }).waitFor({ timeout: 5000 });
+  assert.equal(await a.locator('.incoming-friend input[name="allow-invites"]').isChecked(), true);
+  assert.match(
+    (await a.locator('.incoming-default-note').textContent()) ?? '',
+    /Uses your default sharing rules/,
+  );
+  await capture(a, 'friends-incoming-1440');
   await a.getByRole('button', { name: 'Accept', exact: true }).click();
   await a.getByRole('link', { name: 'Edit' }).waitFor();
 
@@ -456,32 +477,53 @@ test('signed-in usability polish: checklist, invite deep link, delegate matrix, 
   assert.equal(await a.locator('.setup-checklist').count(), 0, 'Checklist must auto-hide once 3/3 complete');
   await capture(a, 'desk-complete-1440');
 
-  // 6. Per-friend delegate matrix live boundary preview + unsaved edit safety on desktop & phone
+  // 6. Per-friend allow-by-default inheritance -> custom restrictions -> reset to defaults!
   await a.locator('nav a[href="#friends"]').click();
   await a.getByRole('link', { name: 'Edit' }).click();
   await a.locator('.delegate-matrix').waitFor();
   assert.equal(
-    await a.locator('[data-profile-summary]').textContent(),
-    'Only your approved option numbers.',
+    await a.locator('.delegate-header .state-label').textContent(),
+    'Using default rules',
   );
-  await a.getByLabel(/Free\/busy availability/).check();
-  await a.getByLabel(/Dining preferences/).check();
-  await a.getByLabel('Daily request limit').fill('12');
+  assert.equal(await a.locator('[data-reset-friend-profile]').count(), 0);
   assert.match(
     (await a.locator('[data-profile-summary]').textContent()) ?? '',
-    /free\/busy availability.*dining preferences/i,
+    /dining preferences.*free\/busy availability/i,
   );
+  await capture(a, 'friend-default-1440');
+
+  // Restrict this friend by unchecking Budget & Free/busy availability
+  await a.getByLabel(/Budget/).uncheck();
+  await a.getByLabel(/Free\/busy availability/).uncheck();
+  await a.getByLabel('Daily request limit').fill('12');
   assert.equal(await a.locator('[data-limit-preview]').textContent(), '12');
-  await capture(a, 'friend-matrix-1440');
   await a.getByRole('button', { name: 'Save delegate profile' }).click();
   await a.getByText('Delegate profile saved.').waitFor();
+  assert.equal(
+    await a.locator('.delegate-header .state-label.custom').textContent(),
+    'Custom restrictions',
+  );
+  assert.equal(await a.locator('[data-reset-friend-profile]').isVisible(), true);
+  await capture(a, 'friend-custom-1440');
 
-  // Phone captures for Friend Detail, Agents, Requests, and Settings (390px + 320px check)
+  // Reset back to default rules in one click
+  await a.locator('[data-reset-friend-profile]').click();
+  await a.getByText('Reset to default sharing rules.').waitFor();
+  assert.equal(
+    await a.locator('.delegate-header .state-label').textContent(),
+    'Using default rules',
+  );
+  assert.equal(await a.getByLabel(/Budget/).isChecked(), true);
+
+  // Phone captures for Friend Detail (default + custom), Pairing modal, Agents, Requests, and Settings (390px + 320px)
   await b.getByRole('link', { name: 'Edit' }).click();
   await b.locator('.delegate-matrix').waitFor();
-  await capture(b, 'friend-matrix-390');
+  await b.getByLabel(/Budget/).uncheck();
+  await b.getByRole('button', { name: 'Save delegate profile' }).click();
+  await b.getByText('Delegate profile saved.').waitFor();
+  await capture(b, 'friend-custom-390');
   await b.setViewportSize({ width: 320, height: 680 });
-  await capture(b, 'friend-matrix-320');
+  await capture(b, 'friend-custom-320');
   await b.setViewportSize({ width: 390, height: 844 });
 
   await a.locator('nav a[href="#agents"]').click();
@@ -496,6 +538,19 @@ test('signed-in usability polish: checklist, invite deep link, delegate matrix, 
   await capture(a, 'agents-link-with-friend-checked-1440');
   await a.getByLabel('Manage permissions for one friend').uncheck();
   assert.equal(await a.locator('[data-access-limits]').isHidden(), true);
+
+  // Phone pairing modal capture (390px + 320px)
+  await b.locator('nav a[href="#agents"]').click();
+  await b.getByRole('link', { name: 'Link an agent', exact: true }).first().click();
+  await b.getByLabel('Agent app').selectOption('claude-desktop');
+  await b.getByRole('button', { name: 'Create pairing code' }).click();
+  await b.getByRole('dialog').waitFor();
+  await capture(b, 'agents-pairing-390');
+  await b.setViewportSize({ width: 320, height: 680 });
+  await capture(b, 'agents-pairing-320');
+  await b.setViewportSize({ width: 390, height: 844 });
+  await b.locator('dialog .close').click();
+
   await b.locator('nav a[href="#agents"]').click();
   await b.getByRole('heading', { name: 'Agents' }).waitFor();
   await capture(b, 'agents-list-390');
@@ -504,18 +559,92 @@ test('signed-in usability polish: checklist, invite deep link, delegate matrix, 
   await b.getByRole('heading', { name: 'Requests' }).waitFor();
   await capture(b, 'requests-390');
 
+  // 7. Settings: Default sharing rules card + External model processing
   await a.locator('nav a[href="#settings"]').click();
   await a.getByRole('heading', { name: 'Settings' }).waitFor();
-  assert.equal(await a.locator('.panel-head .state-label').textContent(), 'On');
+  assert.equal(
+    await a.locator('form[data-op="default-rules"] .panel-head .state-label').textContent(),
+    'Requests on',
+  );
+  assert.equal(
+    await a.locator('form[data-op="consent"] .panel-head .state-label').textContent(),
+    'On',
+  );
   await capture(a, 'settings-1440');
+  await a.locator('form[data-op="default-rules"]').getByLabel(/Budget/).uncheck();
+  await a.locator('form[data-op="default-rules"]').getByText('Add a default field by name').click();
+  await a.locator('form[data-op="default-rules"]').getByLabel('Field name').fill('neighborhood');
+  await a.locator('form[data-op="default-rules"]').getByRole('button', { name: 'Add field' }).click();
+  await a.locator('form[data-op="default-rules"]').getByRole('button', { name: 'Save default rules' }).click();
+  await a.getByText('Default sharing rules saved.').waitFor();
 
   await b.locator('nav a[href="#settings"]').click();
   await b.getByRole('heading', { name: 'Settings' }).waitFor();
   await b.getByLabel('Keep external processing off').check();
   await b.getByRole('button', { name: 'Save preference' }).click();
   await b.getByText('Processing preference saved.').waitFor();
-  assert.equal(await b.locator('.panel-head .state-label').textContent(), 'Off');
+  assert.equal(
+    await b.locator('form[data-op="consent"] .panel-head .state-label').textContent(),
+    'Off',
+  );
   await capture(b, 'settings-390');
+  await b.setViewportSize({ width: 320, height: 680 });
+  await capture(b, 'settings-320');
+  await b.setViewportSize({ width: 390, height: 844 });
+
+  // 8. Verify host-aware Desk checklist for Muse-only owner (never shows unsupported practice prompt)
+  const museCtx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const musePage = await museCtx.newPage();
+  musePage.on('pageerror', (err) => pageErrors.push(err.message));
+  await register(musePage, stack.origin, 'Muse Tester');
+  await musePage.evaluate(async () => {
+    const r = await fetch('/api/v1/agents', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'My Muse', host: 'muse', scopes: ['friends'] }),
+    });
+    if (!r.ok) throw new Error('failed to create muse agent');
+  });
+  // Verify Muse-only desk state by simulating verified Muse via direct DB insert on agent_checks & linked_at
+  const museAgentsResp = await musePage.evaluate(async () => {
+    const r = await fetch('/api/v1/agents');
+    return (await r.json()) as Array<{ id: string }>;
+  });
+  const museId = museAgentsResp[0]!.id;
+  const { execFileSync } = await import('node:child_process');
+  execFileSync(
+    'psql',
+    [
+      '-h',
+      join(stack.dir, 'socket'),
+      '-p',
+      String(stack.pgPort),
+      '-U',
+      'pv_admin',
+      '-d',
+      'pocketvegas',
+      '-v',
+      'ON_ERROR_STOP=1',
+      '-c',
+      `UPDATE pv.agents SET linked_at=now() WHERE id='${museId}'; INSERT INTO pv.agent_checks(agent) VALUES('${museId}');`,
+    ],
+    { stdio: 'pipe' },
+  );
+  await musePage.goto(stack.origin + '/#desk');
+  await musePage.locator('.setup-checklist').waitFor();
+  assert.equal(await musePage.locator('.checklist-count').textContent(), '1 of 3');
+  assert.equal(
+    (await musePage.locator('.setup-checklist').textContent())?.includes(
+      'Pick a dinner spot with the practice agent.',
+    ),
+    false,
+    'Muse-only Desk checklist must not show unsupported practice prompt',
+  );
+  assert.equal(await musePage.locator('.step-actions a[href="#agents/link"]').isVisible(), true);
+  await capture(musePage, 'desk-muse-1440');
+  await musePage.setViewportSize({ width: 390, height: 844 });
+  await capture(musePage, 'desk-muse-390');
+  await museCtx.close();
 
   assert.equal(pageErrors.length, 0, `Unexpected page errors: ${pageErrors.join('; ')}`);
 });
