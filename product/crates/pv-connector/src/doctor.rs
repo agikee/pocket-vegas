@@ -1,0 +1,470 @@
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::process::Command;
+use std::time::Duration;
+
+use reqwest::Client;
+use serde_json::{Value, json};
+
+use crate::client::{agent_api, read_agent_credentials};
+use crate::daemon::daemon_status;
+use crate::error::Result;
+use crate::private_record::{append_extension_path, get_private, home_dir};
+use crate::profile::DelegateSettings;
+
+#[derive(Debug, Clone)]
+pub struct CheckItem {
+    pub name: &'static str,
+    pub status: &'static str,
+    pub detail: String,
+    pub fix: Option<String>,
+}
+
+impl CheckItem {
+    fn ok(name: &'static str, detail: impl Into<String>) -> Self {
+        Self {
+            name,
+            status: "ok",
+            detail: detail.into(),
+            fix: None,
+        }
+    }
+
+    fn warn(name: &'static str, detail: impl Into<String>, fix: impl Into<String>) -> Self {
+        Self {
+            name,
+            status: "warn",
+            detail: detail.into(),
+            fix: Some(fix.into()),
+        }
+    }
+
+    fn fail(name: &'static str, detail: impl Into<String>, fix: impl Into<String>) -> Self {
+        Self {
+            name,
+            status: "fail",
+            detail: detail.into(),
+            fix: Some(fix.into()),
+        }
+    }
+
+    fn to_json(&self) -> Value {
+        json!({
+            "name": self.name,
+            "status": self.status,
+            "detail": self.detail,
+            "fix": self.fix,
+        })
+    }
+}
+
+fn host_registration_summary() -> Vec<&'static str> {
+    let mut found = Vec::new();
+    let Ok(home) = home_dir() else {
+        return found;
+    };
+    let codex_cfg = home.join(".codex").join("config.toml");
+    if fs::read_to_string(&codex_cfg)
+        .map(|s| s.contains("pocketvegas"))
+        .unwrap_or(false)
+    {
+        found.push("codex");
+    }
+    let claude_cfg = home.join(".claude.json");
+    if fs::read_to_string(&claude_cfg)
+        .map(|s| s.contains("pocketvegas"))
+        .unwrap_or(false)
+    {
+        found.push("claude-code");
+    }
+    let desktop_cfg = if cfg!(target_os = "macos") {
+        home.join("Library")
+            .join("Application Support")
+            .join("Claude")
+            .join("claude_desktop_config.json")
+    } else {
+        home.join(".config")
+            .join("Claude")
+            .join("claude_desktop_config.json")
+    };
+    if fs::read_to_string(&desktop_cfg)
+        .map(|s| s.contains("pocketvegas"))
+        .unwrap_or(false)
+    {
+        found.push("claude-desktop");
+    }
+    let agy_cfg = home
+        .join(".gemini")
+        .join("antigravity")
+        .join("mcp_config.json");
+    if fs::read_to_string(&agy_cfg)
+        .map(|s| s.contains("pocketvegas"))
+        .unwrap_or(false)
+    {
+        found.push("antigravity");
+    }
+    found
+}
+
+pub async fn run_doctor(agent_file: &Path) -> Result<Value> {
+    let mut checks: Vec<CheckItem> = Vec::new();
+    let local_version = env!("CARGO_PKG_VERSION");
+
+    // 1. Credential file existence & strict 0600 permissions
+    let creds = match fs::metadata(agent_file) {
+        Ok(meta) => {
+            let mode = meta.permissions().mode() & 0o777;
+            if mode & 0o077 != 0 {
+                checks.push(CheckItem::fail(
+                    "credentials",
+                    format!(
+                        "{} has permissions {:04o} (readable by others)",
+                        agent_file.display(),
+                        mode
+                    ),
+                    format!("chmod 600 {}", agent_file.display()),
+                ));
+                None
+            } else {
+                match read_agent_credentials(agent_file) {
+                    Ok(c) => {
+                        checks.push(CheckItem::ok(
+                            "credentials",
+                            format!(
+                                "Valid owner-only credential for agent {} ({})",
+                                c.agent_id, c.origin
+                            ),
+                        ));
+                        Some(c)
+                    }
+                    Err(e) => {
+                        checks.push(CheckItem::fail(
+                            "credentials",
+                            format!("Invalid credential file: {}", e.message),
+                            "Re-pair this agent from Agents -> Link an agent.".to_string(),
+                        ));
+                        None
+                    }
+                }
+            }
+        }
+        Err(_) => {
+            checks.push(CheckItem::fail(
+                "credentials",
+                format!("No paired credential found at {}", agent_file.display()),
+                "Run `pocketvegas setup <host> <origin> <agent-id>` or set PV_AGENT_FILE."
+                    .to_string(),
+            ));
+            None
+        }
+    };
+
+    // 2. Server health, binary version parity, and authenticated status
+    if let Some(ref c) = creds {
+        let http = Client::builder()
+            .timeout(Duration::from_secs(8))
+            .build()
+            .unwrap_or_else(|_| Client::new());
+
+        match http.get(format!("{}/api/v1/health", c.origin)).send().await {
+            Ok(resp) if resp.status().is_success() => {
+                checks.push(CheckItem::ok(
+                    "server_health",
+                    format!("{} is reachable and healthy", c.origin),
+                ));
+            }
+            Ok(resp) if resp.status().as_u16() == 503 => {
+                match http.get(format!("{}/api/v1/notice", c.origin)).send().await {
+                    Ok(live) if live.status().is_success() => {
+                        checks.push(CheckItem::warn(
+                            "server_health",
+                            format!(
+                                "{} API is reachable, but the room worker is currently degraded (HTTP 503)",
+                                c.origin
+                            ),
+                            "Wait a moment and re-run `pocketvegas doctor`, or check room worker status."
+                                .to_string(),
+                        ));
+                    }
+                    _ => {
+                        checks.push(CheckItem::fail(
+                            "server_health",
+                            format!("{} returned HTTP 503", c.origin),
+                            "Verify the service URL and network/TLS settings (SSL_CERT_FILE for private staging).".to_string(),
+                        ));
+                    }
+                }
+            }
+            Ok(resp) => {
+                checks.push(CheckItem::fail(
+                    "server_health",
+                    format!("{} returned HTTP {}", c.origin, resp.status().as_u16()),
+                    "Verify the service URL and network/TLS settings (SSL_CERT_FILE for private staging).".to_string(),
+                ));
+            }
+            Err(e) => {
+                checks.push(CheckItem::fail(
+                    "server_health",
+                    format!("Could not connect to {}: {e}", c.origin),
+                    "Check internet connectivity, firewall rules, or SSL_CERT_FILE.".to_string(),
+                ));
+            }
+        }
+
+        match http
+            .get(format!("{}/connect/manifest.json", c.origin))
+            .send()
+            .await
+        {
+            Ok(resp) if resp.status().is_success() => {
+                if let Ok(m) = resp.json::<Value>().await {
+                    let srv_ver = m
+                        .get("version")
+                        .and_then(Value::as_str)
+                        .unwrap_or(local_version);
+                    if srv_ver == local_version {
+                        checks.push(CheckItem::ok(
+                            "connector_version",
+                            format!("Connector v{local_version} matches server v{srv_ver}"),
+                        ));
+                    } else {
+                        checks.push(CheckItem::warn(
+                            "connector_version",
+                            format!("Local v{local_version} differs from server v{srv_ver}"),
+                            "Run `pocketvegas update` to download and verify the latest binary."
+                                .to_string(),
+                        ));
+                    }
+                }
+            }
+            _ => {
+                checks.push(CheckItem::warn(
+                    "connector_version",
+                    format!("Connector v{local_version} (server manifest unavailable)"),
+                    "Verify /connect/manifest.json is served on your PocketVegas origin."
+                        .to_string(),
+                ));
+            }
+        }
+
+        match agent_api(agent_file) {
+            Ok(api) => match api.get("/connector/status").await {
+                Ok(st) => {
+                    let name = st.get("name").and_then(Value::as_str).unwrap_or("agent");
+                    checks.push(CheckItem::ok(
+                        "authentication",
+                        format!("Authenticated as '{name}'"),
+                    ));
+                }
+                Err(e) => {
+                    checks.push(CheckItem::fail(
+                        "authentication",
+                        format!("Credential check failed: {}", e.message),
+                        "If this agent was disconnected, create a new pairing under Agents."
+                            .to_string(),
+                    ));
+                }
+            },
+            Err(e) => {
+                checks.push(CheckItem::fail(
+                    "authentication",
+                    e.message,
+                    "Verify agent.json and re-pair if needed.".to_string(),
+                ));
+            }
+        }
+    }
+
+    // 3. MCP host registration check
+    let hosts = host_registration_summary();
+    if hosts.is_empty() {
+        checks.push(CheckItem::warn(
+            "mcp_hosts",
+            "No local MCP host configuration references pocketvegas yet",
+            "Run `pocketvegas setup <codex|claude-code|claude-desktop|antigravity> <origin> <agent-id>`.".to_string(),
+        ));
+    } else {
+        checks.push(CheckItem::ok(
+            "mcp_hosts",
+            format!("Registered in: {}", hosts.join(", ")),
+        ));
+    }
+
+    // 4. Delegate profile configuration
+    let delegate_path = append_extension_path(agent_file, ".delegate.json");
+    if delegate_path.exists() {
+        match get_private::<DelegateSettings>(&delegate_path) {
+            Ok(Some(DelegateSettings::File { path })) => {
+                let src = Path::new(&path);
+                match get_private::<Value>(src) {
+                    Ok(Some(v)) if v.is_object() => {
+                        let count = v.as_object().map_or(0, |m| m.len());
+                        checks.push(CheckItem::ok(
+                            "delegate_profile",
+                            format!("Private JSON profile configured ({count} fields) at {path}"),
+                        ));
+                    }
+                    _ => checks.push(CheckItem::fail(
+                        "delegate_profile",
+                        format!("Profile file unreadable or not 0600 JSON object: {path}"),
+                        format!("Run `chmod 600 {path}` or `pocketvegas init-profile`."),
+                    )),
+                }
+            }
+            Ok(Some(DelegateSettings::Provider { command, .. })) => {
+                if Path::new(&command).is_file() {
+                    checks.push(CheckItem::ok(
+                        "delegate_profile",
+                        format!("Executable delegate provider configured: {command}"),
+                    ));
+                } else {
+                    checks.push(CheckItem::fail(
+                        "delegate_profile",
+                        format!("Delegate provider command missing: {command}"),
+                        "Re-register with `pocketvegas delegate-source`.".to_string(),
+                    ));
+                }
+            }
+            _ => checks.push(CheckItem::warn(
+                "delegate_profile",
+                "Delegate configuration could not be read",
+                "Run `pocketvegas init-profile` to configure a private profile.".to_string(),
+            )),
+        }
+    } else {
+        checks.push(CheckItem::warn(
+            "delegate_profile",
+            "No delegate profile configured (optional fields default to empty)",
+            "Run `pocketvegas init-profile` if you want to allow optional fields for friends."
+                .to_string(),
+        ));
+    }
+
+    // 5. Meeting / calendar configuration
+    let meetings_path = append_extension_path(agent_file, ".meetings").join("profile.json");
+    if meetings_path.exists() {
+        match get_private::<Value>(&meetings_path) {
+            Ok(Some(v)) => {
+                let tz = v.get("timeZone").and_then(Value::as_str).unwrap_or("UTC");
+                let cmd = v
+                    .get("adapter")
+                    .and_then(|a| a.get("command"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                if !cmd.is_empty() && !Path::new(cmd).is_file() {
+                    checks.push(CheckItem::fail(
+                        "calendar",
+                        format!("Calendar adapter executable missing: {cmd}"),
+                        "Re-run `pocketvegas init-calendar` to update the adapter path."
+                            .to_string(),
+                    ));
+                } else {
+                    checks.push(CheckItem::ok(
+                        "calendar",
+                        format!("Meeting availability configured (timeZone: {tz})"),
+                    ));
+                }
+            }
+            _ => checks.push(CheckItem::fail(
+                "calendar",
+                format!(
+                    "Meeting settings unreadable or wrong permissions: {}",
+                    meetings_path.display()
+                ),
+                "Run `pocketvegas init-calendar` to reconfigure.".to_string(),
+            )),
+        }
+    } else {
+        checks.push(CheckItem::warn(
+            "calendar",
+            "No local calendar adapter configured yet",
+            "Run `pocketvegas init-calendar` to enable automatic dinner/meeting availability checks.".to_string(),
+        ));
+    }
+
+    // 6. Background daemon check
+    if creds.is_some()
+        && let Ok(ds) = daemon_status(agent_file)
+    {
+        let installed = ds
+            .get("installed")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let running = ds.get("running").and_then(Value::as_bool).unwrap_or(false);
+        if installed && running {
+            checks.push(CheckItem::ok(
+                "background_daemon",
+                "Background service installed and running",
+            ));
+        } else if installed {
+            checks.push(CheckItem::warn(
+                "background_daemon",
+                "Background service installed but not currently running",
+                "Run `pocketvegas daemon install` to reload it.".to_string(),
+            ));
+        } else {
+            checks.push(CheckItem::warn(
+                "background_daemon",
+                "Background daemon not installed (incoming meetings require `pocketvegas serve`)",
+                "Run `pocketvegas daemon install` to keep the connector running automatically."
+                    .to_string(),
+            ));
+        }
+    }
+
+    // 7. Protected chat isolation check
+    if cfg!(target_os = "linux") {
+        let ok = Command::new("/usr/bin/bwrap")
+            .args(["--unshare-all", "--ro-bind", "/", "/", "true"])
+            .output()
+            .is_ok_and(|o| o.status.success());
+        if ok {
+            checks.push(CheckItem::ok(
+                "protected_chat",
+                "Linux bubblewrap (/usr/bin/bwrap) user-namespace isolation ready",
+            ));
+        } else {
+            checks.push(CheckItem::warn(
+                "protected_chat",
+                "Linux bubblewrap not ready for `pocketvegas protected-chat`",
+                "Install bubblewrap (`sudo apt install bubblewrap`) and enable unprivileged user namespaces.".to_string(),
+            ));
+        }
+    } else {
+        checks.push(CheckItem::ok(
+            "protected_chat",
+            "macOS host (local MCP isolation uses chat-scoped tokens; Linux hosts also support bubblewrap)",
+        ));
+    }
+
+    let ok_all = checks.iter().all(|c| c.status != "fail");
+    Ok(json!({
+        "ok": ok_all,
+        "version": local_version,
+        "checks": checks.iter().map(CheckItem::to_json).collect::<Vec<_>>(),
+    }))
+}
+
+pub fn format_doctor_report(report: &Value) -> String {
+    let mut lines = Vec::new();
+    let ver = report.get("version").and_then(Value::as_str).unwrap_or("?");
+    lines.push(format!("PocketVegas Doctor (v{ver})"));
+    if let Some(arr) = report.get("checks").and_then(Value::as_array) {
+        for item in arr {
+            let st = item.get("status").and_then(Value::as_str).unwrap_or("?");
+            let badge = match st {
+                "ok" => "[OK]  ",
+                "warn" => "[WARN]",
+                _ => "[FAIL]",
+            };
+            let name = item.get("name").and_then(Value::as_str).unwrap_or("");
+            let detail = item.get("detail").and_then(Value::as_str).unwrap_or("");
+            lines.push(format!("{badge} {name}: {detail}"));
+            if let Some(fix) = item.get("fix").and_then(Value::as_str) {
+                lines.push(format!("       Fix: {fix}"));
+            }
+        }
+    }
+    lines.join("\n")
+}

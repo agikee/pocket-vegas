@@ -3,6 +3,7 @@ mod seat;
 
 use std::io::{self, BufRead, Write};
 use std::process;
+use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
@@ -18,8 +19,12 @@ fn write_msg(out: &mut impl Write, msg: &GuestToSupervisor) -> io::Result<()> {
 }
 
 fn run_selftest() -> i32 {
-    if let Err(e) = sandbox::install_sandbox() {
-        eprintln!("sandbox install failed: {e}");
+    if let Err(e) = sandbox::install_pre_thread_hardening() {
+        eprintln!("pre-thread sandbox install failed: {e}");
+        return 2;
+    }
+    if let Err(e) = sandbox::install_seccomp_allowlist() {
+        eprintln!("seccomp allowlist install failed: {e}");
         return 2;
     }
     for (k, _) in std::env::vars() {
@@ -36,29 +41,60 @@ fn run_selftest() -> i32 {
     #[cfg(target_os = "linux")]
     {
         if std::fs::read_to_string("/etc/hostname").is_ok() {
-            eprintln!("filesystem read unexpectedly succeeded under Landlock");
+            eprintln!("filesystem read unexpectedly succeeded under Landlock/seccomp");
             return 5;
         }
+    }
+    if sandbox::current_rss_bytes() == 0 {
+        eprintln!("rss check failed");
+        return 6;
     }
     println!("Guest sandbox self-test passed.");
     0
 }
 
 fn main() {
-    let selftest = std::env::args().nth(1).as_deref() == Some("--selftest");
-    if selftest {
-        process::exit(run_selftest());
+    match std::env::args().nth(1).as_deref() {
+        Some("--selftest") => process::exit(run_selftest()),
+        #[cfg(target_os = "linux")]
+        Some("--selftest-seccomp-kill") => {
+            if sandbox::install_pre_thread_hardening().is_err()
+                || sandbox::install_seccomp_allowlist().is_err()
+            {
+                process::exit(2);
+            }
+            let _ = sandbox::probe_disallowed_syscall();
+            // Reaching this line means the default-kill seccomp rule did not fire.
+            process::exit(99);
+        }
+        _ => {}
     }
 
-    if sandbox::install_sandbox().is_err() {
+    // 1. Install process-wide hardening (RLIMIT_CORE=0, PT_DENY_ATTACH / PR_SET_DUMPABLE=0,
+    //    PR_SET_NO_NEW_PRIVS, Landlock) BEFORE spawning the watchdog thread so the watchdog
+    //    inherits every restriction.
+    if sandbox::install_pre_thread_hardening().is_err() {
         process::exit(1);
     }
 
-    // Hard guest lifetime watchdog independent of supervisor responsiveness.
-    thread::spawn(|| {
-        thread::sleep(Duration::from_millis(ROOM_LIFETIME_MS));
+    // 2. Spawn the hard guest lifetime watchdog and wait until its thread initialization is
+    //    complete so the strict seccomp allowlist does not need to allow clone/clone3/fork.
+    let (ready_tx, ready_rx) = mpsc::sync_channel::<()>(0);
+    let (_stop_tx, stop_rx) = mpsc::channel::<()>();
+    thread::spawn(move || {
+        let _ = ready_tx.send(());
+        let _ = stop_rx.recv_timeout(Duration::from_millis(ROOM_LIFETIME_MS));
         process::exit(1);
     });
+    if ready_rx.recv().is_err() {
+        process::exit(1);
+    }
+
+    // 3. Install the strict seccomp-BPF syscall allowlist (default KILL_PROCESS) across ALL
+    //    threads via SECCOMP_FILTER_FLAG_TSYNC before reading any room input.
+    if sandbox::install_seccomp_allowlist().is_err() {
+        process::exit(1);
+    }
 
     let stdin = io::stdin();
     let stdout = io::stdout();

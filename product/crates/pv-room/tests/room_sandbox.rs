@@ -161,6 +161,22 @@ fn guest_sandbox_selftest_enforces_isolation() {
         String::from_utf8_lossy(&out.stderr)
     );
     assert!(String::from_utf8_lossy(&out.stdout).contains("Guest sandbox self-test passed."));
+
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        let kill_out = Command::new(&guest_bin)
+            .arg("--selftest-seccomp-kill")
+            .env_clear()
+            .output()
+            .unwrap();
+        assert_eq!(
+            kill_out.status.signal(),
+            Some(31),
+            "expected SIGSYS (31) from strict seccomp allowlist, got {:?}",
+            kill_out.status
+        );
+    }
 }
 
 #[tokio::test]

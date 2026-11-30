@@ -54,7 +54,7 @@ import {
   stateLabel,
   supportsAction,
 } from './onboarding.ts';
-import { requestsPage, commandFields, syncFriends, meetingStatus } from './requests.ts';
+import { requestsPage, commandFields, syncFriends, meetingStatus, formatCountdown } from './requests.ts';
 import { agentHostCapabilities } from './readiness.ts';
 import { receiptAdvice } from './decision-help.ts';
 
@@ -102,10 +102,62 @@ let generation = 0;
 let activeCommand: string | null = null;
 let polling = false;
 let openDotsAfterLogin = false;
+let pendingPostAuthRoute: string | null = null;
 let signupDraft: SignupDraft | null = null;
 let verificationToken: string | null = null;
 let emailRequest: EmailRequestState | null = null;
 let resendTimer: ReturnType<typeof setTimeout> | undefined;
+let eventStream: EventSource | null = null;
+let sseConnected = false;
+let countdownTimer: ReturnType<typeof setInterval> | undefined;
+const copyResetTimers = new WeakMap<HTMLElement, ReturnType<typeof setTimeout>>();
+
+function postAuthRoute(fallback = 'desk'): string {
+  const dest = pendingPostAuthRoute || (openDotsAfterLogin ? 'agents/link/dots' : fallback);
+  pendingPostAuthRoute = null;
+  openDotsAfterLogin = false;
+  return dest;
+}
+
+function parseInviteHandle(section: string | undefined, rawHandle: string | undefined): string | null {
+  if (section !== 'add' || !rawHandle) return null;
+  const cleaned = decodeURIComponent(rawHandle).trim().replace(/^@+/, '');
+  return /^[a-z][a-z0-9_]{2,39}$/i.test(cleaned) ? cleaned : null;
+}
+
+function syncCountdowns(): void {
+  if (document.hidden) return;
+  const nodes = document.querySelectorAll<HTMLElement>('[data-release-at]');
+  if (!nodes.length) {
+    if (countdownTimer) {
+      clearInterval(countdownTimer);
+      countdownTimer = undefined;
+    }
+    return;
+  }
+  const now = Date.now();
+  for (const node of nodes) {
+    const target = node.querySelector<HTMLElement>('[data-countdown-text]');
+    if (!target) continue;
+    const nextText = formatCountdown(node.dataset.releaseAt, now);
+    if (target.textContent !== nextText) target.textContent = nextText;
+  }
+}
+
+function ensureCountdownTimer(): void {
+  const hasCountdowns = Boolean(document.querySelector('[data-release-at]'));
+  if (!hasCountdowns) {
+    if (countdownTimer) {
+      clearInterval(countdownTimer);
+      countdownTimer = undefined;
+    }
+    return;
+  }
+  syncCountdowns();
+  if (!countdownTimer) {
+    countdownTimer = setInterval(syncCountdowns, 1000);
+  }
+}
 
 function policyVersions(notice: Notice): string {
   return JSON.stringify([notice.termsVersion, notice.privacyVersion, notice.version]);
@@ -196,7 +248,9 @@ async function loadDecisions(previous: AppState = {}): Promise<LoadedDecisions> 
         m.id === old.id &&
         m.status === old.status &&
         m.friend === old.friend &&
-        m.direction === old.direction
+        m.direction === old.direction &&
+        (m.releaseAt ?? null) === (old.releaseAt ?? null) &&
+        (m.expiresAt ?? null) === (old.expiresAt ?? null)
       );
     });
 
@@ -333,9 +387,14 @@ async function render(focus = false): Promise<void> {
     setIdentity(me);
     const reqLink = document.querySelector<HTMLElement>('.nav a[href="#requests"]');
     if (reqLink) reqLink.hidden = onboarding;
-    if (me && !onboarding && !updatesStarted) {
-      startUpdates();
-      updatesStarted = true;
+    if (me) {
+      if (!updatesStarted) {
+        startUpdates();
+        updatesStarted = true;
+      }
+      startEventStream();
+    } else {
+      stopEventStream();
     }
     const home = !me && view === 'home';
     main.classList.toggle('landing', home);
@@ -381,6 +440,8 @@ async function render(focus = false): Promise<void> {
       if (section === 'privacy') restoredFocus = $opt('policy-privacy');
     } else if (!me) {
       if (view === 'agents' && id === 'link' && host === 'dots') openDotsAfterLogin = true;
+      const inviteHandle = view === 'friends' ? parseInviteHandle(id, host) : null;
+      if (inviteHandle) pendingPostAuthRoute = 'friends/add/@' + inviteHandle;
       view = view === 'login' ? 'login' : 'signup';
       if (view === 'signup' && destination !== 'signup') history.replaceState(null, '', '#signup');
       const feedback: Record<string, string> = {
@@ -462,8 +523,20 @@ async function render(focus = false): Promise<void> {
       const signed = asSignedIn(state)!;
       if (view === 'signup' || view === 'login') view = 'desk';
       if (view === 'desk') main.innerHTML = desk(signed);
-      else if (view === 'friends') main.innerHTML = friendsPage(signed);
-      else if (view === 'friend') main.innerHTML = friendDetail(signed, id);
+      else if (view === 'friends') {
+        main.innerHTML = friendsPage(signed);
+        const inviteHandle = parseInviteHandle(id, host);
+        if (inviteHandle) {
+          const findForm = main.querySelector<HTMLFormElement>('form[data-op="find-friend"]');
+          const queryInput = findForm ? formInput(findForm, 'query') : null;
+          if (findForm && queryInput) {
+            const handleQuery = '@' + inviteHandle;
+            queryInput.value = handleQuery;
+            restoredFocus = queryInput;
+            void lookupFriendHandle(findForm, handleQuery);
+          }
+        }
+      } else if (view === 'friend') main.innerHTML = friendDetail(signed, id);
       else if (view === 'agents' || view === 'agent') {
         const linking = view === 'agents' && id === 'link';
         main.innerHTML = agentsPage(
@@ -515,6 +588,7 @@ async function render(focus = false): Promise<void> {
       restoredFocus.focus();
       if (view === 'terms' || home) restoredFocus.scrollIntoView({ block: 'start' });
     }
+    ensureCountdownTimer();
   } catch (e) {
     if (stamp === generation) {
       state = {};
@@ -865,6 +939,38 @@ function selectedProfileFields(form: HTMLFormElement): string[] {
 function updateProfilePreview(form: HTMLFormElement): void {
   const summary = form.querySelector<HTMLElement>('[data-profile-summary]');
   if (summary) summary.textContent = profileSummary(selectedProfileFields(form));
+  const limitEl = form.querySelector<HTMLElement>('[data-limit-preview]');
+  const limitInput = formInput(form, 'dailyLimit');
+  if (limitEl && limitInput) {
+    const num = Number(limitInput.value);
+    if (Number.isFinite(num) && num >= 1 && num <= 256) {
+      limitEl.textContent = String(Math.trunc(num));
+    }
+  }
+}
+
+async function lookupFriendHandle(form: HTMLFormElement, query: string): Promise<void> {
+  let person: PeerInfo;
+  try {
+    person = await api<PeerInfo>('/people/lookup', 'POST', { handle: query });
+  } catch (e) {
+    const queryInput = formInput(form, 'query');
+    if (!form.isConnected || queryInput?.value.trim() !== query) return;
+    if (e instanceof Error && e.message === 'not_found') {
+      const matchEl = $opt('person-match');
+      if (matchEl) {
+        matchEl.textContent = 'No other person found. Check the full handle with your friend.';
+      }
+      return;
+    }
+    throw e;
+  }
+  const queryInput = formInput(form, 'query');
+  const signed = asSignedIn(state);
+  if (form.isConnected && queryInput?.value.trim() === query && signed) {
+    const matchEl = $opt('person-match');
+    if (matchEl) matchEl.innerHTML = personMatch(person, signed);
+  }
 }
 
 function addProfileField(form: HTMLFormElement): boolean {
@@ -919,6 +1025,8 @@ document.addEventListener('input', (event) => {
         input.checked = false;
         announce('Choose up to 12 fields.');
       }
+      updateProfilePreview(form);
+    } else if (input instanceof HTMLInputElement && input.name === 'dailyLimit') {
       updateProfilePreview(form);
     }
   }
@@ -1096,8 +1204,7 @@ document.addEventListener('submit', async (event) => {
         throw error;
       }
       forgetSignup();
-      go(completed.destination || (openDotsAfterLogin ? 'agents/link/dots' : 'desk'));
-      openDotsAfterLogin = false;
+      go(completed.destination || postAuthRoute('desk'));
       return;
     }
     if (op === 'google-link') {
@@ -1105,14 +1212,12 @@ document.addEventListener('submit', async (event) => {
         password: val('password'),
         draftId: form.dataset.googleDraft,
       });
-      go(completed.destination);
-      openDotsAfterLogin = false;
+      go(completed.destination || postAuthRoute('desk'));
       return;
     }
     if (op === 'login') {
       await api('/login', 'POST', { email: val('email'), password: val('password') });
-      go(openDotsAfterLogin ? 'agents/link/dots' : 'desk');
-      openDotsAfterLogin = false;
+      go(postAuthRoute('desk'));
       return;
     }
     if (op === 'find-friend') {
@@ -1121,28 +1226,7 @@ document.addEventListener('submit', async (event) => {
         await api('/friends', 'POST', { shareCode: query });
         announce('Friend request saved.');
       } else {
-        let person: PeerInfo;
-        try {
-          person = await api<PeerInfo>('/people/lookup', 'POST', { handle: query });
-        } catch (e) {
-          const queryInput = formInput(form, 'query');
-          if (!form.isConnected || queryInput?.value.trim() !== query) return;
-          if (e instanceof Error && e.message === 'not_found') {
-            const matchEl = $opt('person-match');
-            if (matchEl) {
-              matchEl.textContent =
-                'No other person found. Check the full handle with your friend.';
-            }
-            return;
-          }
-          throw e;
-        }
-        const queryInput = formInput(form, 'query');
-        const signed = asSignedIn(state);
-        if (form.isConnected && queryInput?.value.trim() === query && signed) {
-          const matchEl = $opt('person-match');
-          if (matchEl) matchEl.innerHTML = personMatch(person, signed);
-        }
+        await lookupFriendHandle(form, query);
         return;
       }
     }
@@ -1341,7 +1425,22 @@ document.addEventListener('click', async (event) => {
           : (question?.textContent ?? input.textContent ?? '');
       try {
         await navigator.clipboard.writeText(copyVal + reference);
-        el.textContent = 'Copied';
+        if (!el.dataset.copyLabel) {
+          el.dataset.copyLabel = el.textContent?.trim() || 'Copy';
+        }
+        el.dataset.copied = 'true';
+        el.textContent = 'Copied ✓';
+        const prev = copyResetTimers.get(el);
+        if (prev) clearTimeout(prev);
+        copyResetTimers.set(
+          el,
+          setTimeout(() => {
+            if (el.isConnected && el.dataset.copyLabel) {
+              el.textContent = el.dataset.copyLabel;
+              delete el.dataset.copied;
+            }
+          }, 2200),
+        );
         announce('Copied to clipboard.');
       } catch {
         if (reference && !input.querySelector('.manual-reference')) {
@@ -1455,6 +1554,7 @@ document.addEventListener('click', async (event) => {
     }
     if (el.matches('.close')) $<HTMLDialogElement>('overlay').close();
     if (el.matches('[data-logout]')) {
+      stopEventStream();
       await api('/logout', 'POST', {});
       activeCommand = null;
       go('login');
@@ -1659,18 +1759,25 @@ async function refreshAgentReceipt(): Promise<void> {
   }
 }
 
+function canQuietlyPatch(): boolean {
+  if (!state.me || document.hidden || document.querySelector('dialog[open]') || $('main').hasAttribute('aria-busy')) {
+    return false;
+  }
+  return !document.querySelector('form[data-edited="true"]');
+}
+
+function preserveChecklistOpen(currentRoot: Element, freshRoot: Element): void {
+  const prevChecklist = currentRoot.querySelector<HTMLDetailsElement>('.setup-checklist');
+  const nextChecklist = freshRoot.querySelector<HTMLDetailsElement>('.setup-checklist');
+  if (prevChecklist && nextChecklist) {
+    nextChecklist.open = prevChecklist.open;
+  }
+}
+
 async function refreshRequests(): Promise<boolean | undefined> {
   const [rawView, id] = route();
   const view = rawView || 'desk';
-  if (
-    polling ||
-    !state.me ||
-    !['desk', 'requests'].includes(view) ||
-    id ||
-    document.hidden ||
-    document.querySelector('dialog[open]') ||
-    $('main').hasAttribute('aria-busy')
-  ) {
+  if (polling || !['desk', 'requests'].includes(view) || id || !canQuietlyPatch()) {
     return;
   }
   const stamp = generation;
@@ -1678,7 +1785,7 @@ async function refreshRequests(): Promise<boolean | undefined> {
   try {
     const decisions = await loadDecisions(state);
     const { requests, receipts, meetings } = decisions;
-    if (stamp !== generation || document.querySelector('dialog[open]')) return;
+    if (stamp !== generation || !canQuietlyPatch()) return;
     if (
       requests === state.requests &&
       receipts === state.receipts &&
@@ -1706,6 +1813,7 @@ async function refreshRequests(): Promise<boolean | undefined> {
     const fresh = template.content.querySelector<HTMLElement>(selector);
     if (!current || !fresh) return;
     const focused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    preserveChecklistOpen(current, fresh);
     for (const summary of current.querySelectorAll<HTMLElement>('details[open] > [data-chat-choice]')) {
       const choiceId = summary.dataset.chatChoice ?? '';
       const copy = fresh.querySelector<HTMLElement>(
@@ -1731,6 +1839,7 @@ async function refreshRequests(): Promise<boolean | undefined> {
         }
       }
     }
+    ensureCountdownTimer();
     if (arrived.length) {
       announce(
         arrived.length === 1
@@ -1765,9 +1874,10 @@ async function refreshRequests(): Promise<boolean | undefined> {
 }
 
 async function refreshFriendship(): Promise<boolean | undefined> {
-  const [view, id] = route();
+  const [rawView, id] = route();
+  const view = rawView || 'desk';
   if (
-    !['friends', 'friend'].includes(view ?? '') ||
+    !['friends', 'friend', 'desk'].includes(view) ||
     !state.me ||
     polling ||
     document.hidden ||
@@ -1782,7 +1892,7 @@ async function refreshFriendship(): Promise<boolean | undefined> {
     const friends = await api<Friend[]>('/friends');
     if (
       stamp !== generation ||
-      location.hash.slice(1).split('/')[0] !== view ||
+      (location.hash.slice(1).split('/')[0] || 'desk') !== view ||
       document.querySelector('dialog[open]')
     ) {
       return;
@@ -1793,7 +1903,23 @@ async function refreshFriendship(): Promise<boolean | undefined> {
     const signed = asSignedIn(state);
     if (!signed) return;
     const fresh = document.createElement('template');
-    if (view === 'friends') {
+    if (view === 'desk') {
+      fresh.innerHTML = desk(signed);
+      const curFriends = $('main').querySelector<HTMLElement>('.desk-friends');
+      const nextFriends = fresh.content.querySelector<HTMLElement>('.desk-friends');
+      const focused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      if (curFriends && nextFriends) curFriends.replaceWith(nextFriends);
+      const curPair = $('main').querySelector<HTMLElement>('.receipt-section');
+      const nextPair = fresh.content.querySelector<HTMLElement>('.receipt-section');
+      if (curPair && nextPair) {
+        preserveChecklistOpen(curPair, nextPair);
+        curPair.replaceWith(nextPair);
+      }
+      ensureCountdownTimer();
+      if (focused?.isConnected && focused !== document.body) {
+        focused.focus({ preventScroll: true });
+      }
+    } else if (view === 'friends') {
       fresh.innerHTML = friendsPage(signed);
       const list = $opt<HTMLElement>('friend-list');
       const next = fresh.content.querySelector<HTMLElement>('#friend-list');
@@ -1844,15 +1970,118 @@ async function refreshFriendship(): Promise<boolean | undefined> {
   }
 }
 
+async function refreshAgentsLive(): Promise<boolean | undefined> {
+  const [rawView, id] = route();
+  const view = rawView || 'desk';
+  if (polling || !canQuietlyPatch()) return;
+  const stamp = generation;
+  polling = true;
+  try {
+    const agents = await api<Agent[]>('/agents');
+    if (stamp !== generation || !canQuietlyPatch()) return;
+    if (JSON.stringify(agents) === JSON.stringify(state.agents)) return false;
+    const newlyVerified = agents.find(
+      (a) => a.verifiedAt && !state.agents?.some((old) => old.id === a.id && old.verifiedAt),
+    );
+    state = { ...state, agents };
+    const signed = asSignedIn(state);
+    if (!signed) return;
+    if (view === 'agent' && id) {
+      const agent = agents.find((a) => a.id === id);
+      if (agent) refreshConnectionPanel(agent);
+    } else if (view === 'agents' && !id) {
+      const template = document.createElement('template');
+      template.innerHTML = agentsPage(signed, null, false);
+      const curCol = $('main').querySelector<HTMLElement>('.columns > section');
+      const nextCol = template.content.querySelector<HTMLElement>('.columns > section');
+      if (curCol && nextCol) curCol.replaceWith(nextCol);
+    } else if (view === 'desk') {
+      const template = document.createElement('template');
+      template.innerHTML = desk(signed);
+      const curPair = $('main').querySelector<HTMLElement>('.receipt-section');
+      const nextPair = template.content.querySelector<HTMLElement>('.receipt-section');
+      if (curPair && nextPair) {
+        preserveChecklistOpen(curPair, nextPair);
+        curPair.replaceWith(nextPair);
+        ensureCountdownTimer();
+      }
+    }
+    if (newlyVerified) {
+      announce('Connection verified for ' + newlyVerified.name + '.');
+    }
+    return true;
+  } catch (error) {
+    if ((error as ApiError).status === 401) void render();
+    return undefined;
+  } finally {
+    polling = false;
+  }
+}
+
+function stopEventStream(): void {
+  if (eventStream) {
+    eventStream.close();
+    eventStream = null;
+  }
+  sseConnected = false;
+}
+
+function handleOwnerEvent(kind: string): void {
+  if (!state.me) return;
+  if (kind === 'friends' || kind === 'friend' || kind === 'grant') {
+    void refreshFriendship();
+  } else if (kind === 'agents' || kind === 'agent') {
+    void refreshAgentsLive();
+  } else if (kind === 'requests' || kind === 'request' || kind === 'receipts' || kind === 'receipt') {
+    if (!pilot()) {
+      void refreshRequests();
+      void refreshAgentReceipt();
+    }
+  } else if (kind === 'all') {
+    void refreshVisibleView();
+  }
+}
+
+function startEventStream(): void {
+  if (eventStream || typeof EventSource === 'undefined' || !state.me) return;
+  const es = new EventSource('/api/v1/events');
+  eventStream = es;
+  es.addEventListener('open', () => {
+    sseConnected = true;
+  });
+  es.addEventListener('change', (ev: MessageEvent) => {
+    try {
+      const payload = JSON.parse(String(ev.data)) as { kind?: string };
+      if (payload.kind) handleOwnerEvent(payload.kind);
+    } catch {
+      // Ignore malformed notification frames
+    }
+  });
+  es.addEventListener('error', () => {
+    sseConnected = false;
+    if (es.readyState === EventSource.CLOSED) {
+      if (eventStream === es) eventStream = null;
+    }
+  });
+}
+
 function refreshVisibleView(): Promise<boolean | undefined> {
-  const [view] = route();
-  return ['friends', 'friend'].includes(view ?? '') ? refreshFriendship() : refreshRequests();
+  const [rawView] = route();
+  const view = rawView || 'desk';
+  if (['friends', 'friend'].includes(view)) return refreshFriendship();
+  if (['agents', 'agent'].includes(view)) return refreshAgentsLive();
+  if (pilot()) return refreshFriendship();
+  return refreshRequests();
 }
 
 let idleDelay = 1200;
 async function scheduleRefresh(): Promise<void> {
-  const changed = await refreshVisibleView();
-  idleDelay = changed ? 1200 : Math.min(5000, idleDelay * 1.4);
+  if (!sseConnected) {
+    const changed = await refreshVisibleView();
+    idleDelay = changed ? 1200 : Math.min(5000, idleDelay * 1.4);
+  } else {
+    idleDelay = 30000;
+  }
   setTimeout(() => {
     void scheduleRefresh();
   }, idleDelay * (0.8 + Math.random() * 0.4));
@@ -1860,15 +2089,19 @@ async function scheduleRefresh(): Promise<void> {
 
 function startUpdates(): void {
   setInterval(() => {
-    void watchConnection();
+    if (!sseConnected) void watchConnection();
   }, 3000);
   setInterval(() => {
-    if (!document.hidden) void refreshAgentReceipt();
+    if (!document.hidden && !sseConnected) void refreshAgentReceipt();
   }, 1500);
   document.addEventListener('visibilitychange', () => {
-    void refreshVisibleView();
+    if (!document.hidden) {
+      syncCountdowns();
+      void refreshVisibleView();
+    }
   });
   window.addEventListener('focus', () => {
+    syncCountdowns();
     void refreshVisibleView();
   });
   setTimeout(() => {

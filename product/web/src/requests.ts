@@ -1,7 +1,36 @@
 import type { Friend, MeetingRow, RequestRow, SignedInState } from './types.ts';
 import { hosted, nextActionPanel } from './onboarding.ts';
-import { receiptLine, h, link, heading, empty, submit, friendLabel } from './ui.ts';
+import { receiptLine, h, icon, link, heading, empty, submit, friendLabel } from './ui.ts';
 import { meetingAdvice } from './decision-help.ts';
+
+export function formatCountdown(releaseAt: string | null | undefined, nowMs = Date.now()): string {
+  if (!releaseAt) return 'Awaiting release';
+  const target = Date.parse(releaseAt);
+  if (Number.isNaN(target)) return 'Awaiting release';
+  const diff = Math.ceil((target - nowMs) / 1000);
+  if (diff <= 0) return 'Releasing decision…';
+  if (diff >= 60) {
+    const mins = Math.floor(diff / 60);
+    const secs = diff % 60;
+    return 'Decision releases in ' + mins + 'm ' + secs + 's';
+  }
+  return 'Decision releases in ' + diff + 's';
+}
+
+export function countdownMarkup(releaseAt: string | null | undefined): string {
+  if (!releaseAt || Number.isNaN(Date.parse(releaseAt))) {
+    return '<p class="note">Awaiting release</p>';
+  }
+  return (
+    '<p class="countdown" data-release-at="' +
+    h(releaseAt) +
+    '">' +
+    icon('clock') +
+    '<span data-countdown-text>' +
+    h(formatCountdown(releaseAt)) +
+    '</span></p>'
+  );
+}
 
 export function commandFields(s: SignedInState, agentId: string): string {
   const agent = s.agents.find((a) => a.id === agentId);
@@ -80,41 +109,77 @@ function agentPanel(s: SignedInState): string {
   );
 }
 
+function pendingExpiryNote(expiresAt: string | null | undefined): string {
+  if (!expiresAt) return 'Awaiting reply';
+  const target = Date.parse(expiresAt);
+  if (Number.isNaN(target)) return 'Awaiting reply';
+  const mins = Math.ceil((target - Date.now()) / 60000);
+  if (mins > 0 && mins <= 10) {
+    return 'Waiting for reply · expires in ' + mins + 'm';
+  }
+  return 'Awaiting reply';
+}
+
 function requestCard(r: RequestRow): string {
-  const detail =
-    '<p>Proposal <code class="share-code">' +
-    h(r.proposal) +
-    '</code></p><p class="note">' +
+  const statusBadge =
+    r.status === 'approved'
+      ? 'Awaiting release'
+      : r.direction === 'received'
+        ? 'Incoming'
+        : 'Sent for approval';
+  const timing =
+    r.status === 'approved'
+      ? countdownMarkup(r.releaseAt)
+      : r.status === 'pending' && r.direction !== 'received'
+        ? '<p class="note">' + h(pendingExpiryNote(r.expiresAt)) + '</p>'
+        : '';
+  const meta =
+    '<p class="request-meta">' +
     r.optionCount +
     ' numbered option' +
     (r.optionCount === 1 ? '' : 's') +
-    '</p>';
+    ' · Proposal <code class="share-code">' +
+    h(r.proposal) +
+    '</code></p>';
   let actions = '';
   if (r.status === 'pending' && r.direction === 'received') {
+    const reqIdEl = 'req-id-' + r.id.replace(/[^a-zA-Z0-9_-]/g, '');
     actions =
-      '<p>Review and answer in your agent’s own app.</p>' +
+      '<p class="note">Review and answer in your agent’s own app.</p>' +
       '<details class="request-details"><summary data-chat-choice="' +
       h(r.id) +
       '">Receive in a dedicated chat</summary><p>Use this request ID when starting the connector for the receiving chat. That chat can then review this invitation.</p>' +
-      '<p>Request ID <code>' +
+      '<div class="share-code-row"><code id="' +
+      h(reqIdEl) +
+      '">' +
       h(r.id) +
-      '</code></p></details><button class="secondary" data-decline="' +
-      r.id +
-      '">Decline</button>';
+      '</code><button type="button" class="text-button" data-copy-setup="' +
+      h(reqIdEl) +
+      '">Copy ID</button></div></details><div class="request-actions"><button class="secondary" data-decline="' +
+      h(r.id) +
+      '">Decline</button></div>';
   } else if (r.status === 'pending' || r.status === 'approved') {
     actions =
-      '<p class="note">' +
-      (r.status === 'approved' ? 'Awaiting release' : 'Sent for approval') +
-      '</p><button class="text-button" data-withdraw="' +
-      r.id +
-      '">Withdraw</button>';
+      '<div class="request-actions"><button class="text-button" data-withdraw="' +
+      h(r.id) +
+      '">Withdraw</button></div>';
   }
-  return '<article class="request-panel"><h3>' + h(r.friend) + '</h3>' + detail + actions + '</article>';
+  return (
+    '<article class="request-panel"><div class="request-head"><h3>' +
+    h(r.friend) +
+    '</h3><span class="request-status">' +
+    h(statusBadge) +
+    '</span></div>' +
+    timing +
+    meta +
+    actions +
+    '</article>'
+  );
 }
 
 const meetingStates: Record<string, readonly [string, string]> = {
-  pending: ['Pending', 'Waiting for the receiving agent to answer.'],
-  deciding: ['Awaiting result', 'The receiving agent answered. The decision is pending release.'],
+  pending: ['Pending', 'Waiting for the receiving agent to answer. Check this request in the same chat.'],
+  deciding: ['Awaiting result', 'The receiving agent answered.'],
   agreed: ['Agreed', 'Both agents agreed. An invitation has yet to be confirmed.'],
   booked: ['Booked', 'The sending agent confirmed the invitation with its provider.'],
   declined: ['Declined', 'This request ended without an agreement.'],
@@ -139,11 +204,16 @@ export function meetingList(
   const rows = items
     .map((m) => {
       const detail =
-        m.findTime && m.status === 'agreed'
-          ? 'Ask your agent for the time in your time zone.'
-          : meetingAdvice(m.status, Boolean(m.findTime)) ||
-            meetingStates[m.status]?.[1] ||
-            'Check again for an update.';
+        m.status === 'pending'
+          ? meetingStates.pending![1]
+          : m.status === 'deciding'
+            ? meetingStates.deciding![1]
+            : m.findTime && m.status === 'agreed'
+              ? 'Ask your agent for the time in your time zone.'
+              : meetingAdvice(m.status, Boolean(m.findTime)) ||
+                meetingStates[m.status]?.[1] ||
+                'Check again for an update.';
+      const countdown = m.status === 'deciding' ? countdownMarkup(m.releaseAt) : '';
       let action = '';
       if (
         !latest &&
@@ -167,6 +237,7 @@ export function meetingList(
         '</h3></div><p class="note">' +
         h(detail) +
         '</p>' +
+        countdown +
         action +
         '</article>'
       );

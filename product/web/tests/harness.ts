@@ -52,6 +52,9 @@ export interface StartOptions {
   mode?: 'full' | 'onboarding';
   withEmail?: boolean;
   requireInvite?: boolean;
+  withDecisionWorker?: boolean;
+  decisionSeconds?: number;
+  releaseSeconds?: number;
 }
 
 export async function startStack(t: TestContext, opts: StartOptions = {}): Promise<RunningStack> {
@@ -156,6 +159,29 @@ export async function startStack(t: TestContext, opts: StartOptions = {}): Promi
     apiEnv.PV_REQUIRE_EMAIL_VERIFICATION = 'true';
     apiEnv.PV_RESEND_ENDPOINT = resendEndpoint;
   }
+  if (opts.decisionSeconds !== undefined) {
+    apiEnv.PV_TEST_DECISION_SECONDS = String(opts.decisionSeconds);
+  }
+  if (opts.releaseSeconds !== undefined) {
+    apiEnv.PV_TEST_RELEASE_SECONDS = String(opts.releaseSeconds);
+  }
+
+  let decisionProc: ChildProcess | null = null;
+  if (opts.withDecisionWorker) {
+    decisionProc = spawn(binPath('pv-room'), ['decision'], {
+      cwd: PRODUCT_ROOT,
+      env: {
+        ...process.env,
+        PV_STATE_DIR: dir,
+        PV_DB_PORT: String(pgPort),
+        PGHOST: resolve(dir, 'socket'),
+        PGPORT: String(pgPort),
+        PGDATABASE: 'pocketvegas',
+        PGUSER: 'pv_decision',
+      },
+      stdio: ['ignore', 'ignore', 'ignore'],
+    });
+  }
 
   const apiProc = spawn(binPath('pv-api'), [], {
     cwd: PRODUCT_ROOT,
@@ -188,6 +214,9 @@ export async function startStack(t: TestContext, opts: StartOptions = {}): Promi
   }
 
   const stop = async (): Promise<void> => {
+    if (decisionProc && decisionProc.exitCode === null && !decisionProc.signalCode) {
+      decisionProc.kill('SIGTERM');
+    }
     if (apiProc.exitCode === null && !apiProc.signalCode) {
       apiProc.kill('SIGTERM');
       await new Promise<void>((res) => {

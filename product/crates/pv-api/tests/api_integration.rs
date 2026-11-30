@@ -119,6 +119,7 @@ impl TestEnv {
             None
         };
 
+        let events = pv_api::events::OwnerEventHub::new();
         let state = Arc::new(AppState {
             pool,
             origin: origin.clone(),
@@ -144,9 +145,14 @@ impl TestEnv {
             product_root: root.clone(),
             connect_dir: dir.join("connect"),
             web_dir: dir.join("web"),
+            events: events.clone(),
         });
 
         let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
+        events.spawn_listener(
+            DbSettings::for_socket(dir.join("socket"), pg_port, DbRole::Api, "pocketvegas"),
+            shutdown_rx.clone(),
+        );
         let app = router_tcp(state);
         tokio::spawn(async move {
             let _ = axum::serve(
@@ -762,6 +768,7 @@ async fn email_verification_password_reset_deletion_and_tunnel_rate_limits() {
         product_root: env.root.clone(),
         connect_dir: env.dir.join("connect"),
         web_dir: env.dir.join("web"),
+        events: pv_api::events::OwnerEventHub::new(),
     });
     let t_app = router_tunnel(t_state);
     let t_task = tokio::spawn(async move {
@@ -1019,5 +1026,154 @@ async fn abuse_controls_operator_health_commands_delta_and_muse_credentials() {
     assert!(
         hit_429,
         "expected login brute-force to trigger 429 try_again_later"
+    );
+}
+
+#[tokio::test]
+async fn sse_events_manifest_installer_and_immutable_hashed_assets() {
+    let env = TestEnv::start(55635, AppMode::Full, false, false).await;
+
+    // 1. Seed connect_dir and hashed web_dir artifacts
+    fs::create_dir_all(env.dir.join("connect")).unwrap();
+    fs::write(env.dir.join("connect/pocketvegas"), b"fake-binary-bytes").unwrap();
+    fs::write(
+        env.dir.join("connect/pocketvegas-darwin-arm64"),
+        b"fake-darwin-arm64-binary",
+    )
+    .unwrap();
+    fs::create_dir_all(env.dir.join("web/assets")).unwrap();
+    fs::write(
+        env.dir.join("web/assets/app.deadbeef.js"),
+        b"console.log(1);",
+    )
+    .unwrap();
+    fs::write(env.dir.join("web/assets/app.js"), b"console.log(1);").unwrap();
+
+    let http = Client::builder().build().unwrap();
+
+    // 2. Verify /connect/manifest.json & /install.sh
+    let m_resp = http
+        .get(format!("{}/connect/manifest.json", env.origin))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(m_resp.status().as_u16(), 200);
+    let manifest: Value = m_resp.json().await.unwrap();
+    assert_eq!(
+        manifest["artifacts"]["darwin-arm64"]["url"],
+        "/connect/pocketvegas-darwin-arm64"
+    );
+    assert_eq!(
+        manifest["artifacts"]["darwin-arm64"]["size"],
+        b"fake-darwin-arm64-binary".len()
+    );
+    let expected_sha = hex::encode(pv_core::crypto::sha256_bytes(b"fake-darwin-arm64-binary"));
+    assert_eq!(
+        manifest["artifacts"]["darwin-arm64"]["sha256"],
+        expected_sha
+    );
+
+    let sh_resp = http
+        .get(format!("{}/install.sh", env.origin))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(sh_resp.status().as_u16(), 200);
+    let sh_body = sh_resp.text().await.unwrap();
+    assert!(sh_body.contains(&env.origin));
+    assert!(sh_body.contains("/connect/manifest.json"));
+
+    // 3. Verify immutable cache on hashed assets vs no-store on unhashed assets & HTML
+    let hashed_resp = http
+        .get(format!("{}/assets/app.deadbeef.js", env.origin))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(hashed_resp.status().as_u16(), 200);
+    assert_eq!(
+        hashed_resp
+            .headers()
+            .get("cache-control")
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        "public, max-age=31536000, immutable"
+    );
+    let unhashed_resp = http
+        .get(format!("{}/assets/app.js", env.origin))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        unhashed_resp
+            .headers()
+            .get("cache-control")
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        "no-store"
+    );
+
+    // 4. Verify GET /api/v1/events rejects anonymous callers with 401
+    let anon = http
+        .get(format!("{}/api/v1/events", env.origin))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(anon.status().as_u16(), 401);
+
+    // 5. Sign up two owners and open an SSE stream for Owner A
+    let mut owner_a = ApiClient::new(&env.origin, None);
+    let mut owner_b = ApiClient::new(&env.origin, None);
+    owner_a.signup("SSE Alice", "sse_alice").await;
+    let b_info = owner_b.signup("SSE Bob", "sse_bob").await;
+
+    // Wait briefly so the background LISTEN connection is established
+    tokio::time::sleep(Duration::from_millis(150)).await;
+
+    let mut sse_resp = http
+        .get(format!("{}/api/v1/events", env.origin))
+        .header("Cookie", owner_a.cookie.as_ref().unwrap())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(sse_resp.status().as_u16(), 200);
+    assert!(
+        sse_resp
+            .headers()
+            .get("content-type")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .starts_with("text/event-stream")
+    );
+
+    // Read initial `: connected\n\n` chunk
+    let first = tokio::time::timeout(Duration::from_secs(3), sse_resp.chunk())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&first).contains(": connected"));
+
+    // Mutate friendship from Owner A -> should emit `friends` event to Owner A's SSE stream
+    let (st_f, _) = owner_a
+        .raw(
+            "POST",
+            "/friends",
+            Some(json!({ "shareCode": b_info["shareCode"] })),
+        )
+        .await;
+    assert_eq!(st_f, 200);
+
+    let ev_chunk = tokio::time::timeout(Duration::from_secs(3), sse_resp.chunk())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let ev_text = String::from_utf8_lossy(&ev_chunk);
+    assert!(
+        ev_text.contains("event: change") && ev_text.contains("\"kind\":\"friends\""),
+        "unexpected SSE payload: {ev_text}"
     );
 }

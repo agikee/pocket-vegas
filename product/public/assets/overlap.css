@@ -357,7 +357,7 @@ code,.share-code{overflow-wrap:anywhere}.actions-inline{display:flex;gap:10px;fl
 .processing-choice legend{font-size:17px;font-weight:650;letter-spacing:-.02em;padding:0;margin-bottom:6px}
 .processing-choice .note{max-width:64ch}
 .choices{display:flex;align-items:start;flex-wrap:wrap;gap:0 22px;margin:8px 0}
-.choices .option{margin:0;align-items:center;min-height:44px;background:transparent;border:0;border-radius:0;padding:4px 0;font-weight:520}
+.choices .option{margin:0;align-items:center;min-height:44px;background:transparent;border:0;border-radius:6px;padding:6px 12px;font-weight:520}
 .choices .option input{margin:0;width:17px;height:17px}
 .entry-form>button{margin-top:9px}
 .desk-heading{flex-direction:row;align-items:baseline;flex-wrap:wrap}
@@ -380,7 +380,7 @@ code,.share-code{overflow-wrap:anywhere}.actions-inline{display:flex;gap:10px;fl
 .prompt-line{border-top:1px solid var(--rule);display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;margin-top:16px;padding-top:12px;font-size:15px}
 .prompt-line span{flex:1 1 170px;overflow-wrap:anywhere}
 .prompt-line .secondary{white-space:nowrap}
-.result-guide+.desk-agents,.desk-lead>.meeting-section:not(:first-child){margin-top:26px;padding-top:20px;border-top:1px solid var(--rule)}
+.desk-lead>.meeting-section:not(:first-child){margin-top:26px;padding-top:20px;border-top:1px solid var(--rule)}
 .directions .direction,.settings-layout .paper-panel{background:transparent;border:0;border-top:1px solid var(--rule);border-radius:0;padding:20px 0 0}
 .direction .access{margin-top:20px}
 .direction .checkline{margin-top:12px}
@@ -466,7 +466,6 @@ code,.share-code{overflow-wrap:anywhere}.actions-inline{display:flex;gap:10px;fl
 .owner-next .text-button,.owner-next .prompt-line,.connection-protection,.profile-editor{margin-top:1rem}
 .owner-next .prompt-line{flex-wrap:wrap}
 .owner-next .prompt-line span{min-width:0;overflow-wrap:anywhere}
-.profile-editor{max-width:62ch}
 .profile-editor .block{margin-bottom:1rem}
 .profile-key-entry{display:flex;align-items:flex-end;flex-wrap:wrap;gap:.5rem 1rem}
 .profile-key-entry .field{flex:1 1 12rem;margin:0}
@@ -476,3 +475,97 @@ code,.share-code{overflow-wrap:anywhere}.actions-inline{display:flex;gap:10px;fl
 .profile-preview strong{display:block;color:var(--text)}
 .profile-editor .note{overflow-wrap:anywhere}
 .profile-editor .checkline span{overflow-wrap:anywhere}
+
+/* Signed-in usability polish: Desk checklist, Friend matrix, Countdowns, Copy feedback */
+.desk-aside>*+*:not(.setup-checklist){margin-top:22px;padding-top:20px;border-top:1px solid var(--rule)}
+.desk-aside>*+.setup-checklist{margin-top:22px}
+.request-details+.request-details{margin-top:0;border-top:0}
+.side>[data-logout]{margin-top:14px}
+
+.setup-checklist{border:1px solid var(--rule);border-top:2px solid var(--accent);border-radius:7px;background:var(--panel)}
+.setup-checklist summary{cursor:pointer;list-style:none;display:flex;align-items:center;gap:10px;min-height:48px;padding:10px 18px;font-size:17px;font-weight:650;letter-spacing:-.02em}
+.setup-checklist summary::-webkit-details-marker{display:none}
+.setup-checklist summary .icon{width:16px;height:16px;color:var(--muted);transition:transform .16s}
+.setup-checklist[open] summary .icon{transform:rotate(180deg)}
+.checklist-count{margin-left:auto;font-size:13px;font-weight:580;color:var(--muted);font-variant-numeric:tabular-nums}
+.checklist-steps{list-style:none;margin:0;padding:0}
+.checklist-step{display:grid;grid-template-columns:26px minmax(0,1fr);gap:12px;align-items:start;padding:14px 18px;border-top:1px solid var(--rule)}
+.step-mark{width:24px;height:24px;border-radius:50%;display:grid;place-items:center;font-size:12px;font-weight:680;border:1px solid var(--control-line);color:var(--muted);margin-top:1px}
+.checklist-step[data-step-state="done"] .step-mark{border-color:var(--success);background:var(--success-surface);color:var(--success)}
+.checklist-step[data-step-state="done"] .step-mark .icon{width:15px;height:15px}
+.checklist-step[data-step-state="active"] .step-mark{border-color:var(--accent);color:var(--accent)}
+.checklist-step[data-step-state="done"] strong,.checklist-step[data-step-state="upcoming"] strong{color:var(--muted);font-weight:580}
+.checklist-step[data-step-state="active"] strong{color:var(--text);font-weight:650;font-size:16px}
+.step-body{min-width:0;overflow-wrap:anywhere}
+.step-body .note{margin-top:4px}
+.step-body .text-button,.step-body .primary,.step-body .secondary{margin-top:10px}
+.step-body .prompt-line{margin-top:12px}
+.pending-strip{border:1px solid var(--rule);border-left:3px solid var(--accent);border-radius:7px;background:var(--panel);padding:14px 18px;margin-bottom:20px}
+.pending-strip strong{display:block;font-size:15px;font-weight:640}
+
+/* Friends invite link & share code copy row */
+.invite-share{margin-top:16px;padding-top:14px;border-top:1px solid var(--rule)}
+.invite-share .small-title{margin-bottom:6px}
+.share-code-row{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-top:8px}
+.share-code-row .share-code,.share-code-row .invite-link-code{flex:1 1 140px;min-width:0;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px;color:var(--copy);overflow-wrap:anywhere}
+
+/* Per-friend delegate matrix */
+.profile-editor{max-width:none;margin-top:24px}
+.delegate-header .note{max-width:66ch;margin-top:4px}
+.in-chat-hint{color:var(--copy);border-inline-start:2px solid var(--control-line);padding-inline-start:10px;margin-top:10px}
+.delegate-matrix{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);gap:24px 32px;align-items:start;margin-top:18px}
+.delegate-controls{min-width:0}
+.delegate-controls .block{margin-top:0}
+.field-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,215px),1fr));gap:10px;margin-top:8px}
+.field-toggle{display:flex;align-items:flex-start;gap:10px;min-height:48px;padding:11px 12px;border:1px solid var(--rule);border-radius:6px;background:var(--raised);cursor:pointer;transition:border-color .15s,background-color .15s}
+.field-toggle:hover{border-color:var(--control-line)}
+.field-toggle:has(input:checked){background:var(--success-surface);border-color:var(--accent)}
+.field-toggle input{accent-color:var(--accent);width:17px;height:17px;margin:2px 0 0;flex:none}
+.field-toggle span{min-width:0;overflow-wrap:anywhere}
+.field-toggle strong{display:block;font-size:14px;font-weight:620;line-height:1.3;color:var(--text)}
+.field-toggle small{display:block;font-size:12px;line-height:1.35;color:var(--muted);margin-top:2px}
+.field-toggle:focus-within{outline:3px solid var(--focus);outline-offset:2px}
+.field-toggle input:focus-visible{outline:0}
+.delegate-controls .profile-limit{margin-top:16px}
+.delegate-controls .profile-limit+.note{margin-top:6px}
+
+.visibility-summary{min-width:0;border:1px solid var(--rule);border-radius:7px;background:var(--raised);padding:18px}
+.visibility-summary .small-title{margin-bottom:12px}
+.boundary-group+.boundary-group{margin-top:14px;padding-top:14px;border-top:1px solid var(--rule)}
+.boundary-label{display:flex;align-items:center;gap:7px;font-size:13px;font-weight:640;margin-bottom:6px}
+.boundary-label .icon{width:15px;height:15px}
+.boundary-label.can-see{color:var(--accent)}
+.boundary-label.cannot-see{color:var(--muted)}
+.boundary-value{font-size:14px;line-height:1.45;color:var(--text);overflow-wrap:anywhere}
+.boundary-list{margin:0;padding-inline-start:18px;font-size:13px;line-height:1.5;color:var(--copy)}
+.boundary-list li+li{margin-top:4px}
+.boundary-processor{margin-top:14px;padding-top:12px;border-top:1px solid var(--rule);font-size:12px}
+
+/* Requests: live countdowns & cleaner card hierarchy */
+.request-head{display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:6px 12px}
+.request-head h3{margin:0}
+.request-status{font-size:13px;font-weight:620;color:var(--muted)}
+.request-meta{font-size:13px;color:var(--muted);margin-top:6px;overflow-wrap:anywhere}
+.request-actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px 16px;margin-top:12px}
+.countdown{display:inline-flex;align-items:center;gap:6px;margin-top:8px;font-size:14px;font-weight:620;color:var(--accent);font-variant-numeric:tabular-nums}
+.countdown .icon{width:15px;height:15px}
+
+/* Settings status header & CLI hints */
+.panel-head{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px 12px;margin-bottom:8px}
+.panel-head .panel-title{margin:0}
+.state-label.warn{color:var(--warning);border-color:var(--warning)}
+.cli-hint-list{display:grid;gap:12px;margin-top:10px}
+.cli-hint-list .connect-value{margin-top:0}
+
+/* Copy button feedback */
+[data-copy-setup]{white-space:nowrap}
+.secondary[data-copied],.text-button[data-copied]{color:var(--success);border-color:var(--success)}
+
+@media(max-width:780px){
+  .delegate-matrix{grid-template-columns:1fr;gap:18px}
+}
+@media(max-width:540px){
+  .setup-checklist summary,.checklist-step{padding-inline:14px}
+  .visibility-summary{padding:15px}
+  .field-grid{grid-template-columns:1fr}
+}

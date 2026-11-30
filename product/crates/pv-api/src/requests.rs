@@ -441,7 +441,8 @@ pub async fn list_requests(db: &Client, actor: &Actor) -> Result<Vec<RequestSumm
         .query(
             "SELECT r.id, o.display_name AS friend, r.proposal, r.option_count, r.revision, \
              CASE WHEN r.sender=$1 THEN 'sent' ELSE 'received' END AS direction, \
-             CASE WHEN status='pending' AND expires_at<=clock_timestamp() THEN 'expired' ELSE status END AS status \
+             CASE WHEN status='pending' AND expires_at<=clock_timestamp() THEN 'expired' ELSE status END AS status, \
+             r.release_at, r.expires_at \
              FROM pv.requests r JOIN pv.owners o ON o.id=CASE WHEN r.sender=$1 THEN r.recipient ELSE r.sender END \
              WHERE $1 IN (r.sender,r.recipient) \
                AND ($2::uuid IS NULL OR $2 IN(agent_a,agent_b) OR (status='pending' AND r.agent_b IS NULL AND r.recipient=$1)) \
@@ -453,14 +454,29 @@ pub async fn list_requests(db: &Client, actor: &Actor) -> Result<Vec<RequestSumm
         .map_err(map_db_err)?;
     Ok(rows
         .into_iter()
-        .map(|r| RequestSummary {
-            id: r.get("id"),
-            friend: r.get("friend"),
-            proposal: r.get("proposal"),
-            option_count: r.get("option_count"),
-            revision: r.get("revision"),
-            direction: r.get("direction"),
-            status: r.get("status"),
+        .map(|r| {
+            let status: String = r.get("status");
+            let release_at = if status == "approved" {
+                r.get::<_, Option<chrono::DateTime<chrono::Utc>>>("release_at")
+            } else {
+                None
+            };
+            let expires_at = if status == "pending" {
+                r.get::<_, Option<chrono::DateTime<chrono::Utc>>>("expires_at")
+            } else {
+                None
+            };
+            RequestSummary {
+                id: r.get("id"),
+                friend: r.get("friend"),
+                proposal: r.get("proposal"),
+                option_count: r.get("option_count"),
+                revision: r.get("revision"),
+                direction: r.get("direction"),
+                status,
+                release_at,
+                expires_at,
+            }
         })
         .collect())
 }

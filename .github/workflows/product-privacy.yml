@@ -23,10 +23,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - name: Install PostgreSQL tools
+      - name: Install PostgreSQL tools and bubblewrap
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y postgresql-16
+          sudo apt-get install -y postgresql-16 bubblewrap
           echo /usr/lib/postgresql/16/bin >> "$GITHUB_PATH"
       - name: Rust formatting and lints
         run: |
@@ -34,7 +34,7 @@ jobs:
           cargo clippy --workspace --all-targets -- -D warnings
       - name: Build and test Rust workspace
         run: |
-          cargo build -p pv-room-guest
+          cargo build --workspace
           cargo test --workspace -- --test-threads=1
       - name: Typecheck and build web console
         working-directory: product/web
@@ -44,6 +44,10 @@ jobs:
           npm run build
       - name: Clean-start check
         run: python3 test/clean-start.py
+      - name: Isolated two-seat E2E privacy verification (with Linux bubblewrap & strict seccomp)
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          PV_REQUIRE_BWRAP=1 python3 test/isolated-e2e.py
       - name: Zero tracked JS source audit
         working-directory: .
         run: |

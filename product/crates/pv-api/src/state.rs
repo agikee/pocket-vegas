@@ -10,6 +10,7 @@ use url::Url;
 
 use crate::dots::DotsClientRegistry;
 use crate::email_verification::EmailVerificationConfig;
+use crate::events::OwnerEventHub;
 use crate::google_login::GoogleProvider;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,6 +49,7 @@ pub struct AppState {
     pub product_root: PathBuf,
     pub connect_dir: PathBuf,
     pub web_dir: PathBuf,
+    pub events: OwnerEventHub,
 }
 
 impl AppState {

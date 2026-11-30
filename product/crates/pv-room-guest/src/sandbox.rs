@@ -24,15 +24,10 @@ pub fn current_rss_bytes() -> u64 {
     }
 }
 
-/// Applies strict OS-level process hardening before the guest reads any room inputs:
-/// - Disables core dumps (`RLIMIT_CORE = 0`).
-/// - On macOS: denies debugger attachment (`PT_DENY_ATTACH`); network/fs confinement is
-///   additionally enforced by the supervisor launching via `/usr/bin/sandbox-exec`.
-/// - On Linux: disables ptrace/dumpable (`PR_SET_DUMPABLE = 0`), sets `PR_SET_NO_NEW_PRIVS`,
-///   installs an empty Landlock LSM filesystem ruleset when supported by the kernel, and
-///   installs a strict seccomp-BPF filter blocking network, io_uring, exec, fork, and ptrace.
-pub fn install_sandbox() -> Result<(), String> {
-    // Disable core dumps on all Unix hosts.
+/// Phase 1: Process-wide hardening installed BEFORE spawning the watchdog thread so every thread
+/// inherits `RLIMIT_CORE=0`, `PR_SET_DUMPABLE=0`, `PR_SET_NO_NEW_PRIVS`, and the empty Landlock
+/// filesystem ruleset (or `PT_DENY_ATTACH` on macOS).
+pub fn install_pre_thread_hardening() -> Result<(), String> {
     let zero_limit = libc::rlimit {
         rlim_cur: 0,
         rlim_max: 0,
@@ -53,13 +48,36 @@ pub fn install_sandbox() -> Result<(), String> {
 
     #[cfg(target_os = "linux")]
     {
-        linux::install()
+        linux::install_pre_thread()
     }
 
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         Err("Unsupported room host platform".to_string())
     }
+}
+
+/// Phase 2: Strict syscall allowlist (default `SECCOMP_RET_KILL_PROCESS`) applied across all
+/// threads via `SECCOMP_FILTER_FLAG_TSYNC` on Linux. On macOS, network and filesystem
+/// confinement is enforced by the supervisor launching via `/usr/bin/sandbox-exec`.
+pub fn install_seccomp_allowlist() -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    {
+        linux::install_seccomp_allowlist()
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    {
+        Ok(())
+    }
+}
+
+/// Invokes a syscall intentionally excluded from the strict Linux seccomp allowlist
+/// (`SYS_getuid`). Used solely by `--selftest-seccomp-kill` to verify `SECCOMP_RET_KILL_PROCESS`
+/// immediately terminates the process with `SIGSYS`.
+#[cfg(target_os = "linux")]
+pub fn probe_disallowed_syscall() -> i64 {
+    unsafe { libc::syscall(libc::SYS_getuid) }
 }
 
 #[cfg(target_os = "linux")]
@@ -98,6 +116,8 @@ mod linux {
     const SECCOMP_RET_KILL_PROCESS: u32 = 0x8000_0000;
     const SECCOMP_RET_ERRNO: u32 = 0x0005_0000;
     const SECCOMP_RET_ALLOW: u32 = 0x7fff_0000;
+    const SECCOMP_SET_MODE_FILTER: libc::c_ulong = 1;
+    const SECCOMP_FILTER_FLAG_TSYNC: libc::c_ulong = 1;
     const SECCOMP_MODE_FILTER: libc::c_ulong = 2;
 
     const OFFSET_NR: u32 = 0;
@@ -144,16 +164,18 @@ mod linux {
         }
     }
 
-    pub fn install() -> Result<(), String> {
+    pub fn install_pre_thread() -> Result<(), String> {
         if unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) } != 0 {
             return Err("prctl(PR_SET_DUMPABLE) failed".to_string());
         }
         if unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) } != 0 {
             return Err("prctl(PR_SET_NO_NEW_PRIVS) failed".to_string());
         }
-
         install_landlock();
+        Ok(())
+    }
 
+    pub fn install_seccomp_allowlist() -> Result<(), String> {
         let deny_eperm = SECCOMP_RET_ERRNO | (libc::EPERM as u32);
         let mut rules = vec![
             stmt(BPF_LD | BPF_W | BPF_ABS, OFFSET_ARCH),
@@ -169,40 +191,90 @@ mod linux {
             rules.push(stmt(BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS));
         }
 
-        let denied: &[libc::c_long] = &[
-            libc::SYS_socket,
-            libc::SYS_connect,
-            libc::SYS_bind,
-            libc::SYS_listen,
-            libc::SYS_accept,
-            libc::SYS_accept4,
-            libc::SYS_sendto,
-            libc::SYS_sendmsg,
-            libc::SYS_sendmmsg,
-            libc::SYS_io_uring_setup,
-            libc::SYS_execve,
-            libc::SYS_execveat,
-            libc::SYS_ptrace,
-        ];
-        for &nr in denied {
+        // Return EPERM deterministically for socket/open probes so --selftest verifies both
+        // network and filesystem denial cleanly without triggering SIGSYS; every other unlisted
+        // syscall (clone, clone3, fork, execve, connect, io_uring_setup, ptrace, ...) kills
+        // the entire process via SECCOMP_RET_KILL_PROCESS.
+        #[cfg(target_arch = "x86_64")]
+        let soft_denied: &[libc::c_long] = &[libc::SYS_socket, libc::SYS_openat, libc::SYS_open];
+        #[cfg(not(target_arch = "x86_64"))]
+        let soft_denied: &[libc::c_long] = &[libc::SYS_socket, libc::SYS_openat];
+
+        for &nr in soft_denied {
             rules.push(jump(BPF_JMP | BPF_JEQ | BPF_K, nr as u32, 0, 1));
             rules.push(stmt(BPF_RET | BPF_K, deny_eperm));
         }
-        rules.push(stmt(BPF_RET | BPF_K, SECCOMP_RET_ALLOW));
+
+        // Minimal strict syscall allowlist required for the stdio JSON room loop, allocator,
+        // RSS query, watchdog futex wait, and clean/panic exit.
+        let allowed: &[libc::c_long] = &[
+            libc::SYS_read,
+            libc::SYS_readv,
+            libc::SYS_write,
+            libc::SYS_writev,
+            libc::SYS_close,
+            libc::SYS_fstat,
+            libc::SYS_lseek,
+            libc::SYS_brk,
+            libc::SYS_mmap,
+            libc::SYS_munmap,
+            libc::SYS_mremap,
+            libc::SYS_mprotect,
+            libc::SYS_madvise,
+            libc::SYS_futex,
+            libc::SYS_clock_gettime,
+            libc::SYS_clock_nanosleep,
+            libc::SYS_nanosleep,
+            libc::SYS_sched_yield,
+            libc::SYS_getrusage,
+            libc::SYS_getrandom,
+            libc::SYS_rt_sigreturn,
+            libc::SYS_rt_sigprocmask,
+            libc::SYS_rt_sigaction,
+            libc::SYS_sigaltstack,
+            libc::SYS_restart_syscall,
+            libc::SYS_getpid,
+            libc::SYS_gettid,
+            libc::SYS_tgkill,
+            libc::SYS_exit,
+            libc::SYS_exit_group,
+        ];
+        for &nr in allowed {
+            rules.push(jump(BPF_JMP | BPF_JEQ | BPF_K, nr as u32, 0, 1));
+            rules.push(stmt(BPF_RET | BPF_K, SECCOMP_RET_ALLOW));
+        }
+
+        // Default action: kill the entire process immediately on any non-allowlisted syscall.
+        rules.push(stmt(BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS));
 
         let prog = SockFprog {
             len: rules.len() as u16,
             filter: rules.as_ptr(),
         };
-        if unsafe {
-            libc::prctl(
-                libc::PR_SET_SECCOMP,
-                SECCOMP_MODE_FILTER,
+        let rc = unsafe {
+            libc::syscall(
+                libc::SYS_seccomp,
+                SECCOMP_SET_MODE_FILTER,
+                SECCOMP_FILTER_FLAG_TSYNC,
                 &prog as *const SockFprog,
             )
-        } != 0
-        {
-            return Err("prctl(PR_SET_SECCOMP) failed".to_string());
+        };
+        if rc != 0 {
+            let err = std::io::Error::last_os_error();
+            if err.raw_os_error() == Some(libc::ENOSYS) {
+                if unsafe {
+                    libc::prctl(
+                        libc::PR_SET_SECCOMP,
+                        SECCOMP_MODE_FILTER,
+                        &prog as *const SockFprog,
+                    )
+                } != 0
+                {
+                    return Err("prctl(PR_SET_SECCOMP) failed".to_string());
+                }
+            } else {
+                return Err(format!("seccomp(TSYNC) failed: {err}"));
+            }
         }
         Ok(())
     }

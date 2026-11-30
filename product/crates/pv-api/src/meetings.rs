@@ -374,6 +374,7 @@ async fn projection(
         .query(
             "SELECT r.id, r.friend AS friend_id, peer.display_name AS friend, \
              CASE WHEN r.sender=$1 THEN 'sent' ELSE 'received' END AS direction, m.find_time, \
+             r.release_at, r.expires_at, \
              CASE WHEN m.booked_at IS NOT NULL THEN 'booked' \
                   WHEN r.status IN ('withdrawn','declined') THEN r.status \
                   WHEN r.status='pending' AND r.expires_at<=statement_timestamp() THEN 'expired' \
@@ -408,7 +409,18 @@ async fn projection(
             if find_time {
                 obj.insert("findTime".into(), json!(true));
             }
-            obj.insert("status".into(), json!(r.get::<_, String>("status")));
+            let status: String = r.get("status");
+            if status == "deciding"
+                && let Some(ts) = r.get::<_, Option<chrono::DateTime<chrono::Utc>>>("release_at")
+            {
+                obj.insert("releaseAt".into(), json!(ts));
+            }
+            if status == "pending"
+                && let Some(ts) = r.get::<_, Option<chrono::DateTime<chrono::Utc>>>("expires_at")
+            {
+                obj.insert("expiresAt".into(), json!(ts));
+            }
+            obj.insert("status".into(), json!(status));
             Value::Object(obj)
         })
         .collect();

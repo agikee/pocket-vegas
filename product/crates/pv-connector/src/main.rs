@@ -5,7 +5,9 @@ use pv_connector::caldav::{CaldavConfig, caldav};
 use pv_connector::chat_identity::{attest_claude_call, native_chat_namespace};
 use pv_connector::client::{agent_api, link_device, poll_inbox, read_agent_credentials};
 use pv_connector::conversation::ChatBinding;
+use pv_connector::daemon::{daemon_status, install_daemon, stop_daemon, uninstall_daemon};
 use pv_connector::delivery::{ReceiptSink, deliver};
+use pv_connector::doctor::{format_doctor_report, run_doctor};
 use pv_connector::error::{ConnError, Result};
 use pv_connector::intents::{interpret, perform};
 use pv_connector::mcp::{run_background, serve_stdio};
@@ -14,6 +16,8 @@ use pv_connector::private_record::{check_private_mode, home_dir};
 use pv_connector::profile::configure_delegate;
 use pv_connector::protected_chat::{protected_chat, run_internal_probe, run_internal_relay};
 use pv_connector::setup::{build_mcpb, ensure_device, setup};
+use pv_connector::updater::run_update;
+use pv_connector::wizards::{run_init_calendar, run_init_profile};
 use serde_json::Value;
 use tokio::sync::watch;
 use uuid::Uuid;
@@ -144,6 +148,156 @@ async fn run() -> Result<()> {
             }
             let event: Value = serde_json::from_slice(&buf)?;
             attest_claude_call(&resolve_path(&args[0])?, &event)?;
+            return Ok(());
+        }
+        "--version" | "-V" | "version" => {
+            println!("pocketvegas {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        "--help" | "-h" | "help" => {
+            println!(
+                "PocketVegas connector v{}\n\n\
+                 Setup & diagnostics:\n\
+                   setup HOST ORIGIN AGENT_ID           Pair an agent and register your MCP host\n\
+                   pair ORIGIN                          Pair a standalone credential file\n\
+                   doctor [--json] [AGENT_FILE]         Verify connectivity, permissions, MCP host, profile, calendar & sandbox\n\
+                   init-profile [AGENT_FILE]            Interactive owner-only delegate profile wizard (mode 0600)\n\
+                   init-calendar [AGENT_FILE]           Interactive CalDAV calendar availability wizard (mode 0600)\n\
+                   daemon install|status|stop|uninstall [AGENT_FILE]\n\
+                                                        Manage the background connector service (launchd / systemd)\n\
+                   update [--origin URL] [--check] [--target-bin PATH] [AGENT_FILE]\n\
+                                                        Verify SHA-256 against /connect/manifest.json and update binary\n\n\
+                 Runtime:\n\
+                   serve                                Run background delivery and meeting loop\n\
+                   mcp | host-mcp FILE | chat-mcp FILE  Run the MCP stdio server\n\
+                   protected-chat HOST ORIGIN AGENT_ID  Launch a credential-isolated chat session (Linux bubblewrap)\n\
+                   chat MESSAGE                         Send a natural-language intent",
+                env!("CARGO_PKG_VERSION")
+            );
+            return Ok(());
+        }
+        "daemon" => {
+            let sub = args.first().map(String::as_str).unwrap_or("");
+            let file = match args.get(1) {
+                Some(p) => resolve_path(p)?,
+                None => default_agent_file()?,
+            };
+            let out = match sub {
+                "install" => {
+                    let exe = std::env::current_exe()?;
+                    install_daemon(&file, &exe)?
+                }
+                "status" => daemon_status(&file)?,
+                "stop" => stop_daemon(&file)?,
+                "uninstall" => uninstall_daemon(&file)?,
+                _ => {
+                    return Err(ConnError::new(
+                        "Use daemon install|status|stop|uninstall [AGENT_FILE]",
+                    ));
+                }
+            };
+            println!("{}", serde_json::to_string_pretty(&out)?);
+            return Ok(());
+        }
+        "doctor" => {
+            let mut as_json = false;
+            let mut file_arg: Option<&str> = None;
+            for arg in args {
+                if arg == "--json" {
+                    as_json = true;
+                } else if !arg.starts_with('-') && file_arg.is_none() {
+                    file_arg = Some(arg.as_str());
+                } else {
+                    return Err(ConnError::new("Use doctor [--json] [AGENT_FILE]"));
+                }
+            }
+            let file = match file_arg {
+                Some(p) => resolve_path(p)?,
+                None => default_agent_file()?,
+            };
+            let report = run_doctor(&file).await?;
+            if as_json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                println!("{}", format_doctor_report(&report));
+            }
+            if !report.get("ok").and_then(Value::as_bool).unwrap_or(false) {
+                return Err(ConnError::new(
+                    "One or more doctor checks failed; see remediation hints above.",
+                ));
+            }
+            return Ok(());
+        }
+        "init-profile" => {
+            let file = match args.first() {
+                Some(p) => resolve_path(p)?,
+                None => default_agent_file()?,
+            };
+            let _ = run_init_profile(&file)?;
+            return Ok(());
+        }
+        "init-calendar" => {
+            let file = match args.first() {
+                Some(p) => resolve_path(p)?,
+                None => default_agent_file()?,
+            };
+            let exe = std::env::current_exe()?;
+            let _ = run_init_calendar(&file, &exe).await?;
+            return Ok(());
+        }
+        "update" => {
+            let mut explicit_origin: Option<String> = None;
+            let mut target_bin: Option<PathBuf> = None;
+            let mut file_arg: Option<PathBuf> = None;
+            let mut check_only = false;
+            let mut i = 0;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--origin" => {
+                        let v = args
+                            .get(i + 1)
+                            .ok_or_else(|| ConnError::new("--origin requires a URL"))?;
+                        explicit_origin = Some(v.clone());
+                        i += 2;
+                    }
+                    "--target-bin" => {
+                        let v = args
+                            .get(i + 1)
+                            .ok_or_else(|| ConnError::new("--target-bin requires a path"))?;
+                        target_bin = Some(resolve_path(v)?);
+                        i += 2;
+                    }
+                    "--check" => {
+                        check_only = true;
+                        i += 1;
+                    }
+                    other if !other.starts_with('-') && file_arg.is_none() => {
+                        file_arg = Some(resolve_path(other)?);
+                        i += 1;
+                    }
+                    _ => {
+                        return Err(ConnError::new(
+                            "Use update [--origin URL] [--check] [--target-bin PATH] [AGENT_FILE]",
+                        ));
+                    }
+                }
+            }
+            let target = match target_bin {
+                Some(p) => p,
+                None => std::env::current_exe()?,
+            };
+            let agent_file = match file_arg {
+                Some(p) => Some(p),
+                None => default_agent_file().ok().filter(|p| p.exists()),
+            };
+            let out = run_update(
+                agent_file.as_deref(),
+                explicit_origin.as_deref(),
+                &target,
+                check_only,
+            )
+            .await?;
+            println!("{}", serde_json::to_string_pretty(&out)?);
             return Ok(());
         }
         "pair" => {

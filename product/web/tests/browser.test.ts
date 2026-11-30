@@ -26,8 +26,11 @@ class SimpleMcpStdio {
   private pending = new Map<number, (v: Record<string, unknown>) => void>();
   private nextId = 1;
 
-  constructor(agentFile: string) {
-    this.proc = spawnPocketVegas(['mcp'], { PV_AGENT_FILE: agentFile });
+  constructor(agentFile: string, dedicatedChat = false) {
+    this.proc = spawnPocketVegas(
+      dedicatedChat ? ['chat-mcp', agentFile] : ['mcp'],
+      dedicatedChat ? {} : { PV_AGENT_FILE: agentFile },
+    );
     const rl = createInterface({ input: this.proc.stdout! });
     rl.on('line', (line) => {
       if (!line.trim()) return;
@@ -274,4 +277,213 @@ test('onboarding pilot mode enforces signup invitation and hides Requests nav', 
   await page.getByRole('button', { name: 'Create account' }).click();
   await page.getByRole('heading', { name: 'Pilot’s desk' }).waitFor();
   assert.equal(await page.locator('nav a[href="#requests"]').isHidden(), true);
+});
+
+test('signed-in usability polish: checklist, invite deep link, delegate matrix, live SSE, countdowns, and immutable hashed assets', async (t) => {
+  const stack = await startStack(t, {
+    withDecisionWorker: true,
+    decisionSeconds: 8,
+    releaseSeconds: 10,
+  });
+  const captureDir = process.env.PV_CAPTURE_SCREENSHOT_DIR || '';
+  const browser = await chromium.launch({
+    channel: process.env.PV_CHROME_CHANNEL || 'chrome',
+    headless: true,
+  });
+  t.after(() => browser.close());
+
+  // 1. Verify HTML is no-store and references content-hashed immutable CSS & JS assets
+  const htmlResp = await fetch(stack.origin + '/');
+  assert.equal(htmlResp.status, 200);
+  assert.equal(htmlResp.headers.get('cache-control'), 'no-store');
+  const htmlText = await htmlResp.text();
+  const hashedMatches = [...htmlText.matchAll(/\/assets\/(?:app|overlap|landing)\.[0-9a-f]{8}\.(?:js|css)/g)].map(
+    (m) => m[0],
+  );
+  assert.equal(hashedMatches.length, 3, `Expected 3 hashed asset references in index.html, got ${hashedMatches.join(', ')}`);
+  for (const assetPath of hashedMatches) {
+    const assetResp = await fetch(stack.origin + assetPath);
+    assert.equal(assetResp.status, 200);
+    assert.equal(assetResp.headers.get('cache-control'), 'public, max-age=31536000, immutable');
+  }
+
+  const desktopCtx = await browser.newContext({
+    viewport: { width: 1440, height: 900 },
+    permissions: ['clipboard-read', 'clipboard-write'],
+  });
+  const phoneCtx = await browser.newContext({
+    viewport: { width: 390, height: 844 },
+    permissions: ['clipboard-read', 'clipboard-write'],
+  });
+  const a = await desktopCtx.newPage();
+  const b = await phoneCtx.newPage();
+  const pageErrors: string[] = [];
+  a.on('pageerror', (err) => pageErrors.push(err.message));
+  b.on('pageerror', (err) => pageErrors.push(err.message));
+
+  async function capture(page: Page, name: string): Promise<void> {
+    assert.equal(
+      await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth),
+      false,
+      `Horizontal overflow on ${name}`,
+    );
+    if (captureDir) {
+      await page.screenshot({ path: join(captureDir, `${name}.png`), fullPage: true });
+    }
+  }
+
+  // 2. Register Owner A (desktop) -> verify 3-step checklist starts at "0 of 3"
+  await register(a, stack.origin, 'Aster Rhodes');
+  await a.locator('.setup-checklist').waitFor();
+  assert.equal(await a.locator('.checklist-count').textContent(), '0 of 3');
+  await capture(a, 'desk-new-1440');
+
+  // Capture phone new desk at 390px and 320px
+  await register(b, stack.origin, 'Robin Vale');
+  await b.locator('.setup-checklist').waitFor();
+  await capture(b, 'desk-new-390');
+  await b.setViewportSize({ width: 320, height: 680 });
+  await capture(b, 'desk-new-320');
+  await b.setViewportSize({ width: 390, height: 844 });
+
+  // 3. Pair & verify Codex agent for Aster (with requests + receipts + friends + access scopes)
+  await a.locator('nav a[href="#agents"]').click();
+  await a.getByRole('link', { name: 'Link an agent', exact: true }).first().click();
+  await a.getByLabel('Agent name').fill('Cedar');
+  await a.getByLabel('Manage friends and inspect permissions').check();
+  await a.getByLabel('Create and answer decision requests').check();
+  await a.getByLabel('Read decision receipts').check();
+  await a.getByRole('button', { name: 'Create pairing code' }).click();
+  await a.getByRole('dialog').waitFor();
+  await capture(a, 'agents-pairing-1440');
+
+  const pairingCode = await a.getByLabel('One-time pairing code').inputValue();
+  const agentFile = join(stack.dir, 'connector', 'cedar-polish.json');
+  await linkConnectorDevice(stack.origin, pairingCode, agentFile);
+  await a.getByRole('button', { name: 'Check connection' }).click();
+  await a.getByRole('heading', { name: 'Paired · verification pending' }).waitFor();
+
+  // Trigger connection_status via MCP -> verify live SSE updates #agent/:id to "Connection verified" without clicking!
+  const mcp = new SimpleMcpStdio(agentFile, true);
+  t.after(() => mcp.close());
+  await mcp.request('initialize', {
+    protocolVersion: '2025-03-26',
+    capabilities: {},
+    clientInfo: { name: 'playwright-polish', version: '1.0' },
+  });
+  await mcp.callTool('connection_status');
+  await a.getByRole('heading', { name: 'Connection verified' }).waitFor({ timeout: 5000 });
+  await capture(a, 'agent-manage-1440');
+
+  // Verify Desk checklist advanced to "1 of 3" and Copy prompt shows "Copied ✓"
+  await a.locator('nav a[href="#desk"]').click();
+  await a.locator('.checklist-count').filter({ hasText: '1 of 3' }).waitFor();
+  const copyPromptBtn = a.locator('[data-copy-setup="next-prompt"]');
+  await copyPromptBtn.click();
+  await a.locator('[data-copy-setup="next-prompt"][data-copied="true"]').waitFor({ timeout: 3000 });
+  assert.equal(await copyPromptBtn.textContent(), 'Copied ✓');
+
+  // 4. Start a REAL practice decision via MCP -> live countdown on Requests & Desk -> live SSE receipt arrival!
+  const practicePromise = mcp.callTool('practice_decision', {});
+  await a.locator('nav a[href="#requests"]').click();
+  await a.locator('[data-release-at]').waitFor({ timeout: 5000 });
+  const countdownText = (await a.locator('[data-countdown-text]').textContent()) ?? '';
+  assert.match(countdownText, /^Decision releases in \d+s|^Releasing decision…/);
+  await capture(a, 'requests-countdown-1440');
+
+  // Wait for REAL decision worker release -> live SSE replaces open request with released receipt without reload!
+  await a.getByRole('button', { name: 'View receipt' }).waitFor({ timeout: 20000 });
+  await practicePromise;
+  await capture(a, 'requests-released-1440');
+
+  // Desk now shows released receipt card AND checklist moved to aside at "2 of 3"
+  await a.locator('nav a[href="#desk"]').click();
+  await a.getByRole('heading', { name: 'Latest decision' }).waitFor();
+  await a.locator('.desk-aside .setup-checklist .checklist-count').filter({ hasText: '2 of 3' }).waitFor();
+  await capture(a, 'desk-post-practice-1440');
+
+  // 5. Shareable invite link (#friends/add/@handle) + Copy link feedback + deep-link lookup + live SSE acceptance!
+  await a.locator('nav a[href="#friends"]').click();
+  const inviteLink = ((await a.locator('#invite-link-value').textContent()) ?? '').trim();
+  assert.ok(inviteLink.includes('/#friends/add/@'), `Unexpected invite link: ${inviteLink}`);
+  const copyLinkBtn = a.locator('[data-copy-setup="invite-link-value"]');
+  await copyLinkBtn.click();
+  await a.locator('[data-copy-setup="invite-link-value"][data-copied="true"]').waitFor({ timeout: 3000 });
+  assert.equal(await copyLinkBtn.textContent(), 'Copied ✓');
+  await capture(a, 'friends-1440');
+
+  // Owner B opens Owner A's shareable invite deep link on phone -> auto-lookup shows Send friend request (no auto-send!)
+  await b.goto(inviteLink);
+  await b.getByRole('button', { name: 'Send friend request' }).waitFor({ timeout: 5000 });
+  await capture(b, 'friends-deeplink-390');
+  await b.getByRole('button', { name: 'Send friend request' }).click();
+  await b.getByText('Friend request saved.').waitFor();
+
+  // Owner A's #friends tab receives incoming request LIVE via SSE without reload!
+  await a.getByRole('button', { name: 'Accept', exact: true }).waitFor({ timeout: 5000 });
+  await a.getByRole('button', { name: 'Accept', exact: true }).click();
+  await a.getByRole('link', { name: 'Edit' }).waitFor();
+
+  // Owner B's #friends tab updates LIVE via SSE without reload!
+  await b.getByRole('link', { name: 'Edit' }).waitFor({ timeout: 5000 });
+
+  // Desk checklist automatically disappears once all 3 steps are done!
+  await a.locator('nav a[href="#desk"]').click();
+  await a.getByRole('heading', { name: 'Latest decision' }).waitFor();
+  assert.equal(await a.locator('.setup-checklist').count(), 0, 'Checklist must auto-hide once 3/3 complete');
+  await capture(a, 'desk-complete-1440');
+
+  // 6. Per-friend delegate matrix live boundary preview + unsaved edit safety on desktop & phone
+  await a.locator('nav a[href="#friends"]').click();
+  await a.getByRole('link', { name: 'Edit' }).click();
+  await a.locator('.delegate-matrix').waitFor();
+  assert.equal(
+    await a.locator('[data-profile-summary]').textContent(),
+    'Only your approved option numbers.',
+  );
+  await a.getByLabel(/Free\/busy availability/).check();
+  await a.getByLabel(/Dining preferences/).check();
+  await a.getByLabel('Daily request limit').fill('12');
+  assert.match(
+    (await a.locator('[data-profile-summary]').textContent()) ?? '',
+    /free\/busy availability.*dining preferences/i,
+  );
+  assert.equal(await a.locator('[data-limit-preview]').textContent(), '12');
+  await capture(a, 'friend-matrix-1440');
+  await a.getByRole('button', { name: 'Save delegate profile' }).click();
+  await a.getByText('Delegate profile saved.').waitFor();
+
+  // Phone captures for Friend Detail, Agents, Requests, and Settings (390px + 320px check)
+  await b.getByRole('link', { name: 'Edit' }).click();
+  await b.locator('.delegate-matrix').waitFor();
+  await capture(b, 'friend-matrix-390');
+  await b.setViewportSize({ width: 320, height: 680 });
+  await capture(b, 'friend-matrix-320');
+  await b.setViewportSize({ width: 390, height: 844 });
+
+  await a.locator('nav a[href="#agents"]').click();
+  await a.getByRole('heading', { name: 'Agents' }).waitFor();
+  await capture(a, 'agents-list-1440');
+  await b.locator('nav a[href="#agents"]').click();
+  await b.getByRole('heading', { name: 'Agents' }).waitFor();
+  await capture(b, 'agents-list-390');
+
+  await b.locator('nav a[href="#requests"]').click();
+  await b.getByRole('heading', { name: 'Requests' }).waitFor();
+  await capture(b, 'requests-390');
+
+  await a.locator('nav a[href="#settings"]').click();
+  await a.getByRole('heading', { name: 'Settings' }).waitFor();
+  assert.equal(await a.locator('.panel-head .state-label').textContent(), 'On');
+  await capture(a, 'settings-1440');
+
+  await b.locator('nav a[href="#settings"]').click();
+  await b.getByRole('heading', { name: 'Settings' }).waitFor();
+  await b.getByLabel('Keep external processing off').check();
+  await b.getByRole('button', { name: 'Save preference' }).click();
+  await b.getByText('Processing preference saved.').waitFor();
+  assert.equal(await b.locator('.panel-head .state-label').textContent(), 'Off');
+  await capture(b, 'settings-390');
+
+  assert.equal(pageErrors.length, 0, `Unexpected page errors: ${pageErrors.join('; ')}`);
 });

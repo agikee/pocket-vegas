@@ -97,6 +97,8 @@ export interface MeetingRow {
   direction?: 'sent' | 'received';
   status: string;
   findTime?: boolean;
+  releaseAt?: string | null;
+  expiresAt?: string | null;
 }
 
 export interface RequestRow {
@@ -108,6 +110,8 @@ export interface RequestRow {
   direction?: 'sent' | 'received';
   revision: number;
   kind?: string;
+  releaseAt?: string | null;
+  expiresAt?: string | null;
 }
 
 export interface Receipt {

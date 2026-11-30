@@ -266,6 +266,23 @@ function connectorHref(linuxOnly = false): string {
   return plat ? '/connect/pocketvegas-' + plat : '/connect/pocketvegas';
 }
 
+export function connectorDownloadLabel(linuxOnly = false): string {
+  const plat = preferredPlatform(linuxOnly);
+  return plat ? 'Download for ' + (platformLabels[plat] ?? plat) : 'Download setup file';
+}
+
+function cliHelpersDisclosure(idPrefix: string): string {
+  const installCmd = 'curl -fsSL ' + location.origin + '/install.sh | sh';
+  return (
+    '<details class="request-details"><summary>Terminal install, daemon &amp; diagnostics</summary>' +
+    '<div class="cli-hint-list">' +
+    commandBlock(installCmd, idPrefix + '-install-cmd') +
+    '<div class="connect-value"><span class="field-label">Background service</span><code>pocketvegas daemon install</code><p class="note">Keep the connector running to answer incoming friend requests.</p></div>' +
+    '<div class="connect-value"><span class="field-label">Diagnostics</span><code>pocketvegas doctor</code><p class="note">Check pairing, connector version, and credential isolation.</p></div>' +
+    '</div></details>'
+  );
+}
+
 function otherPlatformLinks(linuxOnly = false): string {
   const primary = preferredPlatform(linuxOnly);
   const pool = linuxOnly
@@ -334,14 +351,17 @@ function updateConnector(a: Agent): string {
     '<details class="request-details"><summary>Update connector</summary><p>On the machine and user account where you paired, save the latest setup file as <code>pocketvegas</code> in Downloads, replacing the earlier download.</p>' +
     '<a href="' +
     h(connectorHref()) +
-    '" download="pocketvegas">Download setup file</a>' +
+    '" download="pocketvegas">' +
+    h(connectorDownloadLabel()) +
+    '</a>' +
     otherPlatformLinks() +
     commandBlock(localCommand(a)) +
     '<p>Run the command, then reopen ' +
     h(hostName(a.host)) +
     '. Setup reuses this connection and its saved pairing.</p>' +
     desktop +
-    '</details>'
+    '</details>' +
+    cliHelpersDisclosure('agent-cli')
   );
 }
 
@@ -427,10 +447,12 @@ export function pairingBody(a: Agent, secret?: string, pilot = false): string {
     instructions =
       '<p>On the computer that runs ' +
       h(hostName(host)) +
-      ', save the native setup file in Downloads. No separate runtime is required.</p>' +
+      ', save the connector to Downloads. Single native binary—no Node.js or external runtime required.</p>' +
       '<a class="secondary" href="' +
       h(connectorHref()) +
-      '" download="pocketvegas">Download setup file ' +
+      '" download="pocketvegas">' +
+      h(connectorDownloadLabel()) +
+      ' ' +
       icon('down') +
       '</a>' +
       otherPlatformLinks() +
@@ -439,6 +461,7 @@ export function pairingBody(a: Agent, secret?: string, pilot = false): string {
       '<p class="note">Enter the code at the setup prompt within ten minutes, then reopen ' +
       h(hostName(host)) +
       '. Keep the code out of chat.</p>' +
+      cliHelpersDisclosure('pair-cli') +
       (host === 'claude-desktop'
         ? desktopExtension()
         : !pilot && (host === 'codex' || host === 'claude-code')
@@ -521,7 +544,9 @@ export function connectionPanel(a: Agent, pilot = false): string {
         '<details class="request-details"><summary>Agent missing its PocketVegas tool?</summary><p>On the machine where you paired, rerun setup and reopen your agent app.</p>' +
         '<a href="' +
         h(connectorHref()) +
-        '" download="pocketvegas">Download setup file</a>' +
+        '" download="pocketvegas">' +
+        h(connectorDownloadLabel()) +
+        '</a>' +
         otherPlatformLinks() +
         commandBlock(localCommand(a)) +
         '</details>';

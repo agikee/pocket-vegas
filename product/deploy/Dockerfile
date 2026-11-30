@@ -9,9 +9,10 @@ RUN cargo build --release --workspace \
   && /out/bin/pocketvegas build-mcpb /out/connect /out/bin/pocketvegas
 
 FROM node:24-bookworm-slim AS web-builder
-WORKDIR /web
+WORKDIR /build/web
 COPY web/package.json web/package-lock.json web/tsconfig.json web/build.ts ./
 RUN npm ci --no-audit --no-fund
+COPY public /build/public
 COPY web/src ./src
 RUN node build.ts --out-dir /out/web/assets
 

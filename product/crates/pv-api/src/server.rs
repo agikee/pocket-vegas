@@ -24,6 +24,7 @@ use crate::conversations::{check_room_route, conversation_control, has_room_bear
 use crate::decision_changes::decision_changes;
 use crate::directory::{agents, pair, renew_pairing};
 use crate::email_verification::{email_route, signup_proof};
+use crate::events::sse_events;
 use crate::google_login::{google_callback, google_entry};
 use crate::health::{room_health, signup_health};
 use crate::hosted::{HostedResponse, create_hosted_credential, handle_hosted_route};
@@ -138,6 +139,20 @@ fn available_connector_platforms(connect_dir: &Path) -> Vec<&'static str> {
         .collect()
 }
 
+fn is_hashed_asset_name(name: &str) -> bool {
+    let parts: Vec<&str> = name.split('.').collect();
+    if parts.len() != 3 {
+        return false;
+    }
+    let hash = parts[1];
+    let ext = parts[2];
+    matches!(ext, "js" | "css")
+        && hash.len() == 8
+        && hash
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
 fn connect_attachment_name(name: &str) -> Option<&'static str> {
     match name {
         "pocketvegas"
@@ -148,13 +163,165 @@ fn connect_attachment_name(name: &str) -> Option<&'static str> {
         "pocketvegas.mjs" => Some("pocketvegas.mjs"),
         "pocketvegas.mcpb"
         | "pocketvegas-darwin-arm64.mcpb"
+        | "pocketvegas-darwin-x86_64.mcpb"
         | "pocketvegas-linux-x86_64.mcpb"
         | "pocketvegas-linux-arm64.mcpb" => Some("pocketvegas.mcpb"),
         _ => None,
     }
 }
 
+async fn build_connector_manifest(state: &AppState) -> Value {
+    let mut artifacts = serde_json::Map::new();
+    for plat in CONNECTOR_PLATFORMS {
+        let filename = format!("pocketvegas-{plat}");
+        if let Ok(bytes) = fs::read(state.connect_dir.join(&filename)).await {
+            let sha = hex::encode(pv_core::crypto::sha256_bytes(&bytes));
+            artifacts.insert(
+                (*plat).to_string(),
+                json!({
+                    "url": format!("/connect/{filename}"),
+                    "sha256": sha,
+                    "size": bytes.len(),
+                }),
+            );
+        }
+    }
+    if let Ok(bytes) = fs::read(state.connect_dir.join("pocketvegas")).await {
+        let sha = hex::encode(pv_core::crypto::sha256_bytes(&bytes));
+        artifacts.insert(
+            "default".to_string(),
+            json!({
+                "url": "/connect/pocketvegas",
+                "sha256": sha,
+                "size": bytes.len(),
+            }),
+        );
+    }
+    if let Ok(bytes) = fs::read(state.connect_dir.join("pocketvegas.mcpb")).await {
+        let sha = hex::encode(pv_core::crypto::sha256_bytes(&bytes));
+        artifacts.insert(
+            "mcpb".to_string(),
+            json!({
+                "url": "/connect/pocketvegas.mcpb",
+                "sha256": sha,
+                "size": bytes.len(),
+            }),
+        );
+    }
+    json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "origin": state.origin,
+        "artifacts": artifacts,
+    })
+}
+
+fn render_install_script(origin: &str) -> String {
+    format!(
+        r#"#!/bin/sh
+set -eu
+ORIGIN="{origin}"
+OS=$(uname -s)
+ARCH=$(uname -m)
+case "$OS:$ARCH" in
+  Darwin:arm64|Darwin:aarch64) PLAT="darwin-arm64" ;;
+  Darwin:x86_64) PLAT="darwin-x86_64" ;;
+  Linux:x86_64|Linux:amd64) PLAT="linux-x86_64" ;;
+  Linux:aarch64|Linux:arm64) PLAT="linux-arm64" ;;
+  *) echo "Unsupported platform: $OS $ARCH" >&2; exit 1 ;;
+esac
+
+TMPDIR=$(mktemp -d "${{TMPDIR:-/tmp}}/pv-install.XXXXXX")
+trap 'rm -rf "$TMPDIR"' EXIT
+chmod 0700 "$TMPDIR"
+
+MANIFEST="$TMPDIR/manifest.json"
+curl -fsSL "$ORIGIN/connect/manifest.json" -o "$MANIFEST"
+
+PARSE=$(python3 - "$MANIFEST" "$PLAT" <<'PY'
+import json, sys
+m = json.load(open(sys.argv[1]))
+a = m.get("artifacts", {{}})
+entry = a.get(sys.argv[2]) or a.get("default")
+if not entry:
+    sys.exit("No matching connector binary found in manifest.")
+print(entry["url"])
+print(entry["sha256"])
+PY
+)
+BIN_URL=$(printf '%s\n' "$PARSE" | sed -n '1p')
+EXPECTED_SHA=$(printf '%s\n' "$PARSE" | sed -n '2p')
+
+BIN_TMP="$TMPDIR/pocketvegas"
+curl -fsSL "$ORIGIN$BIN_URL" -o "$BIN_TMP"
+
+if command -v sha256sum >/dev/null 2>&1; then
+  ACTUAL_SHA=$(sha256sum "$BIN_TMP" | awk '{{print $1}}')
+else
+  ACTUAL_SHA=$(shasum -a 256 "$BIN_TMP" | awk '{{print $1}}')
+fi
+if [ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]; then
+  echo "Checksum mismatch! Expected $EXPECTED_SHA, got $ACTUAL_SHA" >&2
+  exit 1
+fi
+
+DEST_DIR="${{PV_INSTALL_DIR:-$HOME/.local/bin}}"
+mkdir -p "$DEST_DIR"
+chmod 0755 "$BIN_TMP"
+mv -f "$BIN_TMP" "$DEST_DIR/pocketvegas"
+if [ "$OS" = "Darwin" ] && command -v xattr >/dev/null 2>&1; then
+  xattr -d com.apple.quarantine "$DEST_DIR/pocketvegas" 2>/dev/null || true
+fi
+
+echo "Installed PocketVegas connector to $DEST_DIR/pocketvegas (SHA-256 verified)."
+if [ "$#" -gt 0 ]; then
+  exec "$DEST_DIR/pocketvegas" "$@"
+fi
+case ":$PATH:" in
+  *":$DEST_DIR:"*) ;;
+  *) echo "Add to PATH if needed: export PATH=\"$DEST_DIR:\$PATH\"" ;;
+esac
+"#
+    )
+}
+
 async fn serve_asset(state: &AppState, path: &str, head_only: bool) -> Result<Response<Body>> {
+    if path == "/install.sh" {
+        let bytes = render_install_script(&state.origin).into_bytes();
+        let len = bytes.len();
+        let body = if head_only {
+            Body::empty()
+        } else {
+            Body::from(bytes)
+        };
+        let mut resp = Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, "text/x-shellscript; charset=utf-8")
+            .header(header::CONTENT_LENGTH, len.to_string())
+            .body(body)
+            .unwrap();
+        apply_security_headers(resp.headers_mut());
+        return Ok(resp);
+    }
+
+    if path == "/connect/manifest.json" {
+        let manifest = build_connector_manifest(state).await;
+        let bytes = serde_json::to_vec(&manifest).unwrap_or_default();
+        let len = bytes.len();
+        let body = if head_only {
+            Body::empty()
+        } else {
+            Body::from(bytes)
+        };
+        let mut resp = Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::CONTENT_LENGTH, len.to_string())
+            .body(body)
+            .unwrap();
+        apply_security_headers(resp.headers_mut());
+        return Ok(resp);
+    }
+
     if let Some(name) = path.strip_prefix("/connect/")
         && let Some(download_name) = connect_attachment_name(name)
     {
@@ -181,8 +348,8 @@ async fn serve_asset(state: &AppState, path: &str, head_only: bool) -> Result<Re
         return Ok(resp);
     }
 
-    let (rel_path, ext) = if path == "/" {
-        ("index.html", "html")
+    let (rel_path, ext, hashed) = if path == "/" {
+        ("index.html", "html", false)
     } else if let Some(name) = path.strip_prefix("/assets/") {
         ensure(is_valid_asset_name(name), 404, "not_found")?;
         let ext = Path::new(name)
@@ -190,19 +357,26 @@ async fn serve_asset(state: &AppState, path: &str, head_only: bool) -> Result<Re
             .and_then(|e| e.to_str())
             .unwrap_or("");
         ensure(asset_content_type(ext).is_some(), 404, "not_found")?;
-        (name, ext)
+        (name, ext, is_hashed_asset_name(name))
     } else {
         return Err(Problem::not_found("not_found"));
     };
 
     let ct = asset_content_type(ext).ok_or_else(|| Problem::not_found("not_found"))?;
     let bytes = if path == "/" {
-        match fs::read(state.web_dir.join("index.html")).await {
-            Ok(b) => b,
-            Err(_) => fs::read(state.product_root.join("public/index.html"))
-                .await
-                .map_err(|_| Problem::not_found("not_found"))?,
+        let mut html_candidates = vec![state.web_dir.join("index.html")];
+        if let Some(parent) = state.web_dir.parent() {
+            html_candidates.push(parent.join("index.html"));
         }
+        html_candidates.push(state.product_root.join("public/index.html"));
+        let mut found = None;
+        for cand in html_candidates {
+            if let Ok(b) = fs::read(&cand).await {
+                found = Some(b);
+                break;
+            }
+        }
+        found.ok_or_else(|| Problem::not_found("not_found"))?
     } else {
         let candidates = [
             state.web_dir.join("assets").join(rel_path),
@@ -232,6 +406,12 @@ async fn serve_asset(state: &AppState, path: &str, head_only: bool) -> Result<Re
         .body(body)
         .unwrap();
     apply_security_headers(resp.headers_mut());
+    if hashed {
+        resp.headers_mut().insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("public, max-age=31536000, immutable"),
+        );
+    }
     Ok(resp)
 }
 
@@ -351,6 +531,10 @@ async fn dispatch_inner(
                 return Ok(resp);
             }
         }
+    }
+
+    if !scoped && method == Method::GET && pathname == "/api/v1/events" {
+        return sse_events(state, &headers).await;
     }
 
     if !scoped && matches!(method, Method::GET | Method::HEAD) && !pathname.starts_with("/api/v1/")

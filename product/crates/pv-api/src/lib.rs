@@ -9,6 +9,7 @@ pub mod delegate_profiles;
 pub mod directory;
 pub mod dots;
 pub mod email_verification;
+pub mod events;
 pub mod google_login;
 pub mod health;
 pub mod hosted;

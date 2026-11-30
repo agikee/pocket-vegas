@@ -1340,6 +1340,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "deadpool-postgres",
+ "futures-util",
  "hex",
  "http",
  "http-body-util",

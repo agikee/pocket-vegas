@@ -35,7 +35,7 @@ import {
   stateLabel,
   supportsAction,
 } from './onboarding.ts';
-import { meetingList } from './requests.ts';
+import { countdownMarkup, meetingList } from './requests.ts';
 import { agentHostCapabilities } from './readiness.ts';
 
 export const permissions: Record<string, string> = {
@@ -363,7 +363,7 @@ function deskAgents(s: SignedInState): string {
               '</p></div></div>',
           )
           .join('') + link('Manage connections', 'agents')
-      : '<p class="note">Your linked agents will appear here.</p>') +
+      : '<p class="note">Link an agent under Agents to start decisions.</p>') +
     '</section>'
   );
 }
@@ -372,7 +372,7 @@ function resultGuide(r: Receipt): string {
   const prompt = 'What was the outcome of my request with ' + r.friend + '?';
   return (
     '<section class="result-guide"><h2 class="section-title">Understand this result</h2>' +
-    '<p>Return to the agent chat that handled this request. Your agent can explain what the result means.</p>' +
+    '<p>Return to the chat that handled this request—your agent holds what this option means.</p>' +
     '<div class="prompt-line"><span id="result-prompt" tabindex="-1"><span class="prompt-question">' +
     h(prompt) +
     '</span></span><button type="button" class="secondary" data-copy-setup="result-prompt" data-proposal="' +
@@ -381,11 +381,96 @@ function resultGuide(r: Receipt): string {
   );
 }
 
+function setupChecklist(s: SignedInState, compact: boolean): string {
+  if (s.notice.mode === 'onboarding') return '';
+  const verifiedAgent = s.agents.find((a) => a.state === 'linked' && Boolean(a.verifiedAt));
+  const pendingAgent = s.agents.find((a) => a.state === 'linked' || a.state === 'pending');
+  const step1Done = Boolean(verifiedAgent);
+  const step2Done = s.receipts.length > 0 || s.meetings.length > 0;
+  const step3Done = s.friends.some((f) => f.state === 'accepted');
+  const doneCount = Number(step1Done) + Number(step2Done) + Number(step3Done);
+  if (doneCount >= 3) return '';
+
+  const active = !step1Done ? 1 : !step2Done ? 2 : 3;
+  const ctaClass = compact ? 'text-button' : 'primary';
+
+  const step1Body = step1Done
+    ? '<p class="note">Verified · ' + h(verifiedAgent!.name) + '</p>'
+    : active === 1
+      ? '<p class="note">' +
+        (pendingAgent
+          ? 'Finish pairing ' + h(pendingAgent.name) + ' and run the connection check.'
+          : 'Pair Codex, Claude Code, Claude Desktop, or Antigravity.') +
+        '</p>' +
+        (pendingAgent
+          ? link('Finish connecting ' + pendingAgent.name, 'agent/' + pendingAgent.id, ctaClass)
+          : link('Link an agent', 'agents/link', ctaClass))
+      : '<p class="note">Pair your agent on this computer.</p>';
+
+  const step2Body = step2Done
+    ? '<p class="note">First decision completed.</p>'
+    : active === 2
+      ? '<p class="note">Ask ' +
+        h(verifiedAgent?.name ?? 'your agent') +
+        ' in its usual chat. A synthetic partner returns a real five-field receipt.</p>' +
+        '<div class="prompt-line"><span id="next-prompt" tabindex="-1">Pick a dinner spot with the practice agent.</span><button type="button" class="secondary" data-copy-setup="next-prompt">Copy prompt</button></div>'
+      : '<p class="note">Run a private practice decision before adding friends.</p>';
+
+  const step3Body = step3Done
+    ? '<p class="note">Friend connected.</p>'
+    : active === 3
+      ? '<p class="note">Find someone by handle or share your invite link.</p>' +
+        link('Add a friend', 'friends', ctaClass)
+      : '<p class="note">Find someone by handle or share your invite link.</p>';
+
+  const stepRow = (num: number, title: string, done: boolean, body: string): string => {
+    const state = done ? 'done' : active === num ? 'active' : 'upcoming';
+    const mark = done ? icon('check') : String(num);
+    return (
+      '<li class="checklist-step" data-step-state="' +
+      state +
+      '"><span class="step-mark" aria-hidden="true">' +
+      mark +
+      '</span><div class="step-body"><strong>' +
+      h(title) +
+      '</strong>' +
+      body +
+      '</div></li>'
+    );
+  };
+
+  return (
+    '<details class="setup-checklist" open><summary><span>Get started</span><span class="checklist-count">' +
+    doneCount +
+    ' of 3</span>' +
+    icon('down') +
+    '</summary><ol class="checklist-steps">' +
+    stepRow(1, 'Connect your agent', step1Done, step1Body) +
+    stepRow(2, 'Try a practice room', step2Done, step2Body) +
+    stepRow(3, 'Add a friend', step3Done, step3Body) +
+    '</ol></details>'
+  );
+}
+
 export function desk(s: SignedInState): string {
   const limited = s.notice.mode === 'onboarding';
   const meetings = s.meetings;
   const meetingIds = new Set(meetings.map((m) => m.id));
   const receipt = s.receipts.find((r) => r.kind !== 'meeting' && !meetingIds.has(r.id));
+  const releasing = s.requests.find(
+    (r) =>
+      r.kind !== 'meeting' &&
+      !meetingIds.has(r.id) &&
+      r.status === 'approved' &&
+      !s.receipts.some((rc) => rc.id === r.id),
+  );
+  const pendingStrip = releasing
+    ? '<section class="pending-strip"><strong>Decision with ' +
+      h(releasing.friend) +
+      '</strong>' +
+      countdownMarkup(releasing.releaseAt) +
+      '</section>'
+    : '';
   const latest = meetingList(meetings, true, [], s.friends);
   const decision = receipt
     ? '<div class="section-heading"><h2 class="section-title">Latest decision</h2>' +
@@ -393,7 +478,8 @@ export function desk(s: SignedInState): string {
       '</div>' +
       receiptCard(receipt)
     : '';
-  const result = decision + latest;
+  const result = pendingStrip + decision + latest;
+  const checklist = setupChecklist(s, Boolean(result));
   const firstName = s.me.name.split(/\s+/)[0] ?? s.me.name;
   return (
     '<div class="welcome desk-heading"><h1 tabindex="-1">' +
@@ -401,10 +487,10 @@ export function desk(s: SignedInState): string {
     '’s desk</h1><span class="desk-handle">@' +
     h(s.me.handle) +
     '</span></div><div class="desk-pair receipt-section"><div class="desk-lead">' +
-    (result || '<section class="desk-setup">' + nextActionPanel(s) + '</section>') +
+    (result || checklist || '<section class="desk-setup">' + nextActionPanel(s) + '</section>') +
     '</div><aside class="desk-aside">' +
     (receipt ? resultGuide(receipt) : '') +
-    (result ? nextActionPanel(s) : '') +
+    (result ? checklist || nextActionPanel(s) : '') +
     deskAgents(s) +
     '</aside></div><section class="desk-friends"><div class="section-heading"><h2 class="section-title">Friends &amp; permissions</h2>' +
     link('Manage friends', 'friends') +
@@ -455,14 +541,18 @@ export function friendsPage(s: SignedInState): string {
     '<div class="form-foot">' +
     submit('Find person') +
     '</div></form><div id="person-match" aria-live="polite"></div>';
+  const inviteUrl = location.origin + '/#friends/add/@' + s.me.handle;
   const own =
     '<div class="your-handle"><h3 class="small-title">Your handle</h3><p class="handle-text">@' +
     h(s.me.handle) +
     '</p>' +
     link('Change public handle', 'settings') +
-    '<details class="request-details"><summary>Your share code</summary><code class="share-code">' +
+    '<div class="invite-share"><h3 class="small-title">Invite link</h3><div class="share-code-row"><code class="invite-link-code" id="invite-link-value">' +
+    h(inviteUrl) +
+    '</code><button type="button" class="secondary" data-copy-setup="invite-link-value">Copy link</button></div></div>' +
+    '<details class="request-details"><summary>Your share code</summary><div class="share-code-row"><code class="share-code" id="own-share-code">' +
     h(s.me.shareCode) +
-    '</code></details></div>';
+    '</code><button type="button" class="secondary" data-copy-setup="own-share-code">Copy code</button></div></details></div>';
   const list = '<section>' + friendTable(s, true) + '</section>';
   const invitations =
     '<section><h2 class="panel-title">Friend requests</h2>' +
@@ -499,6 +589,13 @@ export function personMatch(person: PeerInfo, s: SignedInState): string {
 
 export const profileKeyPattern = /^[a-z][a-z0-9_]{0,31}$/;
 
+const profileFieldDescriptions: Record<string, string> = {
+  pv_free_busy: 'Only “free” or “busy”',
+  room_opening: 'One adapter-supplied note at room start',
+  dining_preferences: 'Food and restaurant preferences',
+  dietary_preferences: 'Restrictions and allergies',
+};
+
 function profileLabel(key: string): string {
   if (key === 'pv_free_busy') return 'free/busy availability';
   return key === 'room_opening' ? 'private opening statement' : key.replaceAll('_', ' ');
@@ -507,17 +604,16 @@ function profileLabel(key: string): string {
 export function profileField(key: string, selected: boolean): string {
   const text = profileLabel(key);
   const label = (text[0] ?? '').toUpperCase() + text.slice(1);
-  const detail =
-    key === 'pv_free_busy'
-      ? '<small>Only “free” or “busy”, when your agent can supply that detail separately.</small>'
-      : '';
+  const desc = profileFieldDescriptions[key];
+  const detail = desc ? '<small>' + h(desc) + '</small>' : '<small>Custom profile field</small>';
   return (
-    '<label class="checkline"><input type="checkbox" name="profileField" value="' +
+    '<label class="field-toggle"><input type="checkbox" name="profileField" value="' +
     h(key) +
     '" ' +
     (selected ? 'checked' : '') +
-    '><span>' +
+    '><span><strong>' +
     h(label) +
+    '</strong>' +
     detail +
     '</span></label>'
   );
@@ -544,7 +640,15 @@ function profileEditor(s: SignedInState, friend: Friend): string {
       '</h2><p class="note">The profile settings could not be loaded.</p><button type="button" class="secondary" data-retry>Try again</button></section>'
     );
   }
-  const keys = [...new Set(['pv_free_busy', 'room_opening', ...policy.fields])];
+  const keys = [
+    ...new Set([
+      'pv_free_busy',
+      'room_opening',
+      'dining_preferences',
+      'dietary_preferences',
+      ...policy.fields,
+    ]),
+  ];
   const delegated = s.agents.find(
     (agent) =>
       agent.state === 'linked' &&
@@ -554,39 +658,55 @@ function profileEditor(s: SignedInState, friend: Friend): string {
       agent.accessFields.includes('profile'),
   );
   const inChat = delegated
-    ? '<p class="note">Ask ' +
+    ? '<p class="note in-chat-hint">In ' +
       h(delegated.name) +
-      ' to change a permission. For example, “Let my delegate use my food preferences with @' +
+      ': “Let my delegate use my food preferences with @' +
       h(friend.peer.handle ?? '') +
-      '.” Your agent will show the change for you to confirm.</p>'
-    : '<p class="note">To change these permissions in chat, ' +
-      link('choose an agent', 'agents') +
-      ' and allow it to manage profile details for this friend.</p>';
+      '.”</p>'
+    : '<p class="note">To change these permissions in chat, <a href="#agents">choose an agent</a> and allow it to manage profile details for this friend.</p>';
   return (
     '<form class="direction profile-editor" data-op="friend-profile" data-id="' +
     h(friend.id) +
     '" data-revision="' +
     h(policy.revision) +
-    '"><h2 class="panel-title">Your delegate with ' +
+    '"><div class="delegate-header"><h2 class="panel-title">Your delegate with ' +
     h(peer) +
-    '</h2><p class="note">These permissions apply to every new conversation with ' +
+    '</h2><p class="note">Applies to new rooms until changed. ' +
     h(peer) +
-    ' until you change them.</p>' +
+    ' never sees your field list or daily limit.</p>' +
     inChat +
-    '<fieldset class="block"><legend>Allowed details</legend><div data-profile-fields>' +
+    '</div><div class="delegate-matrix"><div class="delegate-controls">' +
+    '<fieldset class="block"><legend>Allowed delegate fields</legend><div class="field-grid" data-profile-fields>' +
     keys.map((key) => profileField(key, policy.fields.includes(key))).join('') +
     '</div></fieldset><details class="request-details"><summary>Add a field by name</summary>' +
-    '<div class="profile-key-entry"><label class="field">Field name<input type="text" name="newField" maxlength="32" placeholder="dining_preferences" autocapitalize="none" autocomplete="off" spellcheck="false" aria-describedby="profile-key-help"></label>' +
+    '<div class="profile-key-entry"><label class="field">Field name<input type="text" name="newField" maxlength="32" placeholder="cuisine" autocapitalize="none" autocomplete="off" spellcheck="false" aria-describedby="profile-key-help"></label>' +
     '<button type="button" class="secondary" data-add-field>Add field</button></div>' +
-    '<p id="profile-key-help" class="note">Use a field name from your agent’s profile. Private values stay with your agent until it prepares a room.</p></details>' +
-    '<p class="note profile-preview"><strong>New rooms may use</strong> <span data-profile-summary aria-live="polite">' +
-    h(profileSummary(policy.fields)) +
-    '</span></p><label class="field profile-limit">Daily request limit<input type="number" name="dailyLimit" min="1" max="256" step="1" value="' +
+    '<p id="profile-key-help" class="note">Use a field name from your agent’s profile. Values stay on your machine until a room starts.</p></details>' +
+    '<label class="field profile-limit">Daily request limit<input type="number" name="dailyLimit" min="1" max="256" step="1" value="' +
     h(policy.dailyLimit) +
     '" required aria-describedby="daily-limit-help"></label>' +
-    '<p id="daily-limit-help" class="note">Maximum requests ' +
+    '<p id="daily-limit-help" class="note">Max requests ' +
     h(peer) +
-    ' can start with you per UTC day (1–256).</p><div class="form-foot">' +
+    ' can start per UTC day (1–256).</p></div>' +
+    '<aside class="visibility-summary" aria-label="Room visibility summary"><h3 class="small-title">Room boundary with ' +
+    h(peer) +
+    '</h3><div class="boundary-group"><p class="boundary-label can-see">' +
+    icon('check') +
+    'Your delegate may receive</p><p class="boundary-value" data-profile-summary aria-live="polite">' +
+    h(profileSummary(policy.fields)) +
+    '</p></div><div class="boundary-group"><p class="boundary-label cannot-see">' +
+    icon('lock') +
+    'Never shared with ' +
+    h(peer) +
+    ' or the room</p><ul class="boundary-list">' +
+    '<li>Unchecked fields and raw local records</li>' +
+    '<li>Option labels and private questions</li>' +
+    '<li>Room dialogue on the receipt (five fields only)</li>' +
+    '<li>Your field list and daily cap (<span data-limit-preview>' +
+    h(policy.dailyLimit) +
+    '</span>/day)</li>' +
+    '</ul></div><p class="note boundary-processor">With both owners’ consent, the external model processor receives the permitted inputs above and room dialogue.</p></aside>' +
+    '</div><div class="form-foot">' +
     submit('Save delegate profile') +
     '</div></form>'
   );
@@ -619,7 +739,9 @@ export function friendDetail(s: SignedInState, id: string | undefined): string {
     f.outgoing.revision +
     '"><h2 class="panel-title">Requests from ' +
     h(f.peer.name) +
-    '</h2><p class="note">You control this permission.</p>' +
+    '</h2><p class="note">You control whether ' +
+    h(f.peer.name) +
+    ' may send requests.</p>' +
     check('invite', 'Allow ' + f.peer.name + ' to send me requests', f.outgoing.invite) +
     '<div class="form-foot">' +
     submit('Save permissions') +
@@ -684,7 +806,7 @@ export function agentsPage(
     return (
       heading(
         'Agents',
-        'Manage the agents that can act for you.',
+        'Link and scope the agents that act for you.',
         link('Link an agent', 'agents/link', 'primary'),
       ) +
       '<div class="columns"><section><h2 class="panel-title">Your connections</h2>' +
@@ -813,13 +935,16 @@ export function settings(s: SignedInState): string {
     '</div></form></details></section>' +
     '<form class="paper-panel" data-op="consent" data-revision="' +
     me.consent.revision +
-    '"><h2 class="panel-title">External model processing</h2>' +
+    '"><div class="panel-head"><h2 class="panel-title">External model processing</h2><span class="state-label' +
+    (renew ? ' warn' : me.consent.allowed ? ' on' : '') +
+    '">' +
+    (renew ? 'Review needed' : me.consent.allowed ? 'On' : 'Off') +
+    '</span></div>' +
     (renew
       ? '<p class="note">Processing terms have changed. Review the updated notice and choose whether to allow private conversations.</p>'
-      : '<p class="note">Saved preference: ' +
-        (me.consent.allowed ? 'On' : 'Off') +
-        (me.consent.effectiveAt ? ' · ' + h(time(me.consent.effectiveAt)) : '') +
-        '</p>') +
+      : me.consent.effectiveAt
+        ? '<p class="note">Updated ' + h(time(me.consent.effectiveAt)) + '</p>'
+        : '') +
     consent(s.notice, renew ? null : me.consent.allowed ? 'on' : 'off') +
     '<div class="form-foot">' +
     submit('Save preference') +

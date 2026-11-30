@@ -99,6 +99,7 @@ impl TestEnv {
             product_root: root.clone(),
             connect_dir: dir.join("connect"),
             web_dir: dir.join("web"),
+            events: pv_api::events::OwnerEventHub::new(),
         });
 
         let app = router_tcp(state);
@@ -924,4 +925,262 @@ async fn two_agent_dinner_search_end_to_end_with_sealed_slots() {
         .unwrap();
     assert_eq!(status_b["status"], "agreed");
     assert_eq!(status_b["slot"]["start"], "2030-06-15T19:00:00.000Z");
+}
+
+#[tokio::test]
+async fn daemon_doctor_wizards_and_verified_update_cli() {
+    use pv_connector::updater::current_platform_slug;
+    use pv_connector::wizards::{run_init_calendar_with_io, run_init_profile_with_io};
+    use std::io::Cursor;
+    use std::path::Path;
+
+    let env = TestEnv::start(55492).await;
+    let mut owner = OwnerHttp::new(&env.origin);
+    owner.signup("Nadia", "nadia_cli").await;
+
+    let ag = owner
+        .call(
+            "POST",
+            "/agents",
+            Some(json!({
+                "name": "Nadia Mac",
+                "host": "codex",
+                "scopes": ["friends", "requests", "receipts"]
+            })),
+        )
+        .await;
+    let agent_file = env
+        .dir
+        .join("home")
+        .join(".config")
+        .join("pocketvegas")
+        .join("agent.json");
+    link_device(
+        &env.origin,
+        ag["pairingCode"].as_str().unwrap(),
+        &agent_file,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+
+    // Populate connect_dir with a fresh signed-manifest artifact matching current platform
+    let connect_dir = env.dir.join("connect");
+    fs::create_dir_all(&connect_dir).unwrap();
+    let slug = current_platform_slug();
+    let artifact_name = format!("pocketvegas-{slug}");
+    let new_binary_bytes = b"#!/bin/sh\necho pocketvegas-updated\n";
+    fs::write(connect_dir.join(&artifact_name), new_binary_bytes).unwrap();
+    fs::write(connect_dir.join("pocketvegas"), new_binary_bytes).unwrap();
+
+    let bin = env!("CARGO_BIN_EXE_pocketvegas");
+    let daemon_dir = env.dir.join("daemons");
+    let fake_home = env.dir.join("home");
+
+    // 1. Daemon install -> status -> stop -> uninstall via CLI (without touching host launchctl/systemd)
+    let inst = tokio::process::Command::new(bin)
+        .args(["daemon", "install", &agent_file.to_string_lossy()])
+        .env("HOME", &fake_home)
+        .env("PV_DAEMON_DIR", &daemon_dir)
+        .env("PV_DAEMON_NO_SERVICE_MGR", "1")
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        inst.status.success(),
+        "daemon install failed: {}",
+        String::from_utf8_lossy(&inst.stderr)
+    );
+    let inst_json: Value = serde_json::from_slice(&inst.stdout).unwrap();
+    let unit_path = PathBuf::from(inst_json["unitPath"].as_str().unwrap());
+    assert!(unit_path.is_file(), "unit file should exist");
+    let unit_text = fs::read_to_string(&unit_path).unwrap();
+    assert!(unit_text.contains("PV_AGENT_FILE"));
+    assert!(unit_text.contains("serve"));
+
+    let st = tokio::process::Command::new(bin)
+        .args(["daemon", "status", &agent_file.to_string_lossy()])
+        .env("HOME", &fake_home)
+        .env("PV_DAEMON_DIR", &daemon_dir)
+        .env("PV_DAEMON_NO_SERVICE_MGR", "1")
+        .output()
+        .await
+        .unwrap();
+    assert!(st.status.success());
+    let st_json: Value = serde_json::from_slice(&st.stdout).unwrap();
+    assert_eq!(st_json["installed"], true);
+
+    let stopped = tokio::process::Command::new(bin)
+        .args(["daemon", "stop", &agent_file.to_string_lossy()])
+        .env("HOME", &fake_home)
+        .env("PV_DAEMON_DIR", &daemon_dir)
+        .env("PV_DAEMON_NO_SERVICE_MGR", "1")
+        .output()
+        .await
+        .unwrap();
+    assert!(stopped.status.success());
+
+    // 2. Interactive profile & calendar wizards (library IO tests with mode-0600 verification)
+    let profile_path = fake_home
+        .join(".config")
+        .join("pocketvegas")
+        .join("profile.json");
+    let profile_in = format!(
+        "{}\nramen, Thai\nvegetarian\nmoderate\nfree\nneighborhood=Mission\n",
+        profile_path.display()
+    );
+    let mut prof_out = Vec::new();
+    let prof_res = run_init_profile_with_io(
+        &agent_file,
+        &mut Cursor::new(profile_in.as_bytes()),
+        &mut prof_out,
+    )
+    .unwrap();
+    assert_eq!(prof_res["configured"]["configured"], true);
+    let pmode = fs::metadata(&profile_path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(pmode, 0o600);
+    let prof_saved: Value =
+        serde_json::from_str(&fs::read_to_string(&profile_path).unwrap()).unwrap();
+    assert_eq!(prof_saved["dining_preferences"], "ramen, Thai");
+    assert_eq!(prof_saved["neighborhood"], "Mission");
+
+    let cal_in = "https://caldav.example.invalid/dav/\nnadia@example.invalid\napp-pass-123\nUTC\n60\n18:30,19:30\n";
+    let mut cal_out = Vec::new();
+    let cal_res = run_init_calendar_with_io(
+        &agent_file,
+        Path::new(bin),
+        &mut Cursor::new(cal_in.as_bytes()),
+        &mut cal_out,
+    )
+    .await
+    .unwrap();
+    assert_eq!(cal_res["timeZone"], "UTC");
+    assert_eq!(cal_res["durationMinutes"], 60);
+    let cal_path = PathBuf::from(cal_res["caldavPath"].as_str().unwrap());
+    assert_eq!(
+        fs::metadata(&cal_path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+
+    // 3. Doctor CLI (--json) verifies credentials, server health, manifest parity, auth, profile & calendar
+    let dec_pool = env.settings(DbRole::Decision).build_pool().unwrap();
+    let dec_db = dec_pool.get().await.unwrap();
+    dec_db.execute("SELECT pv.beat()", &[]).await.unwrap();
+    let doc = tokio::process::Command::new(bin)
+        .args(["doctor", "--json", &agent_file.to_string_lossy()])
+        .env("HOME", &fake_home)
+        .env("PV_DAEMON_DIR", &daemon_dir)
+        .env("PV_DAEMON_NO_SERVICE_MGR", "1")
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        doc.status.success(),
+        "doctor failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&doc.stdout),
+        String::from_utf8_lossy(&doc.stderr)
+    );
+    let doc_json: Value = serde_json::from_slice(&doc.stdout).unwrap();
+    assert_eq!(doc_json["ok"], true);
+    let checks = doc_json["checks"].as_array().unwrap();
+    for expected in [
+        "credentials",
+        "server_health",
+        "connector_version",
+        "authentication",
+        "delegate_profile",
+        "calendar",
+    ] {
+        let item = checks
+            .iter()
+            .find(|c| c["name"] == expected)
+            .unwrap_or_else(|| panic!("missing doctor check {expected}"));
+        assert_eq!(
+            item["status"], "ok",
+            "expected {expected} to be ok, got {item:?}"
+        );
+    }
+
+    // 4. Verified updater (`update --check`, real download + SHA-256 verify, then idempotent up-to-date)
+    let target_bin = env.dir.join("target-pocketvegas");
+    fs::write(&target_bin, b"old-binary-bytes").unwrap();
+    fs::set_permissions(&target_bin, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let check_out = tokio::process::Command::new(bin)
+        .args([
+            "update",
+            "--origin",
+            &env.origin,
+            "--check",
+            "--target-bin",
+            &target_bin.to_string_lossy(),
+        ])
+        .env("HOME", &fake_home)
+        .env("PV_DAEMON_DIR", &daemon_dir)
+        .env("PV_DAEMON_NO_SERVICE_MGR", "1")
+        .output()
+        .await
+        .unwrap();
+    assert!(check_out.status.success());
+    let check_json: Value = serde_json::from_slice(&check_out.stdout).unwrap();
+    assert_eq!(check_json["upToDate"], false);
+    assert_eq!(check_json["updated"], false);
+
+    let upd_out = tokio::process::Command::new(bin)
+        .args([
+            "update",
+            "--origin",
+            &env.origin,
+            "--target-bin",
+            &target_bin.to_string_lossy(),
+            &agent_file.to_string_lossy(),
+        ])
+        .env("HOME", &fake_home)
+        .env("PV_DAEMON_DIR", &daemon_dir)
+        .env("PV_DAEMON_NO_SERVICE_MGR", "1")
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        upd_out.status.success(),
+        "update failed: {}",
+        String::from_utf8_lossy(&upd_out.stderr)
+    );
+    let upd_json: Value = serde_json::from_slice(&upd_out.stdout).unwrap();
+    assert_eq!(upd_json["updated"], true);
+    assert_eq!(fs::read(&target_bin).unwrap(), new_binary_bytes);
+
+    let upd_again = tokio::process::Command::new(bin)
+        .args([
+            "update",
+            "--origin",
+            &env.origin,
+            "--target-bin",
+            &target_bin.to_string_lossy(),
+        ])
+        .env("HOME", &fake_home)
+        .env("PV_DAEMON_DIR", &daemon_dir)
+        .env("PV_DAEMON_NO_SERVICE_MGR", "1")
+        .output()
+        .await
+        .unwrap();
+    assert!(upd_again.status.success());
+    let upd_again_json: Value = serde_json::from_slice(&upd_again.stdout).unwrap();
+    assert_eq!(upd_again_json["upToDate"], true);
+    assert_eq!(upd_again_json["updated"], false);
+
+    // 5. Daemon uninstall cleans up unit file
+    let uninst = tokio::process::Command::new(bin)
+        .args(["daemon", "uninstall", &agent_file.to_string_lossy()])
+        .env("HOME", &fake_home)
+        .env("PV_DAEMON_DIR", &daemon_dir)
+        .env("PV_DAEMON_NO_SERVICE_MGR", "1")
+        .output()
+        .await
+        .unwrap();
+    assert!(uninst.status.success());
+    let uninst_json: Value = serde_json::from_slice(&uninst.stdout).unwrap();
+    assert_eq!(uninst_json["removed"], true);
+    assert!(!unit_path.exists());
 }

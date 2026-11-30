@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64};
 
 use pv_api::dots::{DotsClientRegistry, shared_plugin_link};
 use pv_api::email_verification::EmailVerificationConfig;
+use pv_api::events::OwnerEventHub;
 use pv_api::google_login::GoogleProvider;
 use pv_api::server::{router_tcp, router_tunnel};
 use pv_api::state::{AppMode, AppState};
@@ -96,6 +97,22 @@ async fn run() -> Result<(), String> {
         .filter(|s| !s.is_empty())
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| local_state.join("web/assets"));
+    let mut timing = ReleaseTiming::default();
+    if site.scheme() == "http" {
+        if let Ok(raw) = env::var("PV_TEST_DECISION_SECONDS")
+            && let Ok(val) = raw.parse::<f64>()
+            && (1.0..=300.0).contains(&val)
+        {
+            timing.decision_seconds = val;
+        }
+        if let Ok(raw) = env::var("PV_TEST_RELEASE_SECONDS")
+            && let Ok(val) = raw.parse::<f64>()
+            && (timing.decision_seconds..=300.0).contains(&val)
+        {
+            timing.release_seconds = val;
+        }
+    }
+    let events = OwnerEventHub::new();
     let state = Arc::new(AppState {
         pool,
         origin: origin.clone(),
@@ -104,7 +121,7 @@ async fn run() -> Result<(), String> {
         invitation_required,
         model_provider,
         notice,
-        timing: ReleaseTiming::default(),
+        timing,
         dots_plugin_url,
         dots_registry: Arc::new(DotsClientRegistry::default()),
         google,
@@ -117,6 +134,7 @@ async fn run() -> Result<(), String> {
         product_root: root,
         connect_dir,
         web_dir,
+        events: events.clone(),
     });
 
     let bind = env::var("PV_BIND").unwrap_or_else(|_| "127.0.0.1".to_string());
@@ -133,6 +151,7 @@ async fn run() -> Result<(), String> {
         .map_err(|e| format!("Failed to bind {addr}: {e}"))?;
 
     let (shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(false);
+    events.spawn_listener(settings, shutdown_rx.clone());
     tokio::spawn(async move {
         let ctrl_c = tokio::signal::ctrl_c();
         #[cfg(unix)]
