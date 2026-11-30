@@ -1222,7 +1222,7 @@ async fn agent_mode_scheduling_incoming_answer_meeting_and_guided_setup_defaults
             "/agents",
             Some(json!({
                 "name": "Alice Desktop",
-                "host": "claude-desktop",
+                "host": "antigravity",
                 "scopes": ["friends", "requests", "receipts"]
             })),
         )
@@ -1233,7 +1233,7 @@ async fn agent_mode_scheduling_incoming_answer_meeting_and_guided_setup_defaults
             "/agents",
             Some(json!({
                 "name": "Bob Desktop",
-                "host": "claude-desktop",
+                "host": "antigravity",
                 "scopes": ["friends", "requests", "receipts"]
             })),
         )
@@ -1259,11 +1259,12 @@ async fn agent_mode_scheduling_incoming_answer_meeting_and_guided_setup_defaults
                     "--defaults",
                     "--tz",
                     "UTC",
-                    "claude-desktop",
+                    "antigravity",
                     &origin,
                     &aid,
                 ])
                 .env("HOME", &home)
+                .env("PATH", "")
                 .stdin(std::process::Stdio::piped())
                 .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::piped())
@@ -1289,8 +1290,9 @@ async fn agent_mode_scheduling_incoming_answer_meeting_and_guided_setup_defaults
     let aid_a = ag_a["id"].as_str().unwrap();
     let aid_b = ag_b["id"].as_str().unwrap();
     let out_a = run_setup(&fake_home_a, aid_a, ag_a["pairingCode"].as_str().unwrap()).await;
-    assert!(out_a.contains("MCP server registered automatically for claude-desktop"));
+    assert!(out_a.contains("MCP server registered automatically for antigravity"));
     assert!(out_a.contains("Availability & meeting key: agent (timeZone: UTC)"));
+    assert!(fake_home_a.join(".gemini/config/mcp_config.json").is_file());
     let _out_b = run_setup(&fake_home_b, aid_b, ag_b["pairingCode"].as_str().unwrap()).await;
 
     // Both owners should have incomingAgentId auto-selected on pair!
