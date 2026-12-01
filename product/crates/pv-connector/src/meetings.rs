@@ -182,11 +182,11 @@ struct PendingIncomingMeeting {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-struct StoredMeetingKey {
+pub(crate) struct StoredMeetingKey {
     #[serde(rename = "publicKey")]
-    public_key: String,
+    pub(crate) public_key: String,
     #[serde(rename = "privateKey")]
-    private_key: String,
+    pub(crate) private_key: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -354,7 +354,7 @@ fn with_next_step(mut result: Value, find_time: bool) -> Value {
     result
 }
 
-fn active_key(base: &Path) -> Result<StoredMeetingKey> {
+pub(crate) fn active_key(base: &Path) -> Result<StoredMeetingKey> {
     if let Some(existing) = get_private::<StoredMeetingKey>(&base.join("key.json"))? {
         return Ok(existing);
     }
@@ -370,7 +370,7 @@ fn active_key(base: &Path) -> Result<StoredMeetingKey> {
     )
 }
 
-fn friend_choice(matches: &[Value]) -> Value {
+pub(crate) fn friend_choice(matches: &[Value]) -> Value {
     let list: Vec<Value> = matches
         .iter()
         .map(|m| json!({ "name": m["name"], "handle": m["handle"] }))

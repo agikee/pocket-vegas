@@ -35,6 +35,11 @@ pub const CONVERSATION_TOOLS: &[&str] = &[
     "answer_meeting",
     "practice_decision",
     "edit_friend_permission",
+    "propose_choice",
+    "receive_choices",
+    "answer_choice",
+    "choice_status",
+    "cancel_choice",
 ];
 
 fn now_ms() -> u64 {

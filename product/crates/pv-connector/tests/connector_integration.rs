@@ -425,10 +425,21 @@ async fn mcp_chat_isolation_permission_elicitation_and_practice_decision() {
         .await;
     assert_eq!(init["result"]["serverInfo"]["name"], "pocketvegas");
 
-    // 2. tools/list has all 21 tools (including answer_meeting)
+    // All identity-bound tools are exposed only on a connector with a trusted chat.
     let listed = mcp.request("tools/list", json!({})).await;
     let tools = listed["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 21);
+    assert_eq!(tools.len(), 26);
+    let unbound = pv_connector::mcp::list_tools_value(false);
+    for name in pv_connector::chat_identity::CONVERSATION_TOOLS {
+        assert!(tools.iter().any(|tool| tool["name"] == *name));
+        assert!(
+            !unbound["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|tool| tool["name"] == *name)
+        );
+    }
 
     let chat1 = Uuid::new_v4().to_string();
     let chat2 = Uuid::new_v4().to_string();
@@ -1442,5 +1453,144 @@ async fn agent_mode_scheduling_incoming_answer_meeting_and_guided_setup_defaults
             .as_str()
             .unwrap()
             .contains("3:00 PM")
+    );
+}
+
+#[tokio::test]
+async fn overlapping_shared_choices_replay_and_disambiguate_in_the_original_chat() {
+    use pv_connector::{conversation::ChatBinding, shared_choice::SharedChoice};
+    use pv_core::crypto::random_token;
+
+    let env = TestEnv::start(55523).await;
+    let mut alice = OwnerHttp::new(&env.origin);
+    let mut robin = OwnerHttp::new(&env.origin);
+    alice.signup("Alice", "alice_shared").await;
+    robin.signup("Robin", "robin_shared").await;
+    let friend = alice
+        .call("POST", "/friends", Some(json!({"handle":"@robin_shared"})))
+        .await;
+    robin
+        .call(
+            "PUT",
+            &format!("/friends/{}", friend["id"].as_str().unwrap()),
+            Some(json!({"decision":"accepted","revision":1,"invite":true})),
+        )
+        .await;
+    let mut files = Vec::new();
+    for (owner, host) in [(&mut alice, "codex"), (&mut robin, "claude-code")] {
+        let ag = owner
+            .call(
+                "POST",
+                "/agents",
+                Some(json!({"name":host,"host":host,"scopes":["friends","requests","receipts"]})),
+            )
+            .await;
+        let file = env.dir.join(format!("{host}.json"));
+        link_device(
+            &env.origin,
+            ag["pairingCode"].as_str().unwrap(),
+            &file,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        owner
+            .call(
+                "PUT",
+                "/me/incoming-agent",
+                Some(json!({"agentId":ag["id"]})),
+            )
+            .await;
+        files.push(file);
+    }
+
+    let bind = |index: usize, ns: &str| {
+        let file = files[index].clone();
+        let api = agent_api(&file).unwrap();
+        let chat = ChatBinding::new(api.clone(), file.clone(), ns.to_owned()).unwrap();
+        SharedChoice::new(api, file, chat).unwrap()
+    };
+    let sender_ns = random_token();
+    let receiver_ns = random_token();
+    let sender = bind(0, &sender_ns);
+    let receiver = bind(1, &receiver_ns);
+    assert_eq!(
+        receiver.receive("@alice_shared").await.unwrap()["status"],
+        "receiving"
+    );
+    let labels = ["Ferry".to_string(), "Train".to_string()];
+    let other = ["Garden".to_string(), "Museum".to_string()];
+    let start = || sender.start("@robin_shared", &labels, &labels[..1]);
+    let (first, duplicate) = tokio::join!(start(), start());
+    assert_eq!(first.unwrap(), duplicate.unwrap());
+    assert_eq!(
+        sender.start("Robin", &other, &other).await.unwrap()["status"],
+        "pending"
+    );
+    let options = sender.status(None, None).await.unwrap();
+    assert_eq!(options["status"], "choose_request");
+    let choices = options["shortlists"].as_array().unwrap();
+    assert_eq!(choices.len(), 2);
+    let garden_selector = choices
+        .iter()
+        .find(|item| item["choices"] == json!(other))
+        .unwrap()["which"]
+        .as_str()
+        .unwrap();
+    assert_eq!(
+        bind(0, &sender_ns)
+            .status(None, Some(garden_selector))
+            .await
+            .unwrap()["choices"],
+        json!(other)
+    );
+    assert_eq!(
+        receiver.answer(None, None, &[]).await.unwrap()["status"],
+        "choose_request"
+    );
+    assert_eq!(
+        bind(1, &random_token())
+            .receive("@alice_shared")
+            .await
+            .unwrap()["status"],
+        "none"
+    );
+    assert_eq!(
+        sender.cancel(None, Some(garden_selector)).await.unwrap()["status"],
+        "withdrawn"
+    );
+    assert_eq!(
+        receiver
+            .answer(None, Some("Train"), &labels[1..])
+            .await
+            .unwrap()["status"],
+        "approved"
+    );
+
+    tokio::time::sleep(Duration::from_millis(1900)).await;
+    let dec = env.settings(DbRole::Decision).build_pool().unwrap();
+    assert_eq!(decide_due(&dec, 16).await.unwrap().len(), 1);
+    for (index, ns) in [(0, &sender_ns), (1, &receiver_ns)] {
+        let resumed = bind(index, ns);
+        let status = resumed.status(None, Some("Train")).await.unwrap();
+        assert_eq!(status["status"], "no_agreement");
+        assert!(status.get("choice").is_none());
+        assert_eq!(resumed.status(None, Some("Train")).await.unwrap(), status);
+        assert_eq!(
+            resumed.status(None, Some("Garden")).await.unwrap()["status"],
+            "withdrawn"
+        );
+    }
+    let admin = env.settings(DbRole::Admin).build_pool().unwrap();
+    let db = admin.get().await.unwrap();
+    let row = db.query_one("SELECT (SELECT count(*) FROM pv.shared_shortlists) AS total, (SELECT count(envelope) FROM pv.shared_shortlists) AS pending, (SELECT count(*) FROM pv.receipts) AS receipts", &[]).await.unwrap();
+    assert_eq!(
+        (
+            row.get::<_, i64>("total"),
+            row.get::<_, i64>("pending"),
+            row.get::<_, i64>("receipts")
+        ),
+        (2, 0, 1)
     );
 }

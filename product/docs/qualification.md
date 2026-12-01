@@ -1,6 +1,6 @@
 # Production qualification
 
-Historical measurements through the one-sentence meeting pilot used connection-wide delivery. Current native chats receive only the rooms attached to their trusted conversation. Run `npm run verify:chat-isolation` from the product directory for the scoped native-host check. `npm run verify:codex` also exercises a scoped exchange between two Codex hosts.
+Historical measurements through the one-sentence meeting pilot used connection-wide delivery. Current native chats receive only the rooms attached to their trusted conversation. From `product/`, run `cargo build --workspace` followed by `python3 test/isolated-e2e.py` for the Rust service privacy check. Run `python3 test/native-shared-choice.py` to exercise the installed Codex and Claude Code clients together.
 
 On the owner's host, the connector discards expired bearer copies when used. Explicit revocation removes that chat's saved bearer and renewal record. Local proposal journals and incoming-chat assignments survive restarts for idempotency and recovery. They follow the owner's device retention policy; server credential expiry does not erase these device files.
 
@@ -390,3 +390,17 @@ Cross-compiled `x86_64-unknown-linux-gnu.2.36` and `aarch64-unknown-linux-gnu.2.
 - **Live OpenAI Dots verification**: On November 29–30, 2026, a real OpenAI Dot running in the macOS ChatGPT Desktop app completed OAuth2/PKCE/CIMD authorization against `https://pocketvegas.dev/oauth/authorize` (`Referrer-Policy: same-origin` with WebKit `Origin: null` + `Sec-Fetch-Site: same-origin` support) and called authenticated `POST /mcp` (`Origin: https://chatgpt.com`) live to inspect friend connections. Hosted `/mcp` was then expanded (`hosted_mcp.rs`, `practice.rs`) to expose `practice_decision`, `list_requests`, and `receipts`, verified end-to-end against real `pv-room` practice execution (`Cedar Café`, 5-field receipt) while preserving conversation isolation for scoped local chats.
 - **One-command onboarding & agent-native scheduling (`pv-connector`, `install.sh`)**: Updated `/install.sh` to reattach `/dev/tty` when piped into `setup` and strip macOS quarantine after SHA-256 verification. Upgraded `pocketvegas setup` (`--defaults`, `--calendar agent|macos-calendar|caldav`, `--tz`, `--daemon|--no-daemon`) to pair credentials (`0600`), register the MCP host, detect IANA time zone, register the X25519 meeting key, and auto-select the first paired local agent as `incoming_agent`. Added `mode: "agent"` (eliminating `setup_required` via `confirm_availability`, `availableOptions` / `senderAvailable`, `agreed_ready_to_book`, and incoming `awaiting_owner_confirmation` + `answer_meeting`) and read-only free/busy `mode: "macos-calendar"` alongside existing CalDAV and custom adapters.
 - **Allow-by-default, restrict-anytime sharing (`033_onboarding_defaults.sql`, `PUT /api/v1/me/defaults`)**: Added owner-level default sharing rules (`default_invite`, `default_profile_fields`, `default_profile_revision`) and `pv.grants.profile_inherits_default` (preserving pre-033 friendships as custom on upgrade). Verified default inheritance on friend acceptance, explicit `invite: false` overrides, per-friend restriction locking (`inheritsDefault: false`), global default propagation without broadening restricted friends, one-click `resetToDefaults`, and formal desktop/phone visual sign-off in [design-review.md](design-review.md).
+
+## Shared choices after a disconnect
+
+Two synthetic friends used separate local owner profiles, a disposable PostgreSQL database and the Rust API and workers. Codex proposed Thai, Sushi and Tacos. While Claude Code was offline, another Codex chat sent and withdrew a second shortlist. Robin resumed the designated Claude session and accepted Sushi. Each owner recovered one five-field receipt and one private receipt file for the same proposal and option. A second Claude chat could not take over Robin’s receiving assignment. Unrelated chats on both hosts saw zero receipts.
+
+The native test uses Codex app-server tool calls and scripted loopback Claude responses. It exercises host identity, process restart, routing and receipt recovery. A separate disposable-database test races duplicate starts, disambiguates two shortlists in one chat and checks that disjoint selections produce one **No agreement** receipt. Connector tests interrupt directory sync, reject a conflicting local receipt and retry interrupted acknowledgments. These checks use no paid model inference.
+
+Run the checks from `product/`.
+
+```sh
+cargo build --workspace
+python3 test/native-shared-choice.py
+cargo test --locked -p pv-connector -- --test-threads=1
+```

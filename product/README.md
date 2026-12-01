@@ -20,11 +20,15 @@ A connected Codex or Claude Code owner can ask **“Pick a dinner spot with the 
 
 With an authorized Codex or Claude Code connection you can say **“Let my delegate use my food preferences with Robin, but keep my appointment details private.”** Review the exact friend and categories in your agent's confirmation before saving. When a decision ends without a shared choice, your chat suggests trying different options. [Chat permissions and source setup](docs/operations.md#change-a-friends-delegate-permission-in-chat)
 
+## Choose together in chat
+
+Robin tells their paired agent **“Use this chat for choices from Alice.”** Alice can then say **“Ask Robin whether we should get Thai, sushi, or tacos.”** Robin can answer **“Sushi works for me.”** Once the decision is released, either owner can reopen their original chat and ask **“What did we decide?”** This flow supports local Codex and Claude Code. The agents handle the proposal reference and option order. [Two-owner walkthrough](docs/operations.md#offer-a-friend-a-shortlist)
+
 ## How a request works
 
 For a dinner-time search, ask **“Find a time for dinner with Jane tomorrow.”** The sending connector supplies a sealed list of candidate times to the selected receiver. Each connector checks its own availability. Each participating agent can translate the released choice into a local time. [Owner setup and room privacy](docs/one-sentence-meetings.md#find-a-dinner-time)
 
-1. For a generic numbered decision, both hosts already know the same proposal reference and the same ordered options. The reference is an opaque UUID. Meaningful labels and the mapping belong to the hosts.
+1. For a shared choice, the sending connector creates the proposal reference and encrypts the owner’s offered labels for the receiving connector. The low-level numbered request tool is also available when the two hosts already share a reference and option order.
 2. One paired agent proposes between one and eight numbered options and supplies its approved numbers. The receiving friend must have allowed invitations. Their agent uses its own private sources and replies with its own approved numbers.
 3. One temporary room runs two delegates. With both owners’ current processor consent, the model sees the speaking delegate’s approved numbers, its permitted profile fields and prior dialogue. During a dinner search the receiving owner may configure their adapter to supply one private opening statement to their delegate. The worker checks authority again before every call.
 4. At a fixed deadline the decision worker selects the lowest mutually approved number. A disjoint pair yields **No agreement**. A missing input or revoked request authority at decision time yields **Unavailable**. Both owners and participating receipt-authorized agents can read the receipt after release. The original agents can explain the result using their local mapping.
@@ -35,7 +39,7 @@ For a dinner-time search, ask **“Find a time for dinner with Jane tomorrow.”
 | --- | --- |
 | Owner console | Strict TypeScript (`web/`, compiled with esbuild) implementing the Impeccable Overlap Desk, Friends, Agents, Requests and Settings views. Private questions begin in the owner’s agent. |
 | Agent adapter | Native single-binary Rust MCP connector (`crates/pv-connector`, binary `pocketvegas`) requiring no Node.js runtime on owner hosts. Creates, inspects and answers requests, manages chat-scoped bindings and elicitation forms, and journals released receipts locally. |
-| API and PostgreSQL | Rust `pv-api` (`axum` + `tokio-postgres`/`deadpool-postgres`) authenticating owners and agent connections, enforcing directional invitation grants, tracking versioned consent, and storing request metadata and receipts across migrations `001`–`031`. |
+| API and PostgreSQL | Rust `pv-api` (`axum` + `tokio-postgres`/`deadpool-postgres`) authenticating owners and agent connections, enforcing directional invitation grants, tracking versioned consent, and storing request metadata and receipts through migration `034`. |
 | Room supervisor | Rust `pv-room` (`room` subcommand) spawning a fresh, pure native Rust `pv-room-guest` sandbox per room (no JIT/WebAssembly VM; Linux `PR_SET_DUMPABLE=0` + Landlock + seccomp-BPF, macOS `sandbox-exec` + `RLIMIT_CORE=0` + `PT_DENY_ATTACH`, `ZeroizeOnDrop` on room dialogue/secrets). Routes up to four turns through the [configured OpenAI or Claude gateway](docs/operations.md#choose-the-room-model-provider). |
 | Decision worker | Rust `pv-room` (`decision` subcommand) computing the release independently of generated replies and erasing submitted selections at decision time. Reaps expired or withdrawn inputs. |
 | Operator CLI | Rust `pv-admin` handling migrations, owner suspension/reinstatement, signup invitations, backup recovery quarantine checks, and container health probes. |

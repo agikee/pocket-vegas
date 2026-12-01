@@ -50,6 +50,15 @@ An owner can say “Let my delegate use my food preferences with Robin. Keep my 
 
 For a decision, show the owner the agreed option in their agent's words when that agent has the matching local label. If there is no shared choice, offer another set of options. If a decision is still open, let the person check the same request in the same chat. A terminal unavailable result can offer a fresh attempt without speculating about the friend's circumstances. Only diagnose a source or connection problem when observed on the owner's side. A generic decision should work at any hour without asking about timing preferences.
 
+## A shared choice in chat
+
+Robin can tell their agent, “Use this chat for choices from Alex.” That conversation becomes the place to check Alex’s offers and reply. Alex can then say, “Ask Robin whether we should get Thai, sushi, or tacos.” Keep the options in Alex’s order. Resolve a duplicate name by showing matching handles before sending. The two participating agents handle proposal references, room credentials and option numbers internally.
+
+- **Sender.** Confirm delivery only after the service accepts the proposal. “I sent Robin your choices. You can ask me here what you decided.” A lost connection can leave delivery uncertain. Offer to check the same request when the connection returns.
+- **Recipient.** In the designated chat, present the sender and their offered options. “Alex suggested Thai, sushi, or tacos. Which would work for you?” Accept several or none. Keep private reasons and the other person's accepted choices out of status updates.
+- **Follow-up.** “What did we decide?” reads the current chat. Report “You and Robin agreed on sushi” once the released result matches that local option. For no agreement, offer to try different options. If the choice is missing locally, explain that this agent cannot identify it. In a fresh chat, “There’s no shared choice in this chat” is sufficient.
+- **Cancellation.** “Cancel that request” acts on a single identified pending choice. If there are several candidates, name their locally visible options and ask which to cancel. Confirm success once the service records it. If another action finished first, report the resulting state. A lost acknowledgment warrants a status check.
+
 ## Design provenance
 
 The selected study used Impeccable 4.10.0, its Operate guidance, original halftone artwork and the SIL-licensed Archivo typeface. [Impeccable source at the selected revision](https://github.com/pbakaus/impeccable/tree/b49177d32788f2dc585c42831d845dacf1ebed2c)

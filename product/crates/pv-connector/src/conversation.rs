@@ -150,14 +150,19 @@ async fn receiver_grant(
     file: &Path,
     id: &str,
     kind: &str,
+    shortlist_chat: Option<&str>,
 ) -> Result<ReceiverGrant> {
-    let binding = incoming_proof(file, id)?;
-    let result = api
-        .post(
-            "/connector/conversations/receive",
-            &json!({ "id": id, "binding": binding, "kind": kind }),
-        )
-        .await?;
+    let binding = match shortlist_chat {
+        Some(namespace) => {
+            URL_SAFE_NO_PAD.encode(derive_bytes(namespace, &format!("receive-shortlist/{id}"))?)
+        }
+        None => incoming_proof(file, id)?,
+    };
+    let mut input = json!({ "id": id, "binding": binding, "kind": kind });
+    if shortlist_chat.is_some() {
+        input["shortlist"] = json!(true);
+    }
+    let result = api.post("/connector/conversations/receive", &input).await?;
     let grant = check_grant(&result, Some(id))?;
     let offer = result.get("offer").cloned().unwrap_or(Value::Null);
     Ok(ReceiverGrant {
@@ -167,7 +172,7 @@ async fn receiver_grant(
     })
 }
 
-fn pairing_audience(api: &ApiClient, file: &Path) -> Result<PairedAudience> {
+pub(crate) fn pairing_audience(api: &ApiClient, file: &Path) -> Result<PairedAudience> {
     let device: Value = get_private(file)?.ok_or_else(ConnError::not_found)?;
     let agent_id = device
         .get("agentId")
@@ -294,6 +299,15 @@ impl ChatBinding {
         get_private(&self.rooms.join(format!("{id}.json")))
     }
 
+    /// Recorded on the host after the grant was issued. Once this upper
+    /// bound passes, the server's original 24-hour room has also expired.
+    pub(crate) fn may_have_room_authority(&self, id: &str) -> Result<bool> {
+        let day_ms = 24 * 60 * 60 * 1000;
+        Ok(self
+            .read_ref(id)?
+            .is_some_and(|r| r.created_at == 0 || now_ms() <= r.created_at.saturating_add(day_ms)))
+    }
+
     pub async fn start(&self, kind: &str, input: &Value) -> Result<String> {
         if !matches!(kind, "request" | "meeting") {
             return Err(ConnError::new("Invalid conversation start"));
@@ -346,6 +360,16 @@ impl ChatBinding {
     }
 
     pub async fn bind_incoming(&self, id: &str, kind: &str) -> Result<String> {
+        self.bind_incoming_offer(id, kind, false).await?;
+        Ok(id.to_owned())
+    }
+
+    pub(crate) async fn bind_incoming_offer(
+        &self,
+        id: &str,
+        kind: &str,
+        shortlist: bool,
+    ) -> Result<Value> {
         if !matches!(kind, "request" | "meeting") || !is_uuid(id) {
             return Err(ConnError::not_found());
         }
@@ -358,7 +382,14 @@ impl ChatBinding {
             return Err(ConnError::not_found());
         }
         let audience = pairing_audience(&self.api, &self.file)?;
-        let rg = receiver_grant(&self.api, &self.file, id, kind).await?;
+        let rg = receiver_grant(
+            &self.api,
+            &self.file,
+            id,
+            kind,
+            shortlist.then_some(self.namespace()),
+        )
+        .await?;
         let claim = save_private(
             &folder,
             &claim_file,
@@ -371,7 +402,7 @@ impl ChatBinding {
             return Err(ConnError::not_found());
         }
         store_grant(&self.rooms, kind, &rg.binding, &rg.grant, &audience)?;
-        Ok(id.to_string())
+        Ok(rg.offer)
     }
 
     pub async fn run(
@@ -517,7 +548,7 @@ pub async fn receive_meeting_for_worker(
     id: &str,
 ) -> Result<WorkerMeetingAccess> {
     let audience = pairing_audience(&api, file)?;
-    let rg = receiver_grant(&api, file, id, "meeting").await?;
+    let rg = receiver_grant(&api, file, id, "meeting", None).await?;
     let namespace = URL_SAFE_NO_PAD.encode(derive_bytes(&rg.binding, "incoming-meeting-worker")?);
     let chat = ChatBinding::new(api, file.to_path_buf(), namespace.clone())?;
     let rooms = append_extension_path(file, ".conversations")

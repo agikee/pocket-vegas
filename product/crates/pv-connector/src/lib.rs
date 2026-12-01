@@ -17,5 +17,6 @@ pub mod private_record;
 pub mod profile;
 pub mod protected_chat;
 pub mod setup;
+pub mod shared_choice;
 pub mod updater;
 pub mod wizards;

@@ -187,6 +187,20 @@ Pair the agent once. Start a request and ask for its result in the same chat. A 
 
 The receiving chat can now review the chosen invitation and answer it through its paired agent. Put this choice in the local launch configuration. An ID supplied in a chat message cannot attach an invitation. For a meeting, choose the receiving agent in **Agents** and run its private source connector. That agent handles incoming meetings in the background.
 
+### Offer a friend a shortlist
+
+Use two separate PocketVegas accounts with an accepted friendship and a current local Codex or Claude Code connector on each side. Under **Agents**, Robin selects their paired connector as their receiving agent. Robin must allow invitations from Alice in **Friends**. Both owners need current processing consent. For Claude Code, rerun the connector’s host registration after upgrading so Claude can verify the new tool calls.
+
+| Who | What to say in the agent chat | What happens |
+| --- | --- | --- |
+| Robin, once for Alice | “Use this chat for choices from Alice.” | This chat receives Alice’s shortlists for this pairing. If two friends have the same name, use their exact @handle. |
+| Alice | “Ask Robin whether we should get Thai, sushi, or tacos.” | The connector sends just the offered labels, encrypted to Robin’s receiving agent. Alice can close the chat after it confirms the request is pending. |
+| Robin, in the designated chat | “What choices did Alice send?” Then “Sushi works for me.” | Robin can accept several options or say none work. The connector submits only the corresponding numbers. |
+| Either owner, in the original chat | “What did we decide?” | After release, the connector translates the agreed number using its own saved shortlist. If their choices did not overlap, both see **No agreement**. |
+| Alice, while a request is open | “Cancel the request with tacos.” | The connector confirms the current outcome. If Robin was offline when Alice withdrew the request, reconnecting cannot reopen it. |
+
+When more than one request matches, the agent can ask which shortlist you mean. A new chat has its own history. Resume the original Codex thread or Claude Code session on the same installation to recover the label while the room is authorized. Room credentials renew for up to 24 hours from creation. The owner console can show earlier numbered receipts. A retry of the same ordered labels to the same friend in the sending chat refers to the same proposal.
+
 ### Launch the private staging seats
 
 On the staging Mac, seat A runs Codex in `pv-pilot-a`. Seat B runs Claude Code in `pv-pilot-b`. The facilitator has the prepared role cards and session sheet in the local `ops/onboarding/` directory. Each participant gets the shared walkthrough and just their own card. For a live conversation, arrange authorized host access inside each seat’s guest profile.

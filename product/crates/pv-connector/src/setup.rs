@@ -156,7 +156,21 @@ fn register_claude_binding(name: &str, program: &Path, file: &Path) -> Result<()
 
     let matcher_for = |tools: &[&str]| format!("^mcp__{name}__({})$", tools.join("|"));
     let matcher = matcher_for(CONVERSATION_TOOLS);
-    let prior0: Vec<&str> = CONVERSATION_TOOLS
+    // Historical hook matchers are exact strings in existing Claude installations.
+    let pre_choice: &[&str] = &[
+        "create_request",
+        "list_requests",
+        "answer_request",
+        "receipt",
+        "receipts",
+        "schedule_meeting",
+        "find_dinner_time",
+        "meeting_status",
+        "answer_meeting",
+        "practice_decision",
+        "edit_friend_permission",
+    ];
+    let prior0: Vec<&str> = pre_choice
         .iter()
         .copied()
         .filter(|&t| t != "answer_meeting")
@@ -177,6 +191,7 @@ fn register_claude_binding(name: &str, program: &Path, file: &Path) -> Result<()
         .filter(|&t| t != "find_dinner_time")
         .collect();
     let previous = [
+        matcher_for(pre_choice),
         matcher_for(&prior0),
         matcher_for(&prior1),
         matcher_for(&prior2),
