@@ -2,7 +2,15 @@
 
 This runbook covers a single upgrade of `pocketvegas.dev` from `ed96e56` to `1d26567`. The live inspection took place on December 1, 2026 UTC.
 
-**Approve a staged rollout of `1d26567` on the existing origin.** Production remains on `ed96e56`. The release decision applies to the archives below and requires a separate deployment Go.
+**Production is running `1d26567` on schema 034.** Jeff approved deployment on December 1. The API started on the new version at 08:31:33 UTC. The old API reached systemd’s 90-second stop timeout and required SIGKILL. Work queues were empty, and every pre-existing owner and receipt matched across cutover. A bounded graceful shutdown is the recommended follow-up.
+
+## Public verification
+
+- Migration 034 took 68 ms. The 28 previous migration hashes remained intact. The live API, both workers and the installed guest matched the release manifest. Public HTTPS readiness and all five authenticated room checks passed.
+- All ten public connector downloads matched the candidate archive. The six manifest entries and the public homepage also matched.
+- Two designated synthetic owners paired Codex and Claude Code against the old release before cutover. Both agents authenticated afterward, retained their pairing credentials through the connector upgrade and exchanged numbered requests in both directions. The receiving agents declined those requests. A named offer reached its designated chat, could be withdrawn and stayed hidden from an unrelated chat.
+- The built-in practice partner released an agreed receipt to the originating chat. A fresh chat saw zero receipts. The test pairings were then revoked and the synthetic accounts’ original consent and invitation settings restored. The external-turn counter stayed at zero. A paid two-owner agreement remains a separate acceptance check.
+- Both root-only production backups decoded fully and matched the primary’s installation lineage, database OID and cluster ID. The pre-upgrade archive was `pre-rust-1d26567-20261201T083131Z.dump` (SHA-256 `3a3ed969c1afe6088870c52a88c01a447f59798a0bfd469fcbe9636a1b615a23`). The post-upgrade archive was `post-rust-1d26567-20261201T083531Z.dump` (SHA-256 `205547d7e8e19336681c186fc1214e59c05e85087f4304d0606c0327e1451531`). The origin retains the old release directory, the verified rollback archive and its drain query under the paths in this runbook.
 
 ## What the rehearsal proved
 
@@ -17,7 +25,7 @@ On existing private hardware, QEMU ran the same Debian x86-64 kernel binary as p
 
 A second private launch from the exact candidate archive served ready health, the homepage, all 11 published web assets, all ten connector downloads and six valid manifest entries. The ARM64 regression also passed. The candidate passed Rust formatting, Clippy, all 28 Rust tests, web typechecking and all four browser tests on a full rerun. An initial browser run read the old sharing label after the success announcement and before the view finished re-rendering. The release test now waits for the displayed label and still verifies that the Budget checkbox resets. That focused check passed.
 
-## What is serving users
+## Pre-deployment baseline
 
 The live API and both worker processes matched the SHA-256 digests in the retained `/opt/pocketvegas/rust-ed96e56` release. The installed guest and migration executable also matched. The host runs Debian 13 x86-64, kernel `6.12.117+deb13-cloud-amd64`, with PostgreSQL 17.12. All 28 applied migration hashes matched both Git and the installed files through schema 033. Version numbers have gaps.
 
