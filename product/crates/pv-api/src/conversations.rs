@@ -1,6 +1,9 @@
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::{DateTime, Utc};
 use http::HeaderMap;
-use pv_core::crypto::{decode_b64url_exact, derive_room_bearer, digest_hex, random_token};
+use pv_core::crypto::{
+    decode_b64url_exact, derive_room_bearer, digest_hex, random_token, sha256_bytes,
+};
 use pv_core::error::{Problem, Result, ensure};
 use pv_core::input::{choice, fields, is_token43, parse_uuid, uuid_str};
 use pv_core::model_provider::Notice;
@@ -11,7 +14,7 @@ use tokio_postgres::Client;
 use uuid::Uuid;
 
 use crate::auth::agent_record_from_row;
-use crate::meetings::{meeting_inbox, start_meeting};
+use crate::meetings::{meeting_inbox, start_meeting, verify_recipient_route};
 use crate::requests::start_request;
 
 pub fn extract_room_bearer(headers: &HeaderMap) -> Option<&str> {
@@ -141,6 +144,38 @@ async fn issue_credential(
     Ok((id, bearer.as_str().to_string(), exp))
 }
 
+struct Shortlist<'a> {
+    recipient: Uuid,
+    route_version: &'a str,
+    envelope: Vec<u8>,
+    digest: Vec<u8>,
+}
+
+fn parse_shortlist(value: &Value) -> Result<Shortlist<'_>> {
+    let obj = fields(value, &["recipientAgent", "routeVersion", "envelope"], &[])?;
+    let route_version = obj["routeVersion"]
+        .as_str()
+        .filter(|s| {
+            s.len() == 64
+                && s.bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        })
+        .ok_or_else(Problem::invalid_input)?;
+    let envelope = decode_b64url_exact(
+        obj["envelope"]
+            .as_str()
+            .ok_or_else(Problem::invalid_input)?,
+        61,
+        4096,
+    )?;
+    Ok(Shortlist {
+        recipient: uuid_str(obj.get("recipientAgent"))?,
+        route_version,
+        digest: sha256_bytes(&envelope).to_vec(),
+        envelope,
+    })
+}
+
 async fn start_conversation(
     db: &Client,
     actor: &Actor,
@@ -159,6 +194,13 @@ async fn start_conversation(
     let input = obj.get("input").ok_or_else(Problem::invalid_input)?;
     let key = uuid_str(input.as_object().and_then(|m| m.get("key")))?;
 
+    let shortlist = input.get("shortlist").map(parse_shortlist).transpose()?;
+    ensure(
+        shortlist.is_none() || (kind == "request" && !practice),
+        400,
+        "invalid_input",
+    )?;
+
     let lock_key = format!("{}/{key}", actor.owner);
     db.execute(
         "SELECT pg_advisory_xact_lock(hashtextextended($1,3))",
@@ -169,9 +211,10 @@ async fn start_conversation(
 
     let existing = db
         .query_opt(
-            "SELECT r.id, r.conversation_scoped, c.kind, s.binding_hash \
+            "SELECT r.id, r.conversation_scoped, r.agent_b, c.kind, s.binding_hash, l.envelope_digest, l.route_version \
              FROM pv.requests r LEFT JOIN pv.conversation_rooms c ON c.request_id=r.id \
              LEFT JOIN pv.conversation_seats s ON s.request_id=r.id AND s.side='sender' AND s.agent=$3 \
+             LEFT JOIN pv.shared_shortlists l ON l.request_id=r.id \
              WHERE r.sender=$1 AND r.key=$2 FOR UPDATE OF r",
             &[&actor.owner, &key, &agent.id],
         )
@@ -187,6 +230,17 @@ async fn start_conversation(
             scoped
                 && ex_kind.as_deref() == Some(kind)
                 && ex_bh.as_deref() == Some(expected_binding_hash.as_str()),
+            409,
+            "key_conflict",
+        )?;
+        ensure(
+            shortlist.as_ref().map(|l| &l.digest)
+                == ex.get::<_, Option<Vec<u8>>>("envelope_digest").as_ref()
+                && shortlist.as_ref().map(|l| l.route_version)
+                    == ex.get::<_, Option<String>>("route_version").as_deref()
+                && shortlist
+                    .as_ref()
+                    .is_none_or(|l| Some(l.recipient) == ex.get::<_, Option<Uuid>>("agent_b")),
             409,
             "key_conflict",
         )?;
@@ -210,6 +264,12 @@ async fn start_conversation(
 
     let id = if kind == "meeting" {
         start_meeting(db, &creator, input, timing, notice).await?
+    } else if shortlist.is_some() {
+        let mut core = input.clone();
+        core.as_object_mut()
+            .ok_or_else(Problem::invalid_input)?
+            .remove("shortlist");
+        start_request(db, &creator, &core, timing, notice, false).await?
     } else {
         start_request(db, &creator, input, timing, notice, practice).await?
     };
@@ -229,6 +289,18 @@ async fn start_conversation(
         if kind == "meeting" {
             let rec_in = uuid_str(input.as_object().and_then(|m| m.get("recipientAgent")))?;
             ensure(agent_b == rec_in, 409, "meeting_route_changed")?;
+        }
+        if let Some(l) = &shortlist {
+            ensure(agent_b == l.recipient, 409, "meeting_route_changed")?;
+            verify_recipient_route(
+                db,
+                agent.id,
+                friend_id,
+                notice,
+                l.recipient,
+                l.route_version,
+            )
+            .await?;
         }
         let d_notice: String = dest.get("notice");
         let d_consent_b: i32 = dest.get("consent_b");
@@ -259,6 +331,12 @@ async fn start_conversation(
         )
         .await
         .map_err(map_db_err)?;
+        if let Some(l) = &shortlist {
+            db.execute(
+                "INSERT INTO pv.shared_shortlists(request_id,route_version,envelope_digest,envelope) VALUES($1,$2,$3,$4)",
+                &[&id, &l.route_version, &l.digest, &l.envelope],
+            ).await.map_err(map_db_err)?;
+        }
     }
 
     check_authority(db, id, notice).await?;
@@ -271,9 +349,9 @@ async fn inbox(db: &Client, actor: &Actor, notice: &Notice) -> Result<Value> {
     let agent = actor.agent.as_ref().unwrap();
     let rows = db
         .query(
-            "SELECT r.id, v.kind FROM pv.authorized_conversations v \
-             JOIN pv.requests r ON r.id=v.request_id \
-             WHERE v.agent_b=$1 AND v.recipient=$2 AND v.notice=$3 AND v.expires_at>statement_timestamp() \
+            "SELECT r.id, r.friend, v.kind, l.request_id IS NOT NULL AS shortlist FROM pv.authorized_conversations v \
+             JOIN pv.requests r ON r.id=v.request_id LEFT JOIN pv.shared_shortlists l ON l.request_id=r.id \
+             WHERE (l.request_id IS NULL OR l.envelope IS NOT NULL) AND v.agent_b=$1 AND v.recipient=$2 AND v.notice=$3 AND v.expires_at>statement_timestamp() \
                AND r.status='pending' AND r.expires_at>statement_timestamp() \
                AND NOT EXISTS(SELECT 1 FROM pv.conversation_seats s WHERE s.request_id=r.id AND s.side='receiver' AND s.revoked_at IS NOT NULL) \
              ORDER BY r.created_at, r.id LIMIT 128",
@@ -284,10 +362,15 @@ async fn inbox(db: &Client, actor: &Actor, notice: &Notice) -> Result<Value> {
     let list: Vec<Value> = rows
         .into_iter()
         .map(|r| {
-            json!({
+            let mut entry = json!({
                 "id": r.get::<_, Uuid>("id"),
                 "kind": r.get::<_, String>("kind"),
-            })
+            });
+            if r.get::<_, bool>("shortlist") {
+                entry["shortlist"] = json!(true);
+                entry["friend"] = json!(r.get::<_, Uuid>("friend"));
+            }
+            entry
         })
         .collect();
     Ok(Value::Array(list))
@@ -332,7 +415,7 @@ pub async fn conversation_control(
     let obj = if remove_id.is_some() {
         fields(body, &["binding"], &[])?
     } else if receive {
-        fields(body, &["id", "binding"], &["kind"])?
+        fields(body, &["id", "binding"], &["kind", "shortlist"])?
     } else {
         fields(body, &["id", "binding"], &[])?
     };
@@ -342,6 +425,11 @@ pub async fn conversation_control(
     } else {
         None
     };
+    let wants_shortlist = obj
+        .get("shortlist")
+        .map(|value| value.as_bool().ok_or_else(Problem::invalid_input))
+        .transpose()?
+        .unwrap_or(false);
     let proof = validate_binding(obj.get("binding"))?;
     let id = match remove_id {
         Some(raw) => parse_uuid(raw)?,
@@ -376,6 +464,20 @@ pub async fn conversation_control(
     if let Some(ek) = expected_kind {
         ensure(ek == room_kind, 404, "not_found")?;
     }
+    let shortlist = if receive && room_kind == "request" {
+        db.query_opt(
+            "SELECT r.friend,r.proposal,r.option_count,l.route_version, \
+             CASE WHEN r.status='pending' AND r.expires_at>clock_timestamp() THEN l.envelope END AS envelope \
+             FROM pv.shared_shortlists l JOIN pv.requests r ON r.id=l.request_id \
+             WHERE l.request_id=$1 AND r.agent_b=$2 AND r.recipient=$3",
+            &[&id, &agent.id, &actor.owner],
+        ).await.map_err(map_db_err)?
+    } else {
+        None
+    };
+    // Legacy receivers can still discover a request ID. An explicit claim of
+    // the correct offer type is required before reserving the receiving chat.
+    ensure(wants_shortlist == shortlist.is_some(), 404, "not_found")?;
     let (rid, tok, exp) = issue_credential(
         db,
         id,
@@ -409,6 +511,23 @@ pub async fn conversation_control(
             }
             out.insert("offer".into(), offer);
         }
+    } else if let Some(row) = shortlist
+        && r.status == "pending"
+    {
+        let envelope = row
+            .get::<_, Option<Vec<u8>>>("envelope")
+            .ok_or_else(|| Problem::forbidden("conversation_unavailable"))?;
+        out.insert(
+            "offer".into(),
+            json!({
+                "envelope": URL_SAFE_NO_PAD.encode(envelope),
+                "friend": row.get::<_, Uuid>("friend"),
+                "proposal": row.get::<_, Uuid>("proposal"),
+                "optionCount": row.get::<_, i32>("option_count"),
+                "routeVersion": row.get::<_, String>("route_version"),
+                "recipientAgent": agent.id,
+            }),
+        );
     }
     Ok(Value::Object(out))
 }

@@ -37,7 +37,7 @@ async fn register_key(db: &Client, agent_id: Uuid, body: &Value) -> Result<Value
     Ok(json!({ "registered": true }))
 }
 
-struct RouteRow {
+pub(crate) struct RouteRow {
     friend: Uuid,
     agent_a: Uuid,
     agent_b: Uuid,
@@ -111,6 +111,40 @@ async fn lock_route(
         .map_err(map_db_err)?
         .ok_or_else(|| Problem::conflict("meeting_route_unavailable"))?;
     Ok(route_row_from(&row))
+}
+
+impl RouteRow {
+    fn version(&self) -> String {
+        route_version_from_parts(
+            self.friend,
+            self.agent_a,
+            self.agent_b,
+            &self.notice,
+            self.consent_a,
+            self.consent_b,
+            self.incoming_rev,
+            self.grant_rev,
+            self.sender_rev,
+            self.receiver_rev,
+        )
+    }
+}
+
+pub(crate) async fn verify_recipient_route(
+    db: &Client,
+    agent: Uuid,
+    friend: Uuid,
+    notice: &Notice,
+    recipient: Uuid,
+    version: &str,
+) -> Result<RouteRow> {
+    let route = lock_route(db, agent, friend, notice).await?;
+    ensure(
+        route.agent_b == recipient && route.version() == version,
+        409,
+        "meeting_route_changed",
+    )?;
+    Ok(route)
 }
 
 async fn submit_meeting(
@@ -268,24 +302,7 @@ async fn submit_meeting(
         "accepted": accepted_val,
     });
     let id = start_request(db, actor, &req_body, timing, notice, false).await?;
-    let v = lock_route(db, agent.id, friend, notice).await?;
-    let actual_rv = route_version_from_parts(
-        v.friend,
-        v.agent_a,
-        v.agent_b,
-        &v.notice,
-        v.consent_a,
-        v.consent_b,
-        v.incoming_rev,
-        v.grant_rev,
-        v.sender_rev,
-        v.receiver_rev,
-    );
-    ensure(
-        v.agent_b == recipient && actual_rv == rv,
-        409,
-        "meeting_route_changed",
-    )?;
+    let v = verify_recipient_route(db, agent.id, friend, notice, recipient, rv).await?;
     db.execute(
         "UPDATE pv.requests SET agent_b=$2 WHERE id=$1",
         &[&id, &recipient],
@@ -672,18 +689,7 @@ pub async fn meetings(
     {
         let fid = parse_uuid(fid_str)?;
         let v = lock_route(db, agent.id, fid, notice).await?;
-        let rv = route_version_from_parts(
-            v.friend,
-            v.agent_a,
-            v.agent_b,
-            &v.notice,
-            v.consent_a,
-            v.consent_b,
-            v.incoming_rev,
-            v.grant_rev,
-            v.sender_rev,
-            v.receiver_rev,
-        );
+        let rv = v.version();
         return Ok(json!({
             "friend": v.friend,
             "recipientAgent": v.agent_b,

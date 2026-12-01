@@ -671,6 +671,175 @@ async fn end_to_end_decisions_meetings_practice_and_hosted_oauth() {
     assert!(status_text.contains("aster_2"));
     assert_eq!(owner_a["name"], "Aster");
     assert_eq!(owner_b["name"], "Robin");
+
+    check_shared_shortlists(&env, &mut agent_a, &mut agent_b, &fid, &route).await;
+}
+
+async fn check_shared_shortlists(
+    env: &TestEnv,
+    sender: &mut ApiClient,
+    receiver: &mut ApiClient,
+    friend: &str,
+    route: &Value,
+) {
+    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+    const START: &str = "/connector/conversations/start";
+    const RECEIVE: &str = "/connector/conversations/receive";
+    let admin_pool = env.settings(DbRole::Admin).build_pool().unwrap();
+    let admin = admin_pool.get().await.unwrap();
+    let dec_pool = env.settings(DbRole::Decision).build_pool().unwrap();
+    let dec = dec_pool.get().await.unwrap();
+    // The API treats these canonically encoded bytes as opaque.
+    let envelope = URL_SAFE_NO_PAD.encode([7; 96]);
+    let new_input = || {
+        json!({
+            "kind": "request", "binding": random_token(),
+            "input": {
+                "key": Uuid::new_v4(), "friend":friend, "proposal":Uuid::new_v4(),
+                "accepted":[1,2], "optionCount":3,
+                "shortlist":{"recipientAgent":route["recipientAgent"],"routeVersion":route["routeVersion"],"envelope":envelope}
+            }
+        })
+    };
+    let mut bad = new_input();
+    bad["input"]["shortlist"]["routeVersion"] = json!("a".repeat(64));
+    assert_eq!(sender.raw("POST", START, Some(bad)).await.0, 409);
+    let mut bad = new_input();
+    bad["input"]["shortlist"]["labels"] = json!(["forbidden plaintext"]);
+    assert_eq!(sender.raw("POST", START, Some(bad)).await.0, 400);
+
+    for end in ["withdraw", "approve", "revoke", "expire", "change_route"] {
+        let input = new_input();
+        let created = sender.ok("POST", START, Some(input.clone())).await;
+        let id = created["id"].as_str().unwrap();
+        let uuid = Uuid::parse_str(id).unwrap();
+        let mut sender_room =
+            ApiClient::new(&env.origin, Some(created["token"].as_str().unwrap().into()));
+        assert_eq!(sender.ok("POST", START, Some(input.clone())).await, created);
+        let mut replaced = input.clone();
+        replaced["input"]["shortlist"]["envelope"] = json!(URL_SAFE_NO_PAD.encode([8; 96]));
+        assert_eq!(sender.raw("POST", START, Some(replaced)).await.0, 409);
+        let mut missing = input.clone();
+        missing["input"]
+            .as_object_mut()
+            .unwrap()
+            .remove("shortlist");
+        assert_eq!(sender.raw("POST", START, Some(missing)).await.0, 409);
+
+        let inbox = receiver
+            .ok("GET", "/connector/conversations/inbox", None)
+            .await;
+        assert!(inbox.as_array().unwrap().contains(&json!({
+            "id":id,"kind":"request","shortlist":true,"friend":friend
+        })));
+        let binding = random_token();
+        let claim = json!({"id":id,"kind":"request","binding":binding,"shortlist":true});
+        let ordinary_claim = json!({"id":id,"kind":"request","binding":random_token()});
+        assert_eq!(
+            receiver.raw("POST", RECEIVE, Some(ordinary_claim)).await.0,
+            404
+        );
+        assert_eq!(
+            sender.raw("POST", RECEIVE, Some(claim.clone())).await.0,
+            404
+        );
+        let approval = format!("/requests/{id}/approval");
+        let approve = json!({"revision":1,"decision":"approve","accepted":[2]});
+        match end {
+            "withdraw" => {
+                // The receiver is offline. No receive seat has been taken.
+                sender_room
+                    .ok(
+                        "PUT",
+                        &approval,
+                        Some(json!({"revision":1,"decision":"withdraw"})),
+                    )
+                    .await;
+                assert_eq!(
+                    receiver.raw("POST", RECEIVE, Some(claim.clone())).await.0,
+                    404
+                );
+                assert_eq!(
+                    sender.ok("POST", START, Some(input.clone())).await["id"],
+                    id
+                );
+            }
+            "approve" | "revoke" => {
+                let grant = receiver.ok("POST", RECEIVE, Some(claim.clone())).await;
+                assert_eq!(
+                    grant["offer"],
+                    json!({
+                        "proposal":input["input"]["proposal"], "friend":friend, "recipientAgent":route["recipientAgent"],
+                        "routeVersion":route["routeVersion"],"optionCount":3, "envelope":envelope
+                    })
+                );
+                assert_eq!(
+                    receiver.ok("POST", RECEIVE, Some(claim.clone())).await,
+                    grant
+                );
+                let mut other_chat = claim.clone();
+                other_chat["binding"] = json!(random_token());
+                assert_eq!(receiver.raw("POST", RECEIVE, Some(other_chat)).await.0, 404);
+                let mut receiver_room =
+                    ApiClient::new(&env.origin, Some(grant["token"].as_str().unwrap().into()));
+                if end == "approve" {
+                    receiver_room.ok("PUT", &approval, Some(approve)).await;
+                    assert!(
+                        receiver
+                            .ok("POST", RECEIVE, Some(claim))
+                            .await
+                            .get("offer")
+                            .is_none()
+                    );
+                } else {
+                    sender
+                        .ok(
+                            "DELETE",
+                            &format!("/connector/conversations/{id}"),
+                            Some(json!({"binding":input["binding"]})),
+                        )
+                        .await;
+                    assert_eq!(receiver.raw("POST", RECEIVE, Some(claim)).await.0, 403);
+                    assert_eq!(
+                        receiver_room.raw("PUT", &approval, Some(approve)).await.0,
+                        403
+                    );
+                }
+            }
+            "expire" | "change_route" => {
+                if end == "expire" {
+                    admin
+                        .execute(
+                            "UPDATE pv.requests SET expires_at=clock_timestamp() WHERE id=$1",
+                            &[&uuid],
+                        )
+                        .await
+                        .unwrap();
+                } else {
+                    admin.execute("UPDATE pv.owners SET incoming_rev=incoming_rev+1 WHERE id=(SELECT recipient FROM pv.requests WHERE id=$1)", &[&uuid]).await.unwrap();
+                }
+                assert!(matches!(
+                    receiver.raw("POST", RECEIVE, Some(claim)).await.0,
+                    403 | 404
+                ));
+                dec.execute("SELECT pv.reap()", &[]).await.unwrap();
+            }
+            _ => unreachable!(),
+        }
+        let purged: bool = admin
+            .query_one(
+                "SELECT envelope IS NULL FROM pv.shared_shortlists WHERE request_id=$1",
+                &[&uuid],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert!(purged, "{end} retained the envelope");
+        let inbox = receiver
+            .ok("GET", "/connector/conversations/inbox", None)
+            .await;
+        assert!(!inbox.as_array().unwrap().iter().any(|row| row["id"] == id));
+    }
 }
 
 #[tokio::test]

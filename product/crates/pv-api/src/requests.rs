@@ -241,7 +241,8 @@ pub async fn approve_request(
 
     let r = db
         .query_opt(
-            "SELECT *, expires_at>clock_timestamp() AS open, coalesce(cutoff>clock_timestamp(),true) AS reversible \
+            "SELECT *, expires_at>clock_timestamp() AS open, coalesce(cutoff>clock_timestamp(),true) AS reversible, \
+             NOT EXISTS (SELECT 1 FROM pv.shared_shortlists l WHERE l.request_id=pv.requests.id AND l.envelope IS NULL) AS shortlist_available \
              FROM pv.requests WHERE id=$1 AND $2 IN(sender,recipient) FOR UPDATE",
             &[&id, &actor.owner],
         )
@@ -368,6 +369,11 @@ pub async fn approve_request(
         return Ok(json!({ new_status: true }));
     }
 
+    ensure(
+        r.get("shortlist_available"),
+        403,
+        "conversation_unavailable",
+    )?;
     let ag = actor.agent.as_ref().unwrap();
     check_invitation_grant(db, friend, recipient).await?;
     let sender_rev = check_seat(db, sender, agent_a, notice).await?;

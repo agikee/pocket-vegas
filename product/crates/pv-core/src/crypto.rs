@@ -210,6 +210,7 @@ fn derive_box_key(
 ) -> Result<Zeroizing<[u8; 32]>> {
     let peer = decode_x25519_public(peer_b64)?;
     let shared = secret.diffie_hellman(&peer);
+    ensure(shared.was_contributory(), 400, "invalid_key")?;
     let hk = Hkdf::<Sha256>::new(Some(&[]), shared.as_bytes());
     let mut okm = Zeroizing::new([0u8; 32]);
     hk.expand(aad, &mut *okm)
@@ -396,6 +397,97 @@ pub fn open_slot(
     Err(Problem::bad_request("invalid_meeting_proposal"))
 }
 
+/// Ordered labels intentionally shared by the proposer. The authority revision
+/// and the option count are authenticated together with both route identities.
+pub struct ShortlistBinding<'a> {
+    pub proposal: &'a str,
+    pub friend: &'a str,
+    pub recipient_agent: &'a str,
+    pub route_version: &'a str,
+    pub count: usize,
+}
+
+impl ShortlistBinding<'_> {
+    fn aad(&self) -> Vec<u8> {
+        serde_json::to_vec(&(
+            "pocketvegas.shortlist.v1",
+            self.proposal,
+            self.friend,
+            self.recipient_agent,
+            self.route_version,
+            self.count,
+        ))
+        .expect("tuple serialization cannot fail")
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Shortlist {
+    labels: Vec<String>,
+    padding: String,
+}
+
+const SHORTLIST_BYTES: usize = 1500;
+
+pub fn validate_shortlist(labels: &[String]) -> Result<()> {
+    let mut seen = std::collections::HashSet::new();
+    ensure(
+        (2..=8).contains(&labels.len())
+            && labels.iter().all(|s| {
+                !s.is_empty()
+                    && s.len() <= 80
+                    && s == s.trim()
+                    && !s.chars().any(char::is_control)
+                    && seen.insert(s.to_lowercase())
+            }),
+        400,
+        "invalid_shortlist",
+    )
+}
+
+pub fn seal_shortlist(
+    labels: &[String],
+    peer_pub: &str,
+    binding: &ShortlistBinding<'_>,
+) -> Result<String> {
+    validate_shortlist(labels)?;
+    ensure(binding.count == labels.len(), 400, "invalid_shortlist")?;
+    let mut value = Shortlist {
+        labels: labels.to_vec(),
+        padding: String::new(),
+    };
+    let length = serde_json::to_vec(&value)
+        .map_err(|_| Problem::new(500, "json"))?
+        .len();
+    let spare = SHORTLIST_BYTES
+        .checked_sub(length)
+        .ok_or_else(|| Problem::bad_request("invalid_shortlist"))?;
+    value.padding = " ".repeat(spare);
+    encrypt_box(&value, peer_pub, &binding.aad())
+}
+
+pub fn open_shortlist(
+    envelope: &str,
+    private_key: &str,
+    binding: &ShortlistBinding<'_>,
+) -> Result<Vec<String>> {
+    let raw_len = SHORTLIST_BYTES + 60;
+    ensure(
+        envelope.len() == (raw_len * 4).div_ceil(3),
+        400,
+        "invalid_shortlist",
+    )?;
+    let value: Shortlist = decrypt_box(envelope, private_key, &binding.aad(), raw_len)?;
+    validate_shortlist(&value.labels)?;
+    ensure(
+        value.labels.len() == binding.count,
+        400,
+        "invalid_shortlist",
+    )?;
+    Ok(value.labels)
+}
+
 fn opening_aad(request_id: &str) -> Vec<u8> {
     serde_json::to_vec(&("pocketvegas.room-opening.v1", request_id, "receiver"))
         .expect("tuple serialization cannot fail")
@@ -452,4 +544,79 @@ pub fn open_profile(
         }
     }
     Ok(map)
+}
+
+#[cfg(test)]
+mod shortlist_tests {
+    use super::*;
+
+    #[test]
+    fn offered_labels_round_trip_only_under_the_original_pinned_route() {
+        let keys = MeetingKeyPair::generate();
+        let other_keys = MeetingKeyPair::generate();
+        let labels = vec!["Thai".to_string(), "寿司".to_string(), "Tacos".to_string()];
+        let binding = ShortlistBinding {
+            proposal: "proposal-a",
+            friend: "friend-a",
+            recipient_agent: "agent-b",
+            route_version: "pinned-version",
+            count: 3,
+        };
+        let sealed = seal_shortlist(&labels, &keys.public_key, &binding).unwrap();
+        assert_eq!(
+            open_shortlist(&sealed, &keys.private_key, &binding).unwrap(),
+            labels
+        );
+        assert!(open_shortlist(&sealed, &other_keys.private_key, &binding).is_err());
+        for changed in [
+            ShortlistBinding {
+                proposal: "proposal-b",
+                ..binding
+            },
+            ShortlistBinding {
+                friend: "other-friend",
+                ..binding
+            },
+            ShortlistBinding {
+                recipient_agent: "another-agent",
+                ..binding
+            },
+            ShortlistBinding {
+                route_version: "later-version",
+                ..binding
+            },
+            ShortlistBinding {
+                count: 2,
+                ..binding
+            },
+        ] {
+            assert!(open_shortlist(&sealed, &keys.private_key, &changed).is_err());
+        }
+        let maximum: Vec<_> = (0..8).map(|i| format!("{i}{}", "\"".repeat(79))).collect();
+        let wide = seal_shortlist(
+            &maximum,
+            &keys.public_key,
+            &ShortlistBinding {
+                count: 8,
+                ..binding
+            },
+        )
+        .unwrap();
+        assert_eq!(sealed.len(), wide.len());
+    }
+
+    #[test]
+    fn labels_are_bounded_and_unambiguous_before_and_after_sealing() {
+        for invalid in [
+            vec!["One".into()],
+            vec!["SUSHI".into(), "sushi".into()],
+            vec!["".into(), "B".into()],
+            vec![" leading".into(), "B".into()],
+            vec!["a\nb".into(), "B".into()],
+            vec!["寿".repeat(27), "B".into()],
+            (0..9).map(|n| n.to_string()).collect(),
+        ] {
+            assert!(validate_shortlist(&invalid).is_err());
+        }
+    }
 }
