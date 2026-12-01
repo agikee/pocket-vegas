@@ -183,7 +183,7 @@ def history(origin, cookies):
 
 def native_exchange(profiles, root, env, phase, rollback):
     profiles_json = [json.dumps(profile) for profile in profiles]
-    command = ['node', TESTS / 'native-shared-choice.mjs', *profiles_json]
+    command = ['node', TESTS / 'native-shared-choice.mts', *profiles_json]
     with subprocess.Popen(
         command,
         cwd=root,

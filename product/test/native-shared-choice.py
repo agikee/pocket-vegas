@@ -107,7 +107,7 @@ def main():
             status, result, _ = e2e.api_call(origin, '/friends/' + friend['id'] + '/access', 'PUT',
                                              {'invite': True, 'revision': 1}, cookie=cookie)
             assert status == 200, result
-        subprocess.run(['node', str(TESTS / 'native-shared-choice.mjs'), json.dumps(codex), json.dumps(claude)],
+        subprocess.run(['node', str(TESTS / 'native-shared-choice.mts'), json.dumps(codex), json.dumps(claude)],
                        env=env, cwd=tmp, check=True, timeout=360)
         journals = []
         for profile, cookie in ((codex, alice_cookie), (claude, robin_cookie)):
