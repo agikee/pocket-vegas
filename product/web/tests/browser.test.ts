@@ -509,10 +509,7 @@ test('signed-in usability polish: checklist, invite deep link, delegate matrix, 
   // Reset back to default rules in one click
   await a.locator('[data-reset-friend-profile]').click();
   await a.getByText('Reset to default sharing rules.').waitFor();
-  assert.equal(
-    await a.locator('.delegate-header .state-label').textContent(),
-    'Using default rules',
-  );
+  await a.locator('.delegate-header .state-label').filter({ hasText: /^Using default rules$/ }).waitFor();
   assert.equal(await a.getByLabel(/Budget/).isChecked(), true);
 
   // Phone captures for Friend Detail (default + custom), Pairing modal, Agents, Requests, and Settings (390px + 320px)

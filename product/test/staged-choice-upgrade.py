@@ -1,4 +1,4 @@
-"""Rehearse two native connector versions against a fresh stack on pv-product-stage."""
+"""Rehearse two native connector versions against a fresh stack on private Linux staging."""
 
 import argparse
 import contextlib
@@ -217,7 +217,7 @@ def native_exchange(profiles, root, env, phase, rollback):
                 native.stop(node)
 
 
-def main(artifacts):
+def main(artifacts, amd64_fixture=False):
     for name in ('mac/pocketvegas', 'linux/pv-api'):
         assert (artifacts / 'old' / name).read_bytes() != (artifacts / 'new' / name).read_bytes(), (
             f'Identical builds: {name}'
@@ -238,8 +238,11 @@ def main(artifacts):
 
         cleanup.callback(remove_workspace)
         upload(root, remote, artifacts)
+        guest_args = ['python3', '-u', 'guest.py', str(port)]
+        if amd64_fixture:
+            guest_args.append('--amd64-fixture')
         proc = subprocess.Popen(
-            [*SSH, DEST, f'cd {remote} && python3 -u guest.py {port}'],
+            [*SSH, DEST, f'cd {remote} && {shlex.join(guest_args)}'],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             text=True,
@@ -275,7 +278,8 @@ def main(artifacts):
         def phase(name):
             proc.stdin.write(name + '\n')
             proc.stdin.flush()
-            r = read_reply(proc)
+            # The first response includes initdb and all baseline migrations on an emulated CPU.
+            r = read_reply(proc, seconds=180 if amd64_fixture and name == 'stats' else 45)
             ready(origin)
             assert r.get('workers', True)
             return r
@@ -395,4 +399,11 @@ if __name__ == '__main__':
     parser.add_argument(
         'artifacts', type=Path, help='Pinned old/{mac,linux} and new/{mac,linux} build directories'
     )
-    main(parser.parse_args().artifacts.resolve())
+    parser.add_argument('--amd64-fixture-ssh-config', type=Path,
+                        help='SSH config for the disposable pv-amd64-fixture host with private PostgreSQL 17')
+    args = parser.parse_args()
+    if args.amd64_fixture_ssh_config:
+        SSH = ['ssh', '-F', str(args.amd64_fixture_ssh_config.resolve()), '-o', 'BatchMode=yes']
+        DEST = 'pv-amd64-fixture'
+        subprocess.run([*SSH, DEST, 'test "$(uname -m)" = x86_64 && test -f /run/pg-fixture-ready'], check=True)
+    main(args.artifacts.resolve(), amd64_fixture=bool(args.amd64_fixture_ssh_config))

@@ -407,6 +407,8 @@ cargo test --locked -p pv-connector -- --test-threads=1
 
 ## Staggered connector upgrade and binary rollback
 
+For the public origin inventory, x86-64 checks, release archives and operator handoff, see the [shared-choice public release decision](shared-choice-public-release.md).
+
 The baseline was `ed96e56` on schema 033 and the candidate was `1d26567` on schema 034. The API, room worker, guest, decision worker and a disposable PostgreSQL 17 cluster ran on the existing ARM64 Linux VM `pv-product-stage`. Two isolated macOS owner profiles used the installed Codex and Claude Code clients through an SSH loopback forward. The numbered-request compatibility checks used each pairing's actual connector through its dedicated-chat MCP interface. Claude's model responses were scripted locally.
 
 | Configuration | What the rehearsal verifies |

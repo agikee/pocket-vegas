@@ -1,7 +1,8 @@
-"""Process controller for the disposable ARM64 staging rehearsal. Called over SSH by the test."""
+"""Process controller for the disposable private staging rehearsal. Called over SSH by the test."""
 
 import contextlib
 import json
+import platform
 from pathlib import Path
 import socket
 import subprocess
@@ -14,11 +15,86 @@ def emit(value):
     print(json.dumps(value), flush=True)
 
 
+def docker_postgres(root, log, cleanup):
+    container = 'pv-rehearsal-' + uuid.uuid4().hex
+    subprocess.run(
+        [
+            'docker',
+            'run',
+            '--rm',
+            '--pull=never',
+            '-d',
+            '--name',
+            container,
+            '--network',
+            'none',
+            '--tmpfs',
+            '/var/lib/postgresql/data:rw,size=192m',
+            '-v',
+            f'{root}/socket:/var/run/postgresql',
+            '-e',
+            'POSTGRES_DB=pocketvegas',
+            '-e',
+            'POSTGRES_USER=pv_admin',
+            '-e',
+            'POSTGRES_HOST_AUTH_METHOD=trust',
+            'postgres:17-alpine',
+            'postgres',
+            '-c',
+            'listen_addresses=',
+        ],
+        stdout=log,
+        check=True,
+    )
+    cleanup.callback(
+        subprocess.run, ['docker', 'stop', '--time', '15', container], stdout=log, check=True
+    )
+    for _ in range(120):
+        comm = subprocess.run(
+            ['docker', 'exec', container, 'cat', '/proc/1/comm'], capture_output=True, text=True
+        )
+        if (
+            comm.stdout.strip() == 'postgres'
+            and subprocess.run(
+                ['docker', 'exec', container, 'pg_isready', '-U', 'pv_admin', '-d', 'pocketvegas'],
+                stdout=log,
+            ).returncode
+            == 0
+        ):
+            break
+        time.sleep(0.2)
+    else:
+        raise RuntimeError('Disposable PostgreSQL did not start')
+    return ['docker', 'exec', container, 'psql']
+
+
+def fixture_postgres(root, log, cleanup):
+    # This fixture has Debian's PostgreSQL 17 binaries. All data and sockets
+    # belong to this test's unique directory, including after an interrupted run.
+    pg = Path('/usr/lib/postgresql/17/bin')
+    data = root / 'pgdata'
+    socket_dir = str(root / 'socket')
+
+    def run(*args):
+        subprocess.run(args, check=True, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+
+    run(pg / 'initdb', '-D', data, '-U', 'pv_admin', '--auth-local=trust', '--auth-host=reject')
+    run(
+        pg / 'pg_ctl', '-D', data, '-l', root / 'postgres.log', '-w', 'start',
+        '-o', f"-k {socket_dir} -p 5432 -c listen_addresses=''",
+    )
+    cleanup.callback(run, pg / 'pg_ctl', '-D', data, '-w', '-m', 'fast', 'stop')
+    run(pg / 'createdb', '-h', socket_dir, '-p', '5432', '-U', 'pv_admin', 'pocketvegas')
+    return [pg / 'psql', '-h', socket_dir, '-p', '5432']
+
+
 def main():
     root = Path.cwd()
     assert root.parent == Path('/tmp') and root.name.startswith('pv-choices-')
     host_port = int(sys.argv[1])
-    container = 'pv-rehearsal-' + uuid.uuid4().hex
+    amd64_fixture = sys.argv[2:] == ['--amd64-fixture']
+    if amd64_fixture:
+        assert platform.machine() == 'x86_64' and Path('/run/pg-fixture-ready').is_file()
     with socket.socket() as sock:
         sock.bind(('127.0.0.1', 0))
         guest_port = sock.getsockname()[1]
@@ -40,10 +116,7 @@ def main():
     def sql(statement):
         return subprocess.check_output(
             [
-                'docker',
-                'exec',
-                container,
-                'psql',
+                *psql,
                 '-XAtq',
                 '-v',
                 'ON_ERROR_STOP=1',
@@ -96,55 +169,8 @@ def main():
 
     with contextlib.ExitStack() as cleanup:
         log = cleanup.enter_context((root / 'service.log').open('ab'))
-        subprocess.run(
-            [
-                'docker',
-                'run',
-                '--rm',
-                '--pull=never',
-                '-d',
-                '--name',
-                container,
-                '--network',
-                'none',
-                '--tmpfs',
-                '/var/lib/postgresql/data:rw,size=192m',
-                '-v',
-                f'{root}/socket:/var/run/postgresql',
-                '-e',
-                'POSTGRES_DB=pocketvegas',
-                '-e',
-                'POSTGRES_USER=pv_admin',
-                '-e',
-                'POSTGRES_HOST_AUTH_METHOD=trust',
-                'postgres:17-alpine',
-                'postgres',
-                '-c',
-                'listen_addresses=',
-            ],
-            stdout=log,
-            check=True,
-        )
-        cleanup.callback(
-            subprocess.run, ['docker', 'stop', '--time', '15', container], stdout=log, check=True
-        )
+        psql = fixture_postgres(root, log, cleanup) if amd64_fixture else docker_postgres(root, log, cleanup)
         cleanup.callback(stop_all)
-        for _ in range(120):
-            comm = subprocess.run(
-                ['docker', 'exec', container, 'cat', '/proc/1/comm'], capture_output=True, text=True
-            )
-            if (
-                comm.stdout.strip() == 'postgres'
-                and subprocess.run(
-                    ['docker', 'exec', container, 'pg_isready', '-U', 'pv_admin', '-d', 'pocketvegas'],
-                    stdout=log,
-                ).returncode
-                == 0
-            ):
-                break
-            time.sleep(0.2)
-        else:
-            raise RuntimeError('Disposable PostgreSQL did not start')
         for role in ('api', 'decision', 'room'):
             sql(f'CREATE ROLE pv_{role}; CREATE ROLE pv_{role}_local LOGIN IN ROLE pv_{role}')
         migrate('old')
