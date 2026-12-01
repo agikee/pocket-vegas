@@ -404,3 +404,45 @@ cargo build --workspace
 python3 test/native-shared-choice.py
 cargo test --locked -p pv-connector -- --test-threads=1
 ```
+
+## Staggered connector upgrade and binary rollback
+
+The baseline was `ed96e56` on schema 033 and the candidate was `1d26567` on schema 034. The API, room worker, guest, decision worker and a disposable PostgreSQL 17 cluster ran on the existing ARM64 Linux VM `pv-product-stage`. Two isolated macOS owner profiles used the installed Codex and Claude Code clients through an SSH loopback forward. The numbered-request compatibility checks used each pairing's actual connector through its dedicated-chat MCP interface. Claude's model responses were scripted locally.
+
+| Configuration | What the rehearsal verifies |
+| --- | --- |
+| Baseline service and connectors | Capture each agent ID and each owner's full five-field receipt for a numbered decision. |
+| Candidate service with existing pairings | Health returns ready and both old connectors authenticate. With one upgraded connector, numbered decisions complete in both directions. A legacy receive attempt for a sealed shortlist returns `not_found`. |
+| Both connectors upgraded | An offline withdrawal stays closed. Both original native chats recover Sushi and each host holds one private receipt file for that shared choice. Unrelated chats show zero receipts. |
+| Rollback requested with an open shortlist | One unanswered offer held rollback. In a separate attempt, one approved decision held rollback until its receipt was released. The candidate resumed serving in both cases. |
+| Old services restored on schema 034 | All four previously released receipts match their owner-specific fingerprints. The original chat sessions retain access to their receipts. Both downgraded connectors authenticate with the original credentials and complete a fifth numbered decision. |
+
+### Repeat on private staging
+
+Run the following from `product/` on the staging coordinator Mac. It needs the installed Codex and Claude Code CLIs, Node, Python, `cargo-zigbuild`, the ARM64 Linux Rust target, and SSH access to the existing `pv-product-stage` Lima instance. The guest must have the PostgreSQL 17 Alpine image cached. The runner creates its own container, socket and services under a unique temporary directory. Each release gets a separate Cargo target directory so one build cannot supply the other revision's binary.
+
+```bash
+set -eo pipefail
+rehearsal_dir="$(mktemp -d)"
+repo_root="$(git rev-parse --show-toplevel)"
+for version in old new; do
+  if [ "$version" = old ]; then revision=ed96e56; else revision=1d26567; fi
+  release="$rehearsal_dir/$version"
+  mkdir -p "$release/src" "$release/mac" "$release/linux"
+  git -C "$repo_root" archive "${revision}:product" | tar -x -C "$release/src"
+  (
+    cd "$release/src"
+    export CARGO_TARGET_DIR="$release/target"
+    cargo zigbuild --locked --release --target aarch64-unknown-linux-gnu.2.36 \
+      -p pv-api -p pv-admin -p pv-room -p pv-room-guest
+    for binary in pv-api pv-admin pv-room pv-room-guest; do
+      cp "$release/target/aarch64-unknown-linux-gnu/release/$binary" "$release/linux/"
+    done
+    cargo build --locked --release -p pv-connector
+    cp "$release/target/release/pocketvegas" "$release/mac/"
+  )
+done
+python3 test/staged-choice-upgrade.py "$rehearsal_dir"
+```
+
+The build artifacts stay in `$rehearsal_dir` for repeat runs. The guest services and synthetic owner profiles are temporary. [Rollback procedure](operations.md#rolling-shared-choices-back-from-1d26567-to-ed96e56)

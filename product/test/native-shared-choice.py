@@ -22,7 +22,7 @@ e2e = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(e2e)
 
 
-def register(origin, notice, host, name, home, binary, env):
+def register(origin, notice, host, name, home, binary, env, *, test_hook_upgrade=True):
     handle = name.lower() + '_native'
     user, cookie = e2e.signup_owner(origin, notice, name, handle + '@example.invalid', handle, 'native-test-only-12345')
     status, agent, _ = e2e.api_call(origin, '/agents', 'POST', {
@@ -36,7 +36,7 @@ def register(origin, notice, host, name, home, binary, env):
         subprocess.run(setup, env=profile, cwd=home, input=pairing_code + '\n', text=True, check=True,
                        stdout=subprocess.DEVNULL, timeout=40)
     install(agent['pairingCode'])
-    if host == 'claude-code':
+    if host == 'claude-code' and test_hook_upgrade:
         settings = home / '.claude' / 'settings.json'
         config = json.loads(settings.read_text())
         hook, = config['hooks']['PreToolUse']

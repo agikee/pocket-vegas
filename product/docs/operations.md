@@ -263,6 +263,23 @@ sh bin/check-backup.sh
 
 The staging origin is `https://127.0.0.1:4443`. The API, supervisor and decision worker have distinct database logins. The backup check dumps the active pv schema and verifies restoration into a separate database. Provision runtime credentials separately. For a public deployment, configure its origin, TLS, operator access and backups for that environment.
 
+### Rolling shared choices back from 1d26567 to ed96e56
+
+The older API understands numbered requests. It cannot enforce the receiving-chat claim specific to a pending sealed shortlist. **Drain shared choices before loading the old API.** The rehearsal keeps PostgreSQL at migration 034 throughout the binary rollback.
+
+1. Record the current service and connector versions, agent IDs, API readiness and the released receipt fingerprints for the synthetic check accounts. Keep both sets of binaries available. Upgrade the database and services before advertising the new connector. During a staggered connector upgrade, both versions can complete ordinary numbered requests. A sealed shortlist needs an upgraded receiving connector.
+2. For rollback, stop intake on **every** API replica, including any socket activation or supervisor that would restart it. Keep the current decision and room workers available. From a protected administrator `psql` connection, run the gate against the same database used by those services. From `product/`, with the normal PostgreSQL connection settings for that database:
+
+   ```sh
+   psql -XAtq -v ON_ERROR_STOP=1 -f bin/rollback-pending-shortlists.sql
+   ```
+
+3. Proceed only on a successful exit and a count of **0**. A positive count includes actionable unanswered offers and approved decisions still awaiting release. If the count is positive or the query fails, keep version 1d26567 serving. Let owners finish, withdraw, or allow offers to expire, then freeze intake and check again. The query returns only a count.
+4. With intake still closed, switch the API, decision worker and room worker/guest to the saved binaries. Keep the migrated database. Restart the services and verify `GET /api/v1/health`. For a connector downgrade, atomically replace its executable at the registered path and restart the host. Preserve the pairing file, hook configuration and chat records.
+5. Check both original agents' IDs, compare the receipts from before rollback and complete one new numbered decision. Reopen an original chat and an unrelated chat to check that each can see only its own receipts. The old connector exposes numbered decisions and receipts. Offering another named shortlist requires the newer release.
+
+[Private staging rehearsal and build instructions](qualification.md#staggered-connector-upgrade-and-binary-rollback)
+
 ## Receipt readiness and recovery
 
 PostgreSQL wakes room workers when a job arrives or a slot becomes free. The decision worker also wakes at the earliest committed cutoff. Both listen again after a connection loss and recheck durable work at least every ten seconds. An idle local connector gradually spaces its checks up to about sixteen seconds. While handling incoming work, an opening handoff or a pending outgoing request, it checks about twice per second.

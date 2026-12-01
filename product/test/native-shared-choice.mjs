@@ -10,6 +10,17 @@ import { promisify } from 'node:util';
 
 const exec = promisify(execFile);
 const [codex, claude] = process.argv.slice(2).map(JSON.parse);
+const rehearsingRollback = process.env.PV_TEST_REHEARSE_ROLLBACK === '1';
+
+async function stagingCheckpoint(request, confirmation) {
+  const control = createInterface({input: process.stdin});
+  try {
+    const next = once(control, 'line', {signal: AbortSignal.timeout(90_000)});
+    console.log(request);
+    assert.deepEqual(await next, [confirmation]);
+  } finally { control.close(); }
+}
+
 const envFor = home => ({ PATH: process.env.PATH, LANG: 'C.UTF-8', HOME: home });
 
 async function codexHost() {
@@ -150,6 +161,10 @@ try {
   assert.equal(JSON.stringify(offered).includes(otherOptions[0]), false);
   const answer = await robin(`Sushi works for me because ${reasons}.`, 'answer_choice', {accepted: ['Sushi']});
   assert.ok(['approved', 'agreed'].includes(answer.status), JSON.stringify(answer));
+  if (rehearsingRollback) {
+    assert.equal(answer.status, 'approved');
+    await stagingCheckpoint('CHECK_UNRELEASED_OFFER', 'CONTINUE');
+  }
   const scopeCheck = await otherRobinChat('What did we decide?', 'choice_status');
   assert.equal(scopeCheck.status, 'none');
   hiddenFrom(scopeCheck, [...options, ...otherOptions, reasons]);
@@ -182,4 +197,14 @@ try {
   assert.deepEqual(await outsider('receipts'), []);
   assert.deepEqual(await otherRobinChat('Are there any receipts in this chat?', 'receipts'), []);
   console.log('Both original chats named Sushi and recovered one matching receipt. Unrelated chats had zero receipts.');
+
+  // The staging driver switches binaries while these original native sessions are closed or idle.
+  if (rehearsingRollback) {
+    await stagingCheckpoint('READY_FOR_BINARY_ROLLBACK', 'ROLLED_BACK');
+    assert.deepEqual(await dinner('receipts'), aliceReceipts);
+    assert.deepEqual(await robin('Read my receipt after the upgrade rehearsal.', 'receipts'), robinReceipts);
+    assert.deepEqual(await outsider('receipts'), []);
+    assert.deepEqual(await otherRobinChat('Read receipts in this chat after rollback.', 'receipts'), []);
+    console.log('After rollback, original native chats read their prior receipts and unrelated chats stayed empty.');
+  }
 } finally { await alice.close(); }
