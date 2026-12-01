@@ -36,7 +36,52 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 use tokio::sync::{Semaphore, watch};
+use tokio::time::Instant;
 use uuid::Uuid;
+
+async fn wait_for_decisions(decision_settings: &DbSettings, expected: usize) -> Vec<Uuid> {
+    let pool = decision_settings.build_pool().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut out = Vec::new();
+    while out.len() < expected {
+        let batch = decide_due(&pool, 16).await.unwrap();
+        out.extend(batch);
+        if out.len() >= expected {
+            return out;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for {expected} decision(s), got {}",
+            out.len()
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    out
+}
+
+async fn wait_until_released(admin_settings: &DbSettings, req_id: Uuid) {
+    let pool = admin_settings.build_pool().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let db = pool.get().await.unwrap();
+        let ready: bool = db
+            .query_one(
+                "SELECT release_at IS NULL OR release_at <= clock_timestamp() FROM pv.requests WHERE id=$1",
+                &[&req_id],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        if ready {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for request {req_id} release_at"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
 
 struct TestEnv {
     dir: PathBuf,
@@ -137,7 +182,7 @@ impl Drop for TestEnv {
     fn drop(&mut self) {
         let _ = self.shutdown_tx.send(true);
         let _ = Command::new("python3")
-            .args(["bin/local-db.py", "down"])
+            .args(["bin/local-db.py", "stop"])
             .current_dir(&self.root)
             .env("PV_STATE_DIR", &self.dir)
             .env("PV_DB_PORT", self.port.to_string())
@@ -917,11 +962,10 @@ async fn two_agent_dinner_search_end_to_end_with_sealed_slots() {
     // Robin's background tick opens sealed slots, checks local availability, and answers!
     assert!(host_b.tick().await.unwrap());
 
-    // Wait for decision release cutoff (~1.8s), then run decision worker
-    tokio::time::sleep(Duration::from_millis(2000)).await;
-    let dec_pool = env.settings(DbRole::Decision).build_pool().unwrap();
-    let decided = decide_due(&dec_pool, 16).await.unwrap();
+    // Wait deterministically for decision cutoff and release_at
+    let decided = wait_for_decisions(&env.settings(DbRole::Decision), 1).await;
     assert_eq!(decided.len(), 1);
+    wait_until_released(&env.settings(DbRole::Admin), decided[0]).await;
 
     // Both Aster and Robin resolve the agreed option (option 2 -> 19:00 UTC)!
     let status_a = host_a
@@ -1380,10 +1424,10 @@ async fn agent_mode_scheduling_incoming_answer_meeting_and_guided_setup_defaults
     assert_eq!(bob_ans["accepted"], json!([2, 3]));
 
     // Release decision & confirm both sides agree on option 2 (19:00 UTC)
-    tokio::time::sleep(Duration::from_millis(2000)).await;
-    let dec_pool = env.settings(DbRole::Decision).build_pool().unwrap();
-    let decided = decide_due(&dec_pool, 16).await.unwrap();
+    let dec_settings = env.settings(DbRole::Decision);
+    let decided = wait_for_decisions(&dec_settings, 1).await;
     assert_eq!(decided.len(), 1);
+    wait_until_released(&env.settings(DbRole::Admin), decided[0]).await;
 
     let a_done = host_a
         .status(StatusArgs {
@@ -1435,9 +1479,9 @@ async fn agent_mode_scheduling_incoming_answer_meeting_and_guided_setup_defaults
     assert_eq!(fixed_ans["status"], "answered");
     assert_eq!(fixed_ans["available"], true);
 
-    tokio::time::sleep(Duration::from_millis(2000)).await;
-    let decided2 = decide_due(&dec_pool, 16).await.unwrap();
+    let decided2 = wait_for_decisions(&dec_settings, 1).await;
     assert_eq!(decided2.len(), 1);
+    wait_until_released(&env.settings(DbRole::Admin), decided2[0]).await;
 
     let ready_to_book = host_a
         .status(StatusArgs {
@@ -1568,9 +1612,9 @@ async fn overlapping_shared_choices_replay_and_disambiguate_in_the_original_chat
         "approved"
     );
 
-    tokio::time::sleep(Duration::from_millis(1900)).await;
-    let dec = env.settings(DbRole::Decision).build_pool().unwrap();
-    assert_eq!(decide_due(&dec, 16).await.unwrap().len(), 1);
+    let decided = wait_for_decisions(&env.settings(DbRole::Decision), 1).await;
+    assert_eq!(decided.len(), 1);
+    wait_until_released(&env.settings(DbRole::Admin), decided[0]).await;
     for (index, ns) in [(0, &sender_ns), (1, &receiver_ns)] {
         let resumed = bind(index, ns);
         let status = resumed.status(None, Some("Train")).await.unwrap();

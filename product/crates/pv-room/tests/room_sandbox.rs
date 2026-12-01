@@ -14,6 +14,7 @@ use pv_room::supervisor::{RunRoomOptions, resolve_guest_bin, run_next_room};
 use pv_room::worker::decide_due;
 use serde_json::Value;
 use tokio::sync::watch;
+use tokio::time::Instant;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
@@ -430,10 +431,40 @@ async fn room_containment_opening_profiles_and_budget() {
         );
     }
 
-    // Wait for cutoff + release, run decision worker
-    tokio::time::sleep(Duration::from_millis(4500)).await;
-    let decided = decide_due(&decision, 16).await.unwrap();
+    // Wait deterministically for cutoff + release, run decision worker
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let decided = loop {
+        let batch = decide_due(&decision, 16).await.unwrap();
+        if !batch.is_empty() {
+            break batch;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for room decision cutoff"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
     assert_eq!(decided, vec![req_id]);
+
+    let release_deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let ready: bool = db
+            .query_one(
+                "SELECT release_at IS NULL OR release_at <= clock_timestamp() FROM pv.requests WHERE id=$1",
+                &[&req_id],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        if ready {
+            break;
+        }
+        assert!(
+            Instant::now() < release_deadline,
+            "timed out waiting for room release_at"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 
     // Check receipt & verify database dump has ZERO private markers!
     let receipt_row = api

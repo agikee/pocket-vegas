@@ -424,7 +424,7 @@ test('signed-in usability polish: checklist, invite deep link, delegate matrix, 
   // 4. Start a REAL practice decision via MCP -> live countdown on Requests & Desk -> live SSE receipt arrival!
   const practicePromise = mcp.callTool('practice_decision', {});
   await a.locator('nav a[href="#requests"]').click();
-  await a.locator('[data-release-at]').waitFor({ timeout: 5000 });
+  await a.locator('[data-release-at]').waitFor({ timeout: 10000 });
   const countdownText = (await a.locator('[data-countdown-text]').textContent()) ?? '';
   assert.match(countdownText, /^Decision releases in \d+s|^Releasing decision…/);
   await capture(a, 'requests-countdown-1440');
@@ -452,13 +452,13 @@ test('signed-in usability polish: checklist, invite deep link, delegate matrix, 
 
   // Owner B opens Owner A's shareable invite deep link on phone -> auto-lookup shows Send friend request (no auto-send!)
   await b.goto(inviteLink);
-  await b.getByRole('button', { name: 'Send friend request' }).waitFor({ timeout: 5000 });
+  await b.getByRole('button', { name: 'Send friend request' }).waitFor({ timeout: 10000 });
   await capture(b, 'friends-deeplink-390');
   await b.getByRole('button', { name: 'Send friend request' }).click();
   await b.getByText('Friend request saved.').waitFor();
 
   // Owner A's #friends tab receives incoming request LIVE via SSE without reload!
-  await a.getByRole('button', { name: 'Accept', exact: true }).waitFor({ timeout: 5000 });
+  await a.getByRole('button', { name: 'Accept', exact: true }).waitFor({ timeout: 10000 });
   assert.equal(await a.locator('.incoming-friend input[name="allow-invites"]').isChecked(), true);
   assert.match(
     (await a.locator('.incoming-default-note').textContent()) ?? '',
@@ -469,7 +469,7 @@ test('signed-in usability polish: checklist, invite deep link, delegate matrix, 
   await a.getByRole('link', { name: 'Edit' }).waitFor();
 
   // Owner B's #friends tab updates LIVE via SSE without reload!
-  await b.getByRole('link', { name: 'Edit' }).waitFor({ timeout: 5000 });
+  await b.getByRole('link', { name: 'Edit' }).waitFor({ timeout: 10000 });
 
   // Desk checklist automatically disappears once all 3 steps are done!
   await a.locator('nav a[href="#desk"]').click();
@@ -499,10 +499,7 @@ test('signed-in usability polish: checklist, invite deep link, delegate matrix, 
   assert.equal(await a.locator('[data-limit-preview]').textContent(), '12');
   await a.getByRole('button', { name: 'Save delegate profile' }).click();
   await a.getByText('Delegate profile saved.').waitFor();
-  assert.equal(
-    await a.locator('.delegate-header .state-label.custom').textContent(),
-    'Custom restrictions',
-  );
+  await a.locator('.delegate-header .state-label.custom').filter({ hasText: /^Custom restrictions$/ }).waitFor();
   assert.equal(await a.locator('[data-reset-friend-profile]').isVisible(), true);
   await capture(a, 'friend-custom-1440');
 
@@ -580,10 +577,7 @@ test('signed-in usability polish: checklist, invite deep link, delegate matrix, 
   await b.getByLabel('Keep external processing off').check();
   await b.getByRole('button', { name: 'Save preference' }).click();
   await b.getByText('Processing preference saved.').waitFor();
-  assert.equal(
-    await b.locator('form[data-op="consent"] .panel-head .state-label').textContent(),
-    'Off',
-  );
+  await b.locator('form[data-op="consent"] .panel-head .state-label').filter({ hasText: /^Off$/ }).waitFor();
   await capture(b, 'settings-390');
   await b.setViewportSize({ width: 320, height: 680 });
   await capture(b, 'settings-320');

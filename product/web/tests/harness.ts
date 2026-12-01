@@ -230,7 +230,7 @@ export async function startStack(t: TestContext, opts: StartOptions = {}): Promi
     if (mailServer) {
       await new Promise<void>((res) => mailServer!.close(() => res()));
     }
-    spawnSync('python3', ['bin/local-db.py', 'down'], {
+    spawnSync('python3', ['bin/local-db.py', 'stop'], {
       cwd: PRODUCT_ROOT,
       env: { ...process.env, PV_STATE_DIR: dir, PV_DB_PORT: String(pgPort) },
     });

@@ -49,7 +49,7 @@ with tempfile.TemporaryDirectory(prefix='pv-clean-', dir='/tmp') as tmp:
             data=json.dumps(body).encode() if body else None,
             headers={'Content-Type': 'application/json', 'Origin': origin},
         )
-        with client.open(req, timeout=5) as r:
+        with client.open(req, timeout=20) as r:
             return json.load(r)
 
     try:

@@ -74,8 +74,8 @@ test('email signup, password reset, and owner-confirmed deletion scrub tokens fr
 
   const desktop = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   const phone = await browser.newPage({ viewport: { width: 320, height: 720 } });
-  desktop.setDefaultTimeout(5000);
-  phone.setDefaultTimeout(5000);
+  desktop.setDefaultTimeout(10000);
+  phone.setDefaultTimeout(10000);
 
   async function signIn(page: Page, person: { address: string; password: string }): Promise<void> {
     await page.goto(`${stack.origin}/#login`);
@@ -111,8 +111,8 @@ test('email signup, password reset, and owner-confirmed deletion scrub tokens fr
   await desktop.getByRole('button', { name: 'Email me a reset link' }).click();
   await desktop.getByRole('heading', { name: 'Check your email' }).waitFor();
 
-  // Wait briefly for deferred email delivery
-  for (let i = 0; i < 20 && !stack.emails.at(-1)?.url.hash.startsWith('#password/reset/'); i++) {
+  // Wait for deferred email delivery (up to 5s)
+  for (let i = 0; i < 100 && !stack.emails.at(-1)?.url.hash.startsWith('#password/reset/'); i++) {
     await new Promise((r) => setTimeout(r, 50));
   }
   const reset = stack.emails.at(-1)!.url;

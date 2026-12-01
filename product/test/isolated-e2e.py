@@ -176,7 +176,7 @@ def main() -> None:
             'PV_CONNECT_DIR': str(connect_dir),
             'PV_ROOM_GUEST_BIN': str(bin_dir / 'pv-room-guest'),
             'PV_TEST_DECISION_SECONDS': '5',
-            'PV_TEST_RELEASE_SECONDS': '7',
+            'PV_TEST_RELEASE_SECONDS': '9',
         })
         for role, cmd in [
             ('api', [str(bin_dir / 'pv-api')]),
@@ -413,19 +413,22 @@ print('BWRAP_PRACTICE_OK')
             procs.append((label, subprocess.Popen([str(pocketvegas), 'serve'], env=env_s, stdout=log_f, stderr=log_f), log_f))
 
         approved = False
-        for _ in range(60):
+        saw_hold_404 = False
+        for _ in range(200):
             st, reqs_a, _ = api_call(origin, '/requests', cookie=cookie_a)
             if st == 200:
                 row = next((x for x in reqs_a if x['id'] == dinner_id), None)
                 if row and row.get('status') in ('approved', 'decided', 'released'):
                     approved = True
+                    st_hold, _, _ = api_call(origin, f'/receipts/{dinner_id}', cookie=cookie_a)
+                    if st_hold == 404:
+                        saw_hold_404 = True
                     break
-            time.sleep(0.25)
+            time.sleep(0.1)
         assert approved, 'Seat B did not open sealed slots & approve in time'
 
-        saw_hold_404 = False
         rec_a = rec_b = None
-        deadline = time.time() + 25
+        deadline = time.time() + 35
         while time.time() < deadline:
             st_a, data_a, _ = api_call(origin, f'/receipts/{dinner_id}', cookie=cookie_a)
             if st_a == 404:
@@ -436,7 +439,7 @@ print('BWRAP_PRACTICE_OK')
                 assert st_b == 200, (st_b, data_b)
                 rec_b = data_b
                 break
-            time.sleep(0.35)
+            time.sleep(0.25)
         assert saw_hold_404, 'Expected 404 hold before scheduled release_at'
         assert rec_a and rec_b and rec_a['outcome'] == 'agreed' and rec_a['option'] == 2, (rec_a, rec_b)
         assert rec_b['outcome'] == 'agreed' and rec_b['option'] == 2

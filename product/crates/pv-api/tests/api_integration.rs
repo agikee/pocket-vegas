@@ -24,22 +24,23 @@ use pv_room::worker::decide_due;
 use reqwest::Client;
 use serde_json::{Value, json};
 use tokio::net::{TcpListener, UnixListener};
-use tokio::sync::{Semaphore, watch};
+use tokio::sync::{Notify, Semaphore, watch};
+use tokio::time::Instant;
 use uuid::Uuid;
 
 struct MockMailer {
     sent: Mutex<Vec<MailMessage>>,
+    notify: Notify,
 }
 
 impl MockMailer {
     fn new() -> Self {
         Self {
             sent: Mutex::new(vec![]),
+            notify: Notify::new(),
         }
     }
-    fn last_token(&self) -> String {
-        let list = self.sent.lock().unwrap();
-        let msg = list.last().expect("at least one email sent");
+    fn extract_token(msg: &MailMessage) -> String {
         msg.text
             .split('/')
             .next_back()
@@ -49,13 +50,111 @@ impl MockMailer {
             .unwrap()
             .to_string()
     }
+    fn last_token(&self) -> String {
+        let list = self.sent.lock().unwrap();
+        let msg = list.last().expect("at least one email sent");
+        Self::extract_token(msg)
+    }
+    async fn wait_for_token_matching(&self, needle: &str) -> String {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let notified = self.notify.notified();
+            if let Some(tok) = {
+                let list = self.sent.lock().unwrap();
+                list.iter()
+                    .rev()
+                    .find(|m| m.text.contains(needle))
+                    .map(Self::extract_token)
+            } {
+                return tok;
+            }
+            tokio::time::timeout_at(deadline, notified)
+                .await
+                .unwrap_or_else(|_| panic!("timed out waiting for email matching {needle}"));
+        }
+    }
 }
 
 impl Mailer for MockMailer {
     fn send<'a>(&'a self, msg: &'a MailMessage) -> MailFuture<'a> {
         let cloned = msg.clone();
         self.sent.lock().unwrap().push(cloned);
+        self.notify.notify_waiters();
         Box::pin(async { MailOutcome::Accepted })
+    }
+}
+
+async fn wait_for_decisions(decision_settings: &DbSettings, expected: usize) -> Vec<Uuid> {
+    let pool = decision_settings.build_pool().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut out = Vec::new();
+    while out.len() < expected {
+        let batch = decide_due(&pool, 16).await.unwrap();
+        out.extend(batch);
+        if out.len() >= expected {
+            return out;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for {expected} decision(s), got {}",
+            out.len()
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    out
+}
+
+async fn wait_for_released_get(client: &mut ApiClient, path: &str) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let (st, val) = client.raw("GET", path, None).await;
+        if st == 200 {
+            return val;
+        }
+        assert!(
+            st == 404 && Instant::now() < deadline,
+            "GET {path} failed while waiting for release ({st}): {val}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+async fn wait_for_sse_listener(admin_settings: &DbSettings) {
+    let pool = admin_settings.build_pool().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let db = pool.get().await.unwrap();
+        let ready: bool = db
+            .query_one(
+                "SELECT EXISTS(SELECT 1 FROM pg_stat_activity \
+                 WHERE application_name = 'pv-api-events' \
+                   AND state = 'idle' \
+                   AND query ILIKE '%LISTEN pv_owner_events%')",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        if ready {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for pv-api-events LISTEN connection"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+async fn read_sse_until(resp: &mut reqwest::Response, buf: &mut String, needle: &str) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !buf.contains(needle) {
+        let chunk = tokio::time::timeout_at(deadline, resp.chunk())
+            .await
+            .unwrap_or_else(|_| panic!("timed out waiting for SSE containing {needle}; buf={buf}"))
+            .unwrap()
+            .unwrap_or_else(|| panic!("SSE stream ended before receiving {needle}; buf={buf}"));
+        buf.push_str(&String::from_utf8_lossy(&chunk));
     }
 }
 
@@ -412,13 +511,11 @@ async fn end_to_end_decisions_meetings_practice_and_hosted_oauth() {
         .await;
 
     // Wait for cutoff & release, decide via pv-room decision worker
-    tokio::time::sleep(Duration::from_millis(2400)).await;
-    let dec_pool = env.settings(DbRole::Decision).build_pool().unwrap();
-    let decided = decide_due(&dec_pool, 16).await.unwrap();
+    let decided = wait_for_decisions(&env.settings(DbRole::Decision), 1).await;
     assert_eq!(decided.len(), 1);
 
-    let ra = room_a.ok("GET", &format!("/receipts/{req_id}"), None).await;
-    let rb = room_b.ok("GET", &format!("/receipts/{req_id}"), None).await;
+    let ra = wait_for_released_get(&mut room_a, &format!("/receipts/{req_id}")).await;
+    let rb = wait_for_released_get(&mut room_b, &format!("/receipts/{req_id}")).await;
     assert_eq!(ra["option"], 2);
     assert_eq!(ra["outcome"], "agreed");
     assert_eq!(ra["friend"], "Robin");
@@ -926,9 +1023,10 @@ async fn email_verification_password_reset_deletion_and_tunnel_rate_limits() {
         .await
         .unwrap();
     assert_eq!(start_reset.status().as_u16(), 202);
-    // Give deferred mail task a moment to deliver
-    tokio::time::sleep(Duration::from_millis(50)).await;
-    let reset_tok = env.mailer.last_token();
+    let reset_tok = env
+        .mailer
+        .wait_for_token_matching("/#password/reset/")
+        .await;
     let do_reset = http
         .post(format!("{}/api/v1/auth/password/reset", env.origin))
         .header("Origin", &env.origin)
@@ -957,7 +1055,10 @@ async fn email_verification_password_reset_deletion_and_tunnel_rate_limits() {
     // Owner-confirmed deletion
     let (st_del_start, _) = c.raw("POST", "/me/deletion/start", Some(json!({}))).await;
     assert_eq!(st_del_start, 202);
-    let del_tok = env.mailer.last_token();
+    let del_tok = env
+        .mailer
+        .wait_for_token_matching("/#account/delete/")
+        .await;
     c.ok(
         "POST",
         "/me/deletion/confirm",
@@ -1359,8 +1460,8 @@ async fn sse_events_manifest_installer_and_immutable_hashed_assets() {
     owner_a.signup("SSE Alice", "sse_alice").await;
     let b_info = owner_b.signup("SSE Bob", "sse_bob").await;
 
-    // Wait briefly so the background LISTEN connection is established
-    tokio::time::sleep(Duration::from_millis(150)).await;
+    // Wait deterministically for the background PostgreSQL LISTEN connection
+    wait_for_sse_listener(&env.settings(DbRole::Admin)).await;
 
     let mut sse_resp = http
         .get(format!("{}/api/v1/events", env.origin))
@@ -1379,13 +1480,9 @@ async fn sse_events_manifest_installer_and_immutable_hashed_assets() {
             .starts_with("text/event-stream")
     );
 
-    // Read initial `: connected\n\n` chunk
-    let first = tokio::time::timeout(Duration::from_secs(3), sse_resp.chunk())
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
-    assert!(String::from_utf8_lossy(&first).contains(": connected"));
+    // Read initial `: connected\n\n` chunk (buffered against TCP splits)
+    let mut sse_buf = String::new();
+    read_sse_until(&mut sse_resp, &mut sse_buf, ": connected\n\n").await;
 
     // Mutate friendship from Owner A -> should emit `friends` event to Owner A's SSE stream
     let (st_f, _) = owner_a
@@ -1397,15 +1494,10 @@ async fn sse_events_manifest_installer_and_immutable_hashed_assets() {
         .await;
     assert_eq!(st_f, 200);
 
-    let ev_chunk = tokio::time::timeout(Duration::from_secs(3), sse_resp.chunk())
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
-    let ev_text = String::from_utf8_lossy(&ev_chunk);
+    read_sse_until(&mut sse_resp, &mut sse_buf, "\"kind\":\"friends\"").await;
     assert!(
-        ev_text.contains("event: change") && ev_text.contains("\"kind\":\"friends\""),
-        "unexpected SSE payload: {ev_text}"
+        sse_buf.contains("event: change") && sse_buf.contains("\"kind\":\"friends\""),
+        "unexpected SSE payload: {sse_buf}"
     );
 }
 
@@ -1761,22 +1853,32 @@ async fn default_allow_friend_restrictions_auto_incoming_and_dots_practice() {
     .await
     .unwrap();
     assert!(m.is_some(), "Dots practice room should run in pv-room");
-    tokio::time::sleep(Duration::from_millis(2400)).await;
-    let dec_pool = env.settings(DbRole::Decision).build_pool().unwrap();
-    let decided = decide_due(&dec_pool, 16).await.unwrap();
+    let decided = wait_for_decisions(&env.settings(DbRole::Decision), 1).await;
     assert_eq!(decided.len(), 1);
 
-    let prac_done = call_dots_mcp(
-        http.clone(),
-        env.origin.clone(),
-        access_tok.clone(),
-        3,
-        "tools/call".into(),
-        json!({ "name": "practice_decision", "arguments": { "id": prac_id } }),
-    )
-    .await;
-    let done_payload: Value =
-        serde_json::from_str(prac_done["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let release_deadline = Instant::now() + Duration::from_secs(5);
+    let done_payload: Value = loop {
+        let prac_done = call_dots_mcp(
+            http.clone(),
+            env.origin.clone(),
+            access_tok.clone(),
+            3,
+            "tools/call".into(),
+            json!({ "name": "practice_decision", "arguments": { "id": prac_id } }),
+        )
+        .await;
+        let payload: Value =
+            serde_json::from_str(prac_done["result"]["content"][0]["text"].as_str().unwrap())
+                .unwrap();
+        if payload["status"] == "released" {
+            break payload;
+        }
+        assert!(
+            Instant::now() < release_deadline,
+            "timed out waiting for Dots practice release: {payload}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
     assert_eq!(done_payload["status"], "released");
     assert_eq!(done_payload["dinnerSpot"], "Cedar Café");
     assert_eq!(done_payload["receipt"]["outcome"], "agreed");
