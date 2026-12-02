@@ -173,7 +173,15 @@ pub async fn start_practice(
             && actor.room.is_none()
             && matches!(
                 a.host.as_str(),
-                "codex" | "claude-code" | "claude-desktop" | "antigravity"
+                "codex"
+                    | "claude-code"
+                    | "claude-desktop"
+                    | "antigravity"
+                    | "cursor"
+                    | "windsurf"
+                    | "vscode"
+                    | "gemini-cli"
+                    | "generic"
             )
     });
     ensure(ok_host, 403, "practice_host_required")?;
@@ -297,7 +305,7 @@ pub async fn hosted_practice_decision(
     let agent = actor
         .agent
         .as_ref()
-        .filter(|a| a.host == "dots" && actor.room.is_none())
+        .filter(|a| matches!(a.host.as_str(), "remote-mcp" | "dots") && actor.room.is_none())
         .ok_or_else(|| Problem::forbidden("practice_host_required"))?;
     actor.require_scope("requests")?;
     actor.require_scope("receipts")?;

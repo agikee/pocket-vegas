@@ -15,9 +15,11 @@ use pv_connector::meetings::{MeetingHost, StatusArgs, parse_meeting_sentence};
 use pv_connector::private_record::{check_private_mode, home_dir};
 use pv_connector::profile::configure_delegate;
 use pv_connector::protected_chat::{protected_chat, run_internal_probe, run_internal_relay};
-use pv_connector::setup::{SetupOptions, build_mcpb, ensure_device, setup_with_options};
+use pv_connector::setup::{
+    SetupOptions, build_mcpb, ensure_device, print_mcp_config, setup_with_options,
+};
 use pv_connector::updater::run_update;
-use pv_connector::wizards::{run_init_calendar, run_init_profile};
+use pv_connector::wizards::{run_init_calendar, run_init_google_calendar, run_init_profile};
 use serde_json::Value;
 use tokio::sync::watch;
 use uuid::Uuid;
@@ -206,11 +208,14 @@ async fn run() -> Result<()> {
             println!(
                 "PocketVegas connector v{}\n\n\
                  Setup & diagnostics:\n\
-                   setup HOST ORIGIN AGENT_ID           Pair an agent and register your MCP host\n\
+                   setup HOST ORIGIN AGENT_ID           Pair an agent and register your MCP host (codex, claude-code, claude-desktop, cursor, windsurf, vscode, gemini-cli, antigravity, generic)\n\
+                   print-config HOST AGENT_ID           Print standard MCP JSON config for a paired local agent\n\
                    pair ORIGIN                          Pair a standalone credential file\n\
                    doctor [--json] [AGENT_FILE]         Verify connectivity, permissions, MCP host, profile, calendar & sandbox\n\
                    init-profile [AGENT_FILE]            Interactive owner-only delegate profile wizard (mode 0600)\n\
                    init-calendar [AGENT_FILE]           Interactive CalDAV calendar availability wizard (mode 0600)\n\
+                   init-google-calendar [AGENT_FILE]    Connect Google Calendar read-only free/busy via OAuth 2.0 + PKCE\n\
+                   init-availability --mode MODE        Configure availability mode (agent, macos-calendar, google-calendar, caldav)\n\
                    daemon install|status|stop|uninstall [AGENT_FILE]\n\
                                                         Manage the background connector service (launchd / systemd)\n\
                    update [--origin URL] [--check] [--target-bin PATH] [AGENT_FILE]\n\
@@ -276,6 +281,14 @@ async fn run() -> Result<()> {
             }
             return Ok(());
         }
+        "print-config" => {
+            if args.len() != 2 {
+                return Err(ConnError::new("Use print-config HOST AGENT_ID"));
+            }
+            let out = print_mcp_config(&args[0], &args[1])?;
+            println!("{out}");
+            return Ok(());
+        }
         "init-profile" => {
             let file = match args.first() {
                 Some(p) => resolve_path(p)?,
@@ -291,6 +304,140 @@ async fn run() -> Result<()> {
             };
             let exe = std::env::current_exe()?;
             let _ = run_init_calendar(&file, &exe).await?;
+            return Ok(());
+        }
+        "init-google-calendar" => {
+            let mut client_id: Option<String> = None;
+            let mut client_secret: Option<String> = None;
+            let mut calendar_id: Option<String> = None;
+            let mut tz: Option<String> = None;
+            let mut file_arg: Option<PathBuf> = None;
+            let mut i = 0;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--client-id" => {
+                        client_id = Some(
+                            args.get(i + 1)
+                                .ok_or_else(|| ConnError::new("--client-id requires a value"))?
+                                .clone(),
+                        );
+                        i += 2;
+                    }
+                    "--client-secret" => {
+                        client_secret = Some(
+                            args.get(i + 1)
+                                .ok_or_else(|| ConnError::new("--client-secret requires a value"))?
+                                .clone(),
+                        );
+                        i += 2;
+                    }
+                    "--calendar-id" => {
+                        calendar_id = Some(
+                            args.get(i + 1)
+                                .ok_or_else(|| ConnError::new("--calendar-id requires a value"))?
+                                .clone(),
+                        );
+                        i += 2;
+                    }
+                    "--tz" => {
+                        tz = Some(
+                            args.get(i + 1)
+                                .ok_or_else(|| ConnError::new("--tz requires an IANA time zone"))?
+                                .clone(),
+                        );
+                        i += 2;
+                    }
+                    other if !other.starts_with('-') && file_arg.is_none() => {
+                        file_arg = Some(resolve_path(other)?);
+                        i += 1;
+                    }
+                    _ => {
+                        return Err(ConnError::new(
+                            "Use init-google-calendar [--client-id ID] [--client-secret SECRET] [--calendar-id ID] [--tz TZ] [AGENT_FILE]",
+                        ));
+                    }
+                }
+            }
+            let file = match file_arg {
+                Some(p) => p,
+                None => default_agent_file()?,
+            };
+            let _ = run_init_google_calendar(
+                &file,
+                client_id.as_deref(),
+                client_secret.as_deref(),
+                calendar_id.as_deref(),
+                tz.as_deref(),
+            )
+            .await?;
+            return Ok(());
+        }
+        "init-availability" => {
+            let mut mode: Option<String> = None;
+            let mut tz: Option<String> = None;
+            let mut file_arg: Option<PathBuf> = None;
+            let mut i = 0;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--mode" => {
+                        mode = Some(
+                            args.get(i + 1)
+                                .ok_or_else(|| {
+                                    ConnError::new(
+                                        "--mode requires agent, macos-calendar, google-calendar, or caldav",
+                                    )
+                                })?
+                                .clone(),
+                        );
+                        i += 2;
+                    }
+                    "--tz" => {
+                        tz = Some(
+                            args.get(i + 1)
+                                .ok_or_else(|| ConnError::new("--tz requires an IANA time zone"))?
+                                .clone(),
+                        );
+                        i += 2;
+                    }
+                    other if !other.starts_with('-') && file_arg.is_none() => {
+                        file_arg = Some(resolve_path(other)?);
+                        i += 1;
+                    }
+                    _ => {
+                        return Err(ConnError::new(
+                            "Use init-availability --mode agent|macos-calendar|google-calendar|caldav [--tz TZ] [AGENT_FILE]",
+                        ));
+                    }
+                }
+            }
+            let file = match file_arg {
+                Some(p) => p,
+                None => default_agent_file()?,
+            };
+            let chosen = mode.as_deref().unwrap_or("agent");
+            match chosen {
+                "caldav" => {
+                    let exe = std::env::current_exe()?;
+                    let _ = run_init_calendar(&file, &exe).await?;
+                }
+                "google-calendar" => {
+                    let _ =
+                        run_init_google_calendar(&file, None, None, None, tz.as_deref()).await?;
+                }
+                "agent" | "macos-calendar" => {
+                    let api = agent_api(&file)?;
+                    let host = MeetingHost::new(api, file, None);
+                    let res = host
+                        .configure_mode(chosen, tz.as_deref(), None, None)
+                        .await?;
+                    println!("{}", serde_json::to_string_pretty(&res)?);
+                }
+                _ => {
+                    return Err(ConnError::new(
+                        "Unsupported availability mode. Use agent, macos-calendar, google-calendar, or caldav.",
+                    ));
+                }
+            }
             return Ok(());
         }
         "update" => {

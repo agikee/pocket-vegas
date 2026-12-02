@@ -15,9 +15,19 @@ use crate::daemon::install_daemon;
 use crate::error::{ConnError, Result};
 use crate::meetings::{MeetingHost, detect_local_timezone};
 use crate::private_record::{append_extension_path, ensure_private_dir, home_dir};
-use crate::wizards::{run_init_calendar, run_init_profile};
+use crate::wizards::{run_init_calendar, run_init_google_calendar, run_init_profile};
 
-const LOCAL_HOSTS: &[&str] = &["codex", "claude-code", "claude-desktop", "antigravity"];
+const LOCAL_HOSTS: &[&str] = &[
+    "codex",
+    "claude-code",
+    "claude-desktop",
+    "antigravity",
+    "cursor",
+    "windsurf",
+    "vscode",
+    "gemini-cli",
+    "generic",
+];
 
 #[derive(Debug, Clone)]
 pub struct ConnectionPaths {
@@ -109,13 +119,13 @@ where
     res
 }
 
-fn register_config(path: &Path, name: &str, entry: Value) -> Result<()> {
+fn register_config_key(path: &Path, top_key: &str, name: &str, entry: Value) -> Result<()> {
     edit_config(path, |config| {
         let servers = config
-            .entry("mcpServers")
+            .entry(top_key.to_string())
             .or_insert_with(|| Value::Object(Map::new()))
             .as_object_mut()
-            .ok_or_else(|| ConnError::new("Invalid mcpServers config"))?;
+            .ok_or_else(|| ConnError::new(format!("Invalid {top_key} config")))?;
         if let Some(existing) = servers.get(name)
             && existing != &entry
         {
@@ -126,6 +136,54 @@ fn register_config(path: &Path, name: &str, entry: Value) -> Result<()> {
         servers.insert(name.to_string(), entry);
         Ok(())
     })
+}
+
+fn register_config(path: &Path, name: &str, entry: Value) -> Result<()> {
+    register_config_key(path, "mcpServers", name, entry)
+}
+
+pub fn mcp_config_snippet(host: &str, id: &str, loc: &ConnectionPaths) -> Value {
+    let name = format!("pocketvegas-{}", &id[..id.len().min(12)]);
+    let prog = loc.program.to_string_lossy().into_owned();
+    let file = loc.file.to_string_lossy().into_owned();
+    let args = vec!["host-mcp".to_string(), file];
+    let mut env_map = Map::new();
+    if let Ok(ca) = std::env::var("SSL_CERT_FILE")
+        && !ca.is_empty()
+    {
+        env_map.insert("SSL_CERT_FILE".into(), Value::String(ca));
+    }
+    if host == "vscode" {
+        json!({
+            "servers": {
+                name: {
+                    "type": "stdio",
+                    "command": prog,
+                    "args": args,
+                    "env": env_map
+                }
+            }
+        })
+    } else {
+        json!({
+            "mcpServers": {
+                name: {
+                    "command": prog,
+                    "args": args,
+                    "env": env_map
+                }
+            }
+        })
+    }
+}
+
+pub fn print_mcp_config(host: &str, id: &str) -> Result<String> {
+    if !LOCAL_HOSTS.contains(&host) {
+        return Err(ConnError::new("Choose a supported local host"));
+    }
+    let loc = connection_paths(id)?;
+    let snippet = mcp_config_snippet(host, id, &loc);
+    Ok(serde_json::to_string_pretty(&snippet)?)
 }
 
 fn shell_quote(s: &str) -> String {
@@ -277,6 +335,59 @@ fn register_host(host: &str, id: &str, loc: &ConnectionPaths) -> Result<()> {
         cli_env.push(format!("SSL_CERT_FILE={ca}"));
     }
 
+    if host == "cursor" {
+        register_config(
+            &home_dir()?.join(".cursor").join("mcp.json"),
+            &name,
+            json!({ "command": prog, "args": args, "env": env_map }),
+        )?;
+        return Ok(());
+    }
+
+    if host == "windsurf" {
+        register_config(
+            &home_dir()?
+                .join(".codeium")
+                .join("windsurf")
+                .join("mcp_config.json"),
+            &name,
+            json!({ "command": prog, "args": args, "env": env_map }),
+        )?;
+        return Ok(());
+    }
+
+    if host == "vscode" {
+        let user_dir = if cfg!(target_os = "macos") {
+            home_dir()?
+                .join("Library")
+                .join("Application Support")
+                .join("Code")
+                .join("User")
+        } else {
+            home_dir()?.join(".config").join("Code").join("User")
+        };
+        register_config_key(
+            &user_dir.join("mcp.json"),
+            "servers",
+            &name,
+            json!({ "type": "stdio", "command": prog, "args": args, "env": env_map }),
+        )?;
+        return Ok(());
+    }
+
+    if host == "gemini-cli" {
+        register_config(
+            &home_dir()?.join(".gemini").join("settings.json"),
+            &name,
+            json!({ "command": prog, "args": args, "env": env_map }),
+        )?;
+        return Ok(());
+    }
+
+    if host == "generic" {
+        return Ok(());
+    }
+
     if host == "claude-desktop" {
         let parent = if cfg!(target_os = "macos") {
             home_dir()?.join("Library").join("Application Support")
@@ -422,6 +533,21 @@ fn host_restart_instruction(host: &str) -> &'static str {
         }
         "codex" => "Reopen Codex, then ask: Am I connected to PocketVegas?",
         "antigravity" => "Reopen Google Antigravity, then ask: Am I connected to PocketVegas?",
+        "cursor" => {
+            "Reload Cursor (or open Settings → Tools & MCP to confirm pocketvegas is enabled), then ask: Am I connected to PocketVegas?"
+        }
+        "windsurf" => {
+            "Restart Windsurf (or refresh MCP servers in Cascade settings), then ask: Am I connected to PocketVegas?"
+        }
+        "vscode" => {
+            "Run “Developer: Reload Window” (or restart VS Code), then ask Copilot: Am I connected to PocketVegas?"
+        }
+        "gemini-cli" => {
+            "Start a new Gemini CLI session so it reads ~/.gemini/settings.json, then ask: Am I connected to PocketVegas?"
+        }
+        "generic" => {
+            "Paste the MCP config snippet above into your agent’s MCP settings, reload the app, then ask: Am I connected to PocketVegas?"
+        }
         _ => "Restart or reopen your agent app, then ask: Am I connected to PocketVegas?",
     }
 }
@@ -527,14 +653,17 @@ where
                 println!(
                     "  2) macOS Calendar (local free/busy check only; event titles never leave your Mac)"
                 );
-                println!("  3) CalDAV (iCloud, Fastmail, Nextcloud, or custom HTTPS)");
+                println!("  3) Google Calendar (read-only free/busy via OAuth 2.0 + PKCE)");
+                println!("  4) CalDAV (iCloud, Fastmail, Nextcloud, or custom HTTPS)");
             } else {
-                println!("  2) CalDAV (iCloud, Fastmail, Nextcloud, or custom HTTPS)");
+                println!("  2) Google Calendar (read-only free/busy via OAuth 2.0 + PKCE)");
+                println!("  3) CalDAV (iCloud, Fastmail, Nextcloud, or custom HTTPS)");
             }
             let choice_str = prompt_tty("Choose", "1")?;
             let mode = match (cfg!(target_os = "macos"), choice_str.trim()) {
                 (true, "2") | (_, "macos-calendar") => "macos-calendar",
-                (true, "3") | (false, "2") | (_, "caldav") => "caldav",
+                (true, "3") | (false, "2") | (_, "google-calendar") => "google-calendar",
+                (true, "4") | (false, "3") | (_, "caldav") => "caldav",
                 _ => "agent",
             };
             if mode == "caldav" {
@@ -543,6 +672,24 @@ where
                     Err(err) => {
                         eprintln!(
                             "CalDAV setup skipped ({}); falling back to agent mode.",
+                            err.message
+                        );
+                        if let Ok(res) = meetings
+                            .configure_mode("agent", Some(&tz), None, None)
+                            .await
+                        {
+                            let t = res["timeZone"].as_str().unwrap_or(&tz);
+                            availability_summary = format!("agent (timeZone: {t})");
+                        }
+                    }
+                }
+                String::new()
+            } else if mode == "google-calendar" {
+                match run_init_google_calendar(&loc.file, None, None, None, Some(&tz)).await {
+                    Ok(_) => availability_summary = format!("google-calendar (timeZone: {tz})"),
+                    Err(err) => {
+                        eprintln!(
+                            "Google Calendar setup skipped ({}); falling back to agent mode.",
                             err.message
                         );
                         if let Ok(res) = meetings
@@ -576,6 +723,10 @@ where
             if chosen_mode == "caldav" {
                 let _ = run_init_calendar(&loc.file, &loc.program).await;
                 availability_summary = "caldav".to_string();
+            } else if chosen_mode == "google-calendar" {
+                let _ =
+                    run_init_google_calendar(&loc.file, None, None, None, Some(&detected_tz)).await;
+                availability_summary = format!("google-calendar (timeZone: {detected_tz})");
             } else {
                 match meetings
                     .configure_mode(&chosen_mode, Some(&detected_tz), None, None)
@@ -634,9 +785,21 @@ where
     println!();
     println!("PocketVegas setup complete:");
     println!("  [OK] Credentials (mode 0600): {}", loc.file.display());
-    println!("  [OK] MCP server registered automatically for {host} (no manual config needed)");
+    if host == "generic" {
+        println!(
+            "  [OK] Paired for generic MCP host (paste the mcpServers JSON below into your host)"
+        );
+    } else {
+        println!("  [OK] MCP server registered automatically for {host} (no manual config needed)");
+    }
     println!("  [OK] Availability & meeting key: {availability_summary}");
     println!("  [OK] Background service: {daemon_summary}");
+    if host == "generic" {
+        let snippet = serde_json::to_string_pretty(&mcp_config_snippet(host, id, &loc))?;
+        println!();
+        println!("MCP server config (paste into your host):");
+        println!("{snippet}");
+    }
     println!();
     println!("Next: {}", host_restart_instruction(host));
     Ok(())

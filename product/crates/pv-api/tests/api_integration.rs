@@ -1919,3 +1919,409 @@ async fn default_allow_friend_restrictions_auto_incoming_and_dots_practice() {
     assert_eq!(rcpts.as_array().unwrap().len(), 1);
     assert_eq!(rcpts[0]["id"], prac_id);
 }
+
+#[tokio::test]
+async fn universal_remote_mcp_dcr_bearer_and_two_remote_agent_decision() {
+    let env = TestEnv::start(55639, AppMode::Full, false, false).await;
+    let http = Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+
+    // 1. Discovery advertises RFC 7591 registration_endpoint
+    let as_meta: Value = http
+        .get(format!(
+            "{}/.well-known/oauth-authorization-server",
+            env.origin
+        ))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        as_meta["registration_endpoint"],
+        format!("{}/oauth/register", env.origin)
+    );
+
+    // 2. Reject invalid non-HTTPS non-loopback redirect URI; accept HTTPS + RFC 8252 loopback
+    let bad_reg = http
+        .post(format!("{}/oauth/register", env.origin))
+        .json(&json!({
+            "client_name": "Evil Client",
+            "redirect_uris": ["http://evil.example/callback"]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_reg.status().as_u16(), 400);
+
+    let reg_resp = http
+        .post(format!("{}/oauth/register", env.origin))
+        .json(&json!({
+            "client_name": "Claude Web",
+            "redirect_uris": [
+                "https://claude.ai/api/mcp/auth_callback",
+                "http://127.0.0.1:43210/callback"
+            ],
+            "token_endpoint_auth_method": "none",
+            "grant_types": ["authorization_code", "refresh_token"],
+            "response_types": ["code"]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reg_resp.status().as_u16(), 201);
+    let reg: Value = reg_resp.json().await.unwrap();
+    let client_id = reg["client_id"].as_str().unwrap().to_string();
+    assert!(client_id.starts_with("pv_client_"));
+
+    // 3. Create two owners who become friends (allow-by-default invite=true)
+    let mut a = ApiClient::new(&env.origin, None);
+    let mut b = ApiClient::new(&env.origin, None);
+    a.signup("Remote Alice", "rem_alice").await;
+    let owner_b = b.signup("Remote Bob", "rem_bob").await;
+
+    let fr = a
+        .ok(
+            "POST",
+            "/friends",
+            Some(json!({ "shareCode": owner_b["shareCode"] })),
+        )
+        .await;
+    let fid = fr["id"].as_str().unwrap().to_string();
+    b.ok(
+        "PUT",
+        &format!("/friends/{fid}"),
+        Some(json!({ "decision": "accepted", "revision": 1 })),
+    )
+    .await;
+
+    // 4. Owner A connects a universal `remote-mcp` agent via RFC 7591 OAuth 2.1 + PKCE S256
+    let ag_a = a
+        .ok(
+            "POST",
+            "/agents",
+            Some(json!({
+                "name": "Claude Web Remote",
+                "host": "remote-mcp",
+                "scopes": ["friends", "requests", "receipts"]
+            })),
+        )
+        .await;
+    let pair_a = ag_a["pairingCode"].as_str().unwrap().to_string();
+    let verifier = "remote-mcp-pkce-verifier-string-0123456789abcdef0123456789";
+    let challenge = sha256_b64url(verifier);
+    let callback = "https://claude.ai/api/mcp/auth_callback";
+
+    // GET /oauth/authorize renders generic client copy + anti-phishing redirect host
+    let auth_get = http
+        .get(format!("{}/oauth/authorize", env.origin))
+        .query(&[
+            ("client_id", client_id.as_str()),
+            ("redirect_uri", callback),
+            ("response_type", "code"),
+            ("code_challenge_method", "S256"),
+            ("code_challenge", challenge.as_str()),
+            ("state", "st-claude-1"),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(auth_get.status().as_u16(), 200);
+    let auth_html = auth_get.text().await.unwrap();
+    assert!(auth_html.contains("Connect your AI agent"));
+    assert!(auth_html.contains("Claude Web"));
+    assert!(auth_html.contains("claude.ai"));
+    assert!(!auth_html.contains("Connect OpenAI Dots"));
+
+    let auth_post = http
+        .post(format!("{}/oauth/authorize", env.origin))
+        .header("Origin", &env.origin)
+        .form(&[
+            ("client_id", client_id.as_str()),
+            ("redirect_uri", callback),
+            ("response_type", "code"),
+            ("code_challenge_method", "S256"),
+            ("code_challenge", challenge.as_str()),
+            ("state", "st-claude-1"),
+            ("pair", pair_a.as_str()),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(auth_post.status().as_u16(), 303);
+    let loc = auth_post
+        .headers()
+        .get("location")
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert!(loc.starts_with(callback));
+    let auth_code = url::Url::parse(loc)
+        .unwrap()
+        .query_pairs()
+        .find(|(k, _)| k == "code")
+        .unwrap()
+        .1
+        .into_owned();
+
+    let tok_resp: Value = http
+        .post(format!("{}/oauth/token", env.origin))
+        .form(&[
+            ("grant_type", "authorization_code"),
+            ("client_id", client_id.as_str()),
+            ("redirect_uri", callback),
+            ("code", auth_code.as_str()),
+            ("code_verifier", verifier),
+        ])
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let tok_a = tok_resp["access_token"].as_str().unwrap().to_string();
+
+    // 5. Owner B connects a universal `remote-mcp` agent via scoped 90-day Bearer credential
+    let ag_b = b
+        .ok(
+            "POST",
+            "/agents",
+            Some(json!({
+                "name": "n8n Workflow Agent",
+                "host": "remote-mcp",
+                "scopes": ["friends", "requests", "receipts"]
+            })),
+        )
+        .await;
+    let ag_b_id = ag_b["id"].as_str().unwrap();
+    let cred_b = b
+        .ok(
+            "POST",
+            &format!("/agents/{ag_b_id}/hosted"),
+            Some(json!({ "revision": 1 })),
+        )
+        .await;
+    let tok_b = cred_b["token"].as_str().unwrap().to_string();
+
+    // 6. Verify /mcp Origin enforcement allows https://claude.ai and rejects https://evil.example
+    let evil_mcp = http
+        .post(format!("{}/mcp", env.origin))
+        .header("Origin", "https://evil.example")
+        .header("Authorization", format!("Bearer {tok_a}"))
+        .json(&json!({"jsonrpc":"2.0","id":1,"method":"ping"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(evil_mcp.status().as_u16(), 403);
+
+    let mcp_call =
+        |origin_hdr: Option<&'static str>, tok: &str, id: i32, tool: &str, args: Value| {
+            let http = http.clone();
+            let url = format!("{}/mcp", env.origin);
+            let tok = tok.to_string();
+            let tool = tool.to_string();
+            async move {
+                let mut req = http
+                    .post(url)
+                    .header("Authorization", format!("Bearer {tok}"))
+                    .json(&json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "method": "tools/call",
+                        "params": { "name": tool, "arguments": args }
+                    }));
+                if let Some(o) = origin_hdr {
+                    req = req.header("Origin", o);
+                }
+                let r = req.send().await.unwrap();
+                assert_eq!(r.status().as_u16(), 200);
+                let body: Value = r.json().await.unwrap();
+                assert!(
+                    body["result"].get("isError").is_none(),
+                    "MCP tool {tool} error: {body}"
+                );
+                serde_json::from_str::<Value>(
+                    body["result"]["content"][0]["text"].as_str().unwrap(),
+                )
+                .unwrap()
+            }
+        };
+
+    // 7. Two remote MCP agents reach a real agreed numbered decision over /mcp!
+    let created = mcp_call(
+        Some("https://claude.ai"),
+        &tok_a,
+        1,
+        "create_request",
+        json!({ "friend": fid, "optionCount": 3, "accepted": [1, 2] }),
+    )
+    .await;
+    let req_id = created["id"].as_str().unwrap().to_string();
+
+    let b_reqs = mcp_call(None, &tok_b, 2, "list_requests", json!({})).await;
+    assert_eq!(b_reqs.as_array().unwrap().len(), 1);
+    assert_eq!(b_reqs[0]["id"], req_id);
+
+    let approved = mcp_call(
+        None,
+        &tok_b,
+        3,
+        "answer_request",
+        json!({ "id": req_id, "revision": 1, "decision": "approve", "accepted": [2, 3] }),
+    )
+    .await;
+    assert_eq!(approved["approved"], true);
+
+    let decided = wait_for_decisions(&env.settings(DbRole::Decision), 1).await;
+    assert_eq!(decided.len(), 1);
+
+    // Wait past release_at and verify both remote MCP agents get identical 5-field receipts
+    let release_deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let ra = mcp_call(Some("https://claude.ai"), &tok_a, 4, "receipts", json!({})).await;
+        if ra.as_array().unwrap().len() == 1 {
+            assert_eq!(ra[0]["id"], req_id);
+            assert_eq!(ra[0]["outcome"], "agreed");
+            assert_eq!(ra[0]["option"], 2);
+            let rb = mcp_call(None, &tok_b, 5, "receipt", json!({ "id": req_id })).await;
+            assert_eq!(rb["id"], req_id);
+            assert_eq!(rb["outcome"], "agreed");
+            assert_eq!(rb["option"], 2);
+            break;
+        }
+        assert!(
+            Instant::now() < release_deadline,
+            "timed out waiting for remote MCP receipt"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    // 8. Remote MCP agent can also run practice_decision
+    let prac = mcp_call(
+        Some("https://claude.ai"),
+        &tok_a,
+        6,
+        "practice_decision",
+        json!({}),
+    )
+    .await;
+    assert_eq!(prac["practice"], true);
+    assert_eq!(prac["status"], "awaiting_result");
+}
+
+#[tokio::test]
+async fn bounded_graceful_shutdown_closes_active_sse_and_exits_cleanly() {
+    let root = product_root();
+    let short = &Uuid::new_v4().simple().to_string()[..8];
+    let dir = PathBuf::from(format!("/tmp/pv-sd-{short}"));
+    fs::create_dir_all(&dir).unwrap();
+    let pg_port = 55641u16;
+    let up = Command::new("python3")
+        .args(["bin/local-db.py", "up"])
+        .current_dir(&root)
+        .env("PV_STATE_DIR", &dir)
+        .env("PV_DB_PORT", pg_port.to_string())
+        .output()
+        .unwrap();
+    assert!(up.status.success(), "local-db up failed");
+
+    let admin_settings =
+        DbSettings::for_socket(dir.join("socket"), pg_port, DbRole::Admin, "pocketvegas");
+    pv_admin::migrate::run_migrate(&admin_settings, &root.join("db/migrations"))
+        .await
+        .expect("migrate");
+
+    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let api_port = free.local_addr().unwrap().port();
+    drop(free);
+    let origin = format!("http://127.0.0.1:{api_port}");
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_pv-api"))
+        .current_dir(&root)
+        .env("PV_STATE_DIR", &dir)
+        .env("PV_DB_PORT", pg_port.to_string())
+        .env("PV_BIND", "127.0.0.1")
+        .env("PV_PORT", api_port.to_string())
+        .env("PV_ORIGIN", &origin)
+        .env("PV_SHUTDOWN_TIMEOUT_SECONDS", "2")
+        .env_remove("PV_API_DATABASE_URL")
+        .spawn()
+        .expect("spawn pv-api");
+
+    let http = Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let start_deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Ok(r) = http.get(format!("{origin}/api/v1/notice")).send().await
+            && r.status().is_success()
+        {
+            break;
+        }
+        assert!(Instant::now() < start_deadline, "pv-api did not start");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    let mut owner = ApiClient::new(&origin, None);
+    owner.signup("Shutdown Owner", "sd_owner").await;
+
+    // Hold open BOTH an active SSE stream AND an idle HTTP/1.1 keep-alive connection
+    let mut sse = http
+        .get(format!("{origin}/api/v1/events"))
+        .header("Cookie", owner.cookie.as_ref().unwrap())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(sse.status().as_u16(), 200);
+    let mut sse_buf = String::new();
+    read_sse_until(&mut sse, &mut sse_buf, ": connected\n\n").await;
+
+    let _keepalive_resp = http
+        .get(format!("{origin}/api/v1/notice"))
+        .header("Connection", "keep-alive")
+        .send()
+        .await
+        .unwrap();
+
+    // Send SIGTERM and verify clean exit code 0 well within bounded drain timeout!
+    let pid = child.id();
+    let sig_start = Instant::now();
+    let kill_st = Command::new("kill")
+        .args(["-TERM", &pid.to_string()])
+        .status()
+        .unwrap();
+    assert!(kill_st.success());
+
+    let wait_deadline = Instant::now() + Duration::from_secs(5);
+    let exit_status = loop {
+        if let Some(st) = child.try_wait().unwrap() {
+            break st;
+        }
+        assert!(
+            Instant::now() < wait_deadline,
+            "pv-api hung on SIGTERM with active SSE stream"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    let elapsed = sig_start.elapsed();
+    assert!(
+        exit_status.success(),
+        "expected clean exit status 0 on SIGTERM, got {exit_status:?} after {elapsed:?}"
+    );
+    assert!(
+        elapsed < Duration::from_secs(4),
+        "shutdown took too long: {elapsed:?}"
+    );
+
+    let _ = Command::new("python3")
+        .args(["bin/local-db.py", "stop"])
+        .current_dir(&root)
+        .env("PV_STATE_DIR", &dir)
+        .env("PV_DB_PORT", pg_port.to_string())
+        .output();
+    let _ = fs::remove_dir_all(&dir);
+}

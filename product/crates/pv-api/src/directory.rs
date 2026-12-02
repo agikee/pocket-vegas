@@ -21,12 +21,17 @@ use uuid::Uuid;
 use crate::admission::charge_owner;
 
 pub const SCOPES: [&str; 4] = ["friends", "access", "requests", "receipts"];
-pub const HOSTS: [&str; 7] = [
+pub const HOSTS: [&str; 12] = [
     "generic",
     "codex",
     "claude-desktop",
     "claude-code",
     "antigravity",
+    "cursor",
+    "windsurf",
+    "vscode",
+    "gemini-cli",
+    "remote-mcp",
     "dots",
     "muse",
 ];
@@ -723,7 +728,7 @@ pub async fn agents(
             .await
             .map_err(map_db_err)?;
             let host: String = a.get("host");
-            if matches!(host.as_str(), "dots" | "muse") {
+            if matches!(host.as_str(), "remote-mcp" | "dots" | "muse") {
                 db.execute("DELETE FROM pv.hosted_grants WHERE agent=$1", &[&aid])
                     .await
                     .map_err(map_db_err)?;
@@ -856,7 +861,7 @@ pub async fn renew_pairing(
     let linked: Option<DateTime<Utc>> = agent.get("linked_at");
     ensure(linked.is_none(), 409, "already_linked")?;
     let host: String = agent.get("host");
-    if host == "dots" {
+    if matches!(host.as_str(), "remote-mcp" | "dots" | "muse") {
         db.execute("DELETE FROM pv.hosted_grants WHERE agent=$1", &[&aid])
             .await
             .map_err(map_db_err)?;
@@ -898,7 +903,7 @@ pub async fn pair(db: &Client, body: &Value) -> Result<Value> {
             "UPDATE pv.agents SET pairing_hash=NULL,pairing_until=NULL,linked_at=clock_timestamp(),\
              token_hash=$2,revision=revision+1 \
              WHERE pairing_hash=$1 AND pairing_until>clock_timestamp() AND revoked_at IS NULL \
-             AND host NOT IN ('dots','muse') \
+             AND host NOT IN ('remote-mcp','dots','muse') \
              AND ($3::uuid IS NULL OR id=$3) AND ($4::text IS NULL OR host=$4) RETURNING *",
             &[&code_hash, &secret_hash, &agent_id, &host],
         )

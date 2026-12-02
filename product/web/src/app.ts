@@ -46,6 +46,7 @@ import {
   cloudUnavailable,
   connectionPanel,
   dotsPreview,
+  remoteMcpPreview,
   hostName,
   hostNote,
   hostSubmitLabel,
@@ -543,7 +544,7 @@ async function render(focus = false): Promise<void> {
           signed,
           view === 'agent' ? (id ?? null) : null,
           linking,
-          host === 'dots' ? 'dots' : 'codex',
+          host === 'dots' || host === 'remote-mcp' ? host : 'codex',
         );
         const agentForm = main.querySelector<HTMLFormElement>('[data-op="agent"]');
         if (linking && agentForm) updateHostForm(agentForm);
@@ -775,7 +776,14 @@ function updateHostForm(form: HTMLFormElement): void {
   const noteEl = form.querySelector<HTMLElement>('.host-note');
   if (noteEl) noteEl.textContent = hostNote(host);
   const guideEl = form.querySelector<HTMLElement>('[data-host-guide]');
-  if (guideEl) guideEl.innerHTML = host === 'dots' && cloudUnavailable(host) ? dotsPreview(pilot()) : '';
+  if (guideEl) {
+    guideEl.innerHTML =
+      host === 'dots' && cloudUnavailable(host)
+        ? dotsPreview(pilot())
+        : host === 'remote-mcp' && cloudUnavailable(host)
+          ? remoteMcpPreview(pilot())
+          : '';
+  }
   for (const key of Object.keys(permissions)) {
     const input = formInput(form, key);
     if (!input) continue;
@@ -1519,7 +1527,7 @@ document.addEventListener('click', async (event) => {
     }
     if (el instanceof HTMLButtonElement && el.dataset.issueToken) {
       const agent = state.agents?.find((a) => a.id === el.dataset.issueToken);
-      if (!agent || agent.host !== 'muse' || cloudUnavailable(agent.host)) return;
+      if (!agent || (agent.host !== 'muse' && agent.host !== 'remote-mcp') || cloudUnavailable(agent.host)) return;
       el.disabled = true;
       try {
         const { agent: paired, token } = await api<HostedMintResponse>(

@@ -54,6 +54,7 @@ impl MeetingProfileConfig {
         match self.mode.as_deref() {
             Some("agent") => "agent",
             Some("macos-calendar") => "macos-calendar",
+            Some("google-calendar") => "google-calendar",
             Some("caldav") => "caldav",
             Some("command") => "command",
             _ => {
@@ -321,12 +322,16 @@ pub async fn run_adapter(adapter: &AdapterConfig, input: &Value) -> Result<Value
 }
 
 async fn check_availability(
+    meetings_dir: &Path,
     config: &MeetingProfileConfig,
     slot: &MeetingSlot,
     peer: &Value,
 ) -> Result<bool> {
     if config.effective_mode() == "macos-calendar" {
         return macos_calendar_free_busy(slot).await;
+    }
+    if config.effective_mode() == "google-calendar" {
+        return crate::google_calendar::check_slot_free(meetings_dir, slot).await;
     }
     let adapter = config
         .adapter
@@ -499,9 +504,9 @@ impl MeetingHost {
         duration_minutes: Option<u32>,
         dinner_times: Option<Vec<String>>,
     ) -> Result<Value> {
-        if !matches!(mode, "agent" | "macos-calendar") {
+        if !matches!(mode, "agent" | "macos-calendar" | "google-calendar") {
             return Err(ConnError::new(
-                "Use configure_mode with 'agent' or 'macos-calendar'.",
+                "Use configure_mode with 'agent', 'macos-calendar', or 'google-calendar'.",
             ));
         }
         let tz = time_zone
@@ -532,6 +537,18 @@ impl MeetingHost {
             share_room_opening: None,
         };
         self.save_and_register_config(&config).await
+    }
+
+    pub async fn configure_google_calendar(
+        &self,
+        gcal: &crate::google_calendar::GoogleCalendarConfig,
+        time_zone: Option<&str>,
+        duration_minutes: Option<u32>,
+        dinner_times: Option<Vec<String>>,
+    ) -> Result<Value> {
+        crate::google_calendar::save_config(&self.base, gcal)?;
+        self.configure_mode("google-calendar", time_zone, duration_minutes, dinner_times)
+            .await
     }
 
     async fn ensure_profile(&self) -> Result<MeetingProfileConfig> {
@@ -746,7 +763,7 @@ impl MeetingHost {
                         accepted.sort_unstable();
                     } else {
                         for (i, candidate) in slots.iter().enumerate() {
-                            match check_availability(&config, candidate, &peer).await {
+                            match check_availability(&self.base, &config, candidate, &peer).await {
                                 Ok(true) => accepted.push((i + 1) as u32),
                                 Ok(false) => {}
                                 Err(_) => {
@@ -795,7 +812,7 @@ impl MeetingHost {
                             }
                         }
                     } else {
-                        match check_availability(&config, s, &peer).await {
+                        match check_availability(&self.base, &config, s, &peer).await {
                             Ok(true) => None,
                             Ok(false) => {
                                 return Ok(json!({
@@ -986,6 +1003,11 @@ impl MeetingHost {
                     let (avail, candidate_opening) = if config.effective_mode() == "macos-calendar"
                     {
                         (macos_calendar_free_busy(candidate).await?, None)
+                    } else if config.effective_mode() == "google-calendar" {
+                        (
+                            crate::google_calendar::check_slot_free(&self.base, candidate).await?,
+                            None,
+                        )
                     } else {
                         let adapter = config.adapter.as_ref().ok_or_else(|| {
                             ConnError::new("Private availability has not been confirmed.")
@@ -1089,7 +1111,8 @@ impl MeetingHost {
                     .map(|dt| dt.with_timezone(&Utc) > Utc::now())
                     .unwrap_or(false);
                 let avail = is_future
-                    && check_availability(config, &slot, &json!({ "id": friend })).await?;
+                    && check_availability(&self.base, config, &slot, &json!({ "id": friend }))
+                        .await?;
                 let body = json!({ "available": avail });
                 match scoped_chat {
                     Some(c) => {

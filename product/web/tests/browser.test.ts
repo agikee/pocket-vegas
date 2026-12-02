@@ -523,10 +523,94 @@ test('signed-in usability polish: checklist, invite deep link, delegate matrix, 
   await a.locator('nav a[href="#agents"]').click();
   await a.getByRole('heading', { name: 'Agents' }).waitFor();
   await capture(a, 'agents-list-1440');
+
+  // Verify Calendar & availability setup disclosure on verified local agent (Google Calendar free/busy, macOS, CalDAV, agent)
+  await a.getByRole('link', { name: 'Manage' }).first().click();
+  await a.locator('.availability-guide > summary').waitFor();
+  await a.locator('.availability-guide > summary').click();
+  await a.getByText('Google Calendar (read-only free/busy)').waitFor();
+  await a.getByText('pocketvegas init-google-calendar').waitFor();
+  await capture(a, 'agent-verified-calendar-1440');
+  await a.setViewportSize({ width: 390, height: 844 });
+  await capture(a, 'agent-verified-calendar-390');
+  await a.setViewportSize({ width: 320, height: 680 });
+  await capture(a, 'agent-verified-calendar-320');
+  await a.setViewportSize({ width: 1440, height: 900 });
+
+  await a.locator('nav a[href="#agents"]').click();
   await a.getByRole('link', { name: 'Link an agent', exact: true }).first().click();
   await a.getByRole('heading', { name: 'Link an agent' }).waitFor();
+  assert.equal(await a.locator('select[name="host"] optgroup').count(), 2);
   assert.equal(await a.locator('[data-access-limits]').isHidden(), true);
   await capture(a, 'agents-link-with-friend-unchecked-1440');
+
+  // Exercise grouped hosts: cursor, generic, and remote-mcp on #agents/link
+  await a.getByLabel('Agent app').selectOption('cursor');
+  await a.getByText('registers ~/.cursor/mcp.json automatically').waitFor();
+  await capture(a, 'agents-link-cursor-1440');
+  await a.getByLabel('Agent app').selectOption('generic');
+  await a.getByText('standard mcpServers JSON snippet').waitFor();
+  await capture(a, 'agents-link-generic-1440');
+  await a.getByLabel('Agent app').selectOption('remote-mcp');
+  await a.getByText('Remote MCP agents connect over HTTPS').waitFor();
+  await a.locator('.dots-guide > summary').click();
+  await capture(a, 'agents-link-remote-mcp-1440');
+  await a.getByLabel('Agent app').selectOption('cursor');
+  await a.getByRole('button', { name: 'Create pairing code' }).click();
+  await a.getByRole('dialog').waitFor();
+  await a.getByText('Reload Cursor').waitFor();
+  await a.locator('.manual-fallback > summary').click();
+  await a.locator('dialog .json-block').waitFor();
+  await capture(a, 'agents-pairing-cursor-1440');
+  await a.locator('dialog .close').click();
+
+  await a.locator('nav a[href="#agents"]').click();
+  await a.getByRole('link', { name: 'Link an agent', exact: true }).first().click();
+  await a.getByLabel('Agent app').selectOption('generic');
+  await a.getByRole('button', { name: 'Create pairing code' }).click();
+  await a.getByRole('dialog').waitFor();
+  await a.getByText('Paste this MCP config into your host').waitFor();
+  await a.locator('dialog .json-block').waitFor();
+  await capture(a, 'agents-pairing-generic-1440');
+  await a.setViewportSize({ width: 390, height: 844 });
+  await capture(a, 'agents-pairing-generic-390');
+  await a.setViewportSize({ width: 320, height: 680 });
+  await capture(a, 'agents-pairing-generic-320');
+  await a.setViewportSize({ width: 1440, height: 900 });
+  await a.locator('dialog .close').click();
+
+  // Exercise /oauth/authorize for a dynamically registered generic remote MCP client (1440 / 390 / 320)
+  const dcrRes = await fetch(`${stack.origin}/oauth/register`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      client_name: 'Claude Web',
+      redirect_uris: ['https://claude.ai/api/mcp/auth_callback'],
+    }),
+  });
+  assert.equal(dcrRes.status, 201);
+  const dcr = (await dcrRes.json()) as { client_id: string };
+  const authUrl =
+    `${stack.origin}/oauth/authorize?client_id=${encodeURIComponent(dcr.client_id)}` +
+    `&redirect_uri=${encodeURIComponent('https://claude.ai/api/mcp/auth_callback')}` +
+    `&response_type=code&code_challenge_method=S256` +
+    `&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&state=ui-check`;
+  const oauthPage = await desktopCtx.newPage();
+  oauthPage.on('pageerror', (err) => pageErrors.push(err.message));
+  await oauthPage.goto(authUrl);
+  await oauthPage.getByRole('heading', { name: 'Connect your AI agent' }).waitFor();
+  await oauthPage.getByText('Claude Web').waitFor();
+  await oauthPage.getByText('claude.ai').waitFor();
+  await capture(oauthPage, 'oauth-authorize-generic-1440');
+  await oauthPage.setViewportSize({ width: 390, height: 844 });
+  await capture(oauthPage, 'oauth-authorize-generic-390');
+  await oauthPage.setViewportSize({ width: 320, height: 680 });
+  await capture(oauthPage, 'oauth-authorize-generic-320');
+  await oauthPage.close();
+
+  await a.locator('nav a[href="#agents"]').click();
+  await a.getByRole('link', { name: 'Link an agent', exact: true }).first().click();
+  await a.getByRole('heading', { name: 'Link an agent' }).waitFor();
   await a.getByLabel('Manage permissions for one friend').check();
   assert.equal(await a.locator('[data-access-limits]').isVisible(), true);
   await capture(a, 'agents-link-with-friend-checked-1440');
@@ -536,6 +620,11 @@ test('signed-in usability polish: checklist, invite deep link, delegate matrix, 
   // Phone pairing modal capture (390px + 320px)
   await b.locator('nav a[href="#agents"]').click();
   await b.getByRole('link', { name: 'Link an agent', exact: true }).first().click();
+  await b.getByLabel('Agent app').selectOption('cursor');
+  await capture(b, 'agents-link-cursor-390');
+  await b.setViewportSize({ width: 320, height: 680 });
+  await capture(b, 'agents-link-cursor-320');
+  await b.setViewportSize({ width: 390, height: 844 });
   await b.getByLabel('Agent app').selectOption('claude-desktop');
   await b.getByRole('button', { name: 'Create pairing code' }).click();
   await b.getByRole('dialog').waitFor();

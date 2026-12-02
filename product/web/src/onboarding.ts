@@ -5,30 +5,72 @@ import { agentHostCapabilities, ownerNextAction, supportsAgentAction } from './r
 interface HostEntry {
   name: string;
   setup: string;
+  group: 'local' | 'remote';
 }
 
 const hosts: Record<string, HostEntry> = {
-  codex: { name: 'Codex', setup: 'Register the PocketVegas connector with your Codex app.' },
   'claude-desktop': {
     name: 'Claude Desktop',
-    setup: 'Install the PocketVegas connector on the computer that runs Claude Desktop.',
+    setup: 'Installs the local PocketVegas connector and registers MCP for Claude Desktop.',
+    group: 'local',
   },
   'claude-code': {
     name: 'Claude Code',
-    setup: 'Register the connector with the Claude Code CLI on your agent’s computer.',
+    setup: 'Installs the local PocketVegas connector and registers the Claude Code CLI hook and MCP server.',
+    group: 'local',
+  },
+  codex: {
+    name: 'Codex',
+    setup: 'Installs the local PocketVegas connector and registers MCP with Codex.',
+    group: 'local',
+  },
+  cursor: {
+    name: 'Cursor',
+    setup: 'Installs the local PocketVegas connector and registers ~/.cursor/mcp.json automatically.',
+    group: 'local',
+  },
+  windsurf: {
+    name: 'Windsurf',
+    setup: 'Installs the local PocketVegas connector and registers ~/.codeium/windsurf/mcp_config.json automatically.',
+    group: 'local',
+  },
+  vscode: {
+    name: 'VS Code / Copilot',
+    setup: 'Installs the local PocketVegas connector and registers your VS Code MCP configuration automatically.',
+    group: 'local',
+  },
+  'gemini-cli': {
+    name: 'Gemini CLI',
+    setup: 'Installs the local PocketVegas connector and registers ~/.gemini/settings.json automatically.',
+    group: 'local',
   },
   antigravity: {
     name: 'Google Antigravity',
-    setup: 'Add PocketVegas to the MCP configuration on your agent’s computer.',
+    setup: 'Installs the local PocketVegas connector and registers MCP for Google Antigravity.',
+    group: 'local',
+  },
+  generic: {
+    name: 'Any local MCP agent',
+    setup:
+      'Installs the local connector and prints a standard mcpServers JSON snippet for Zed, OpenCode, Continue, Cline, or any local MCP host.',
+    group: 'local',
+  },
+  'remote-mcp': {
+    name: 'Any remote MCP agent',
+    setup:
+      'Connect Claude.ai, Claude mobile, ChatGPT, n8n, LangChain, CrewAI, or any remote Streamable HTTP MCP client over HTTPS via OAuth 2.1 or a scoped Bearer token.',
+    group: 'remote',
   },
   dots: {
     name: 'OpenAI Dots',
     setup:
-      'Install PocketVegas in ChatGPT, then connect your dot. Your dot can verify its identity, run practice decisions, and manage permitted friends and settings.',
+      'Connect OpenAI Dots in ChatGPT over HTTPS via OAuth. Supports identity checks, practice decisions, and permitted friend tools.',
+    group: 'remote',
   },
   muse: {
     name: 'Meta Muse',
-    setup: 'Create a custom connector in Muse using a scoped PocketVegas credential.',
+    setup: 'Create a custom connector in Meta Muse using a scoped PocketVegas Bearer credential.',
+    group: 'remote',
   },
 };
 
@@ -79,9 +121,12 @@ export function stateLabel(a: Agent): string {
 }
 
 export function hostSelect(selected = 'codex'): string {
-  return (
-    '<label class="field">Agent app<select name="host">' +
+  const renderGroup = (label: string, group: 'local' | 'remote'): string =>
+    '<optgroup label="' +
+    h(label) +
+    '">' +
     Object.entries(hosts)
+      .filter(([, entry]) => entry.group === group)
       .map(
         ([slug, host]) =>
           '<option value="' +
@@ -89,10 +134,15 @@ export function hostSelect(selected = 'codex'): string {
           '" ' +
           (slug === selected ? 'selected' : '') +
           '>' +
-          host.name +
+          h(host.name) +
           '</option>',
       )
       .join('') +
+    '</optgroup>';
+  return (
+    '<label class="field">Agent app<select name="host">' +
+    renderGroup('Local desktop & IDE agents', 'local') +
+    renderGroup('Cloud & remote MCP agents', 'remote') +
     '</select></label>'
   );
 }
@@ -101,6 +151,9 @@ export function hostNote(host: string): string {
   const entry = hosts[host];
   if (host === 'dots' && cloudUnavailable(host)) {
     return 'Your dot runs in the cloud. To connect it, open a PocketVegas HTTPS deployment that ChatGPT can reach.';
+  }
+  if (host === 'remote-mcp' && cloudUnavailable(host)) {
+    return 'Remote MCP agents connect over HTTPS. Open a reachable PocketVegas HTTPS deployment to connect this agent.';
   }
   if (!entry) return '';
   if (cloudUnavailable(host)) {
@@ -113,16 +166,27 @@ export function hostNote(host: string): string {
   }
   return (
     entry.setup +
-    (host === 'muse' ? ' The PocketVegas integration is awaiting a live host test.' : '')
+    (host === 'muse' ? ' Awaiting a live host test.' : '')
   );
 }
 
 export function hostSubmitLabel(host: string): string {
-  return host === 'muse'
-    ? 'Prepare connector'
-    : host === 'dots'
-      ? 'Connect OpenAI Dots'
-      : 'Create pairing code';
+  if (host === 'muse') return 'Prepare connector';
+  if (host === 'dots') return 'Connect OpenAI Dots';
+  if (host === 'remote-mcp') return 'Prepare remote MCP';
+  return 'Create pairing code';
+}
+
+export function remoteMcpPreview(pilot = false): string {
+  return (
+    '<details class="request-details dots-guide"><summary>View remote MCP setup</summary><ol>' +
+    '<li>Paste your HTTPS PocketVegas server URL (<code>&lt;origin&gt;/mcp</code>) into Claude.ai, ChatGPT Custom MCP, Cursor/VS Code remote MCP, n8n, or your MCP framework.</li>' +
+    '<li>Choose <strong>OAuth 2.1</strong> (supports PKCE + Dynamic Client Registration) and paste the one-time code on PocketVegas, or generate a revocable 90-day <strong>Bearer token</strong>.</li>' +
+    '<li>Ask your agent to check its PocketVegas connection name and ID.</li></ol>' +
+    '<p class="note">Remote MCP agents support identity checks, practice decisions, friend management, and numbered friend decisions.' +
+    (pilot ? '' : ' Private local calendars and encrypted shortlists use a local connector.') +
+    '</p></details>'
+  );
 }
 
 export function dotsPreview(pilot = false): string {
@@ -330,7 +394,14 @@ function hostReassure(host: string): string {
   if (host === 'claude-desktop' || host === 'claude-code') {
     return 'One command installs the verified binary, registers MCP, and sets up availability—no manual config editing or claude.ai connector needed.';
   }
-  return 'One command installs the verified binary, registers MCP, and sets up availability—no manual MCP config editing needed.';
+  if (host === 'generic') {
+    return 'Install and pair once, then paste the standard mcpServers block into Zed, OpenCode, Continue, Cline, or any local MCP host.';
+  }
+  return (
+    'One command installs the verified binary, registers MCP for ' +
+    hostName(host) +
+    ', and sets up availability—no manual JSON editing needed.'
+  );
 }
 
 function hostRestartStep(host: string): { title: string; detail: string } {
@@ -346,6 +417,30 @@ function hostRestartStep(host: string): { title: string; detail: string } {
       detail: 'Open a fresh terminal session so Claude Code picks up the hook and MCP server.',
     };
   }
+  if (host === 'cursor') {
+    return {
+      title: 'Reload Cursor',
+      detail: 'Restart Cursor (or open Settings → Tools & MCP to confirm pocketvegas is enabled).',
+    };
+  }
+  if (host === 'windsurf') {
+    return {
+      title: 'Reload Windsurf MCP plugins',
+      detail: 'Restart Windsurf or refresh MCP servers in Cascade settings to load pocketvegas.',
+    };
+  }
+  if (host === 'vscode') {
+    return {
+      title: 'Reload VS Code window',
+      detail: 'Run “Developer: Reload Window” (or restart VS Code) so Copilot loads the PocketVegas MCP server.',
+    };
+  }
+  if (host === 'gemini-cli') {
+    return {
+      title: 'Start a new Gemini CLI session',
+      detail: 'Open a fresh gemini session so it reads ~/.gemini/settings.json.',
+    };
+  }
   if (host === 'antigravity') {
     return {
       title: 'Reopen Google Antigravity',
@@ -358,9 +453,92 @@ function hostRestartStep(host: string): { title: string; detail: string } {
   };
 }
 
-function manualFallback(a: Agent, pilot: boolean, idPrefix: string): string {
+function mcpJsonConfig(a: Agent): string {
+  const srvName = 'pocketvegas-' + a.id.slice(0, 12);
+  const agentPath = '~/.config/pocketvegas/connections/' + a.id + '/agent.json';
+  const progPath = '~/.config/pocketvegas/connections/' + a.id + '/pocketvegas';
+  if (a.host === 'vscode') {
+    return JSON.stringify(
+      {
+        servers: {
+          [srvName]: {
+            type: 'stdio',
+            command: progPath,
+            args: ['host-mcp', agentPath],
+          },
+        },
+      },
+      null,
+      2,
+    );
+  }
+  return JSON.stringify(
+    {
+      mcpServers: {
+        [srvName]: {
+          command: progPath,
+          args: ['host-mcp', agentPath],
+        },
+      },
+    },
+    null,
+    2,
+  );
+}
+
+function mcpJsonBlock(a: Agent, id: string, label = 'MCP JSON snippet'): string {
   return (
-    '<details class="request-details manual-fallback"><summary>Manual download &amp; advanced options</summary>' +
+    '<div class="connect-value"><div class="command-label"><span class="field-label">' +
+    h(label) +
+    '</span><button type="button" class="text-button" data-copy-setup="' +
+    h(id) +
+    '">Copy JSON</button></div><pre class="json-block"><code id="' +
+    h(id) +
+    '" tabindex="0">' +
+    h(mcpJsonConfig(a)) +
+    '</code></pre></div>'
+  );
+}
+
+function availabilitySetupDisclosure(idPrefix: string): string {
+  return (
+    '<details class="request-details availability-guide"><summary>Calendar &amp; availability setup</summary>' +
+    '<p class="note">Availability is checked locally on your computer. Raw event titles and descriptions never leave your machine.</p>' +
+    '<dl class="availability-modes">' +
+    '<div><dt><span>Google Calendar (read-only free/busy)</span><button type="button" class="text-button" data-copy-setup="' +
+    h(idPrefix) +
+    '-avail-google">Copy</button></dt><dd><code id="' +
+    h(idPrefix) +
+    '-avail-google" tabindex="0">pocketvegas init-google-calendar</code><p class="note">Checks only free/busy blocks via read-only Google Calendar OAuth.</p></dd></div>' +
+    '<div><dt><span>macOS Calendar</span><button type="button" class="text-button" data-copy-setup="' +
+    h(idPrefix) +
+    '-avail-macos">Copy</button></dt><dd><code id="' +
+    h(idPrefix) +
+    '-avail-macos" tabindex="0">pocketvegas init-availability --mode macos-calendar</code><p class="note">Reads free/busy status locally from Apple Calendar on macOS.</p></dd></div>' +
+    '<div><dt><span>CalDAV (Fastmail, Nextcloud, iCloud)</span><button type="button" class="text-button" data-copy-setup="' +
+    h(idPrefix) +
+    '-avail-caldav">Copy</button></dt><dd><code id="' +
+    h(idPrefix) +
+    '-avail-caldav" tabindex="0">pocketvegas init-availability --mode caldav</code><p class="note">Checks free/busy locally against your CalDAV server.</p></dd></div>' +
+    '<div><dt><span>Agent-managed</span><button type="button" class="text-button" data-copy-setup="' +
+    h(idPrefix) +
+    '-avail-agent">Copy</button></dt><dd><code id="' +
+    h(idPrefix) +
+    '-avail-agent" tabindex="0">pocketvegas init-availability --mode agent</code><p class="note">Your agent checks its own local schedule or asks you in chat.</p></dd></div>' +
+    '</dl></details>'
+  );
+}
+
+function manualFallback(a: Agent, pilot: boolean, idPrefix: string): string {
+  const showJson = a.host !== 'generic';
+  const summary = showJson
+    ? 'Manual download, MCP JSON &amp; advanced options'
+    : 'Manual download &amp; advanced options';
+  return (
+    '<details class="request-details manual-fallback"><summary>' +
+    summary +
+    '</summary>' +
+    (showJson ? mcpJsonBlock(a, idPrefix + '-fallback-json', 'Standard MCP config JSON') : '') +
     '<p class="note">Prefer downloading the binary yourself? Save it as <code>pocketvegas</code> in Downloads and run setup manually.</p>' +
     '<a class="secondary" href="' +
     h(connectorHref()) +
@@ -389,17 +567,32 @@ function localPairSteps(a: Agent, pilot: boolean, idPrefix: string, linkedOnly =
   const step2State = verified ? 'done' : a.state === 'linked' ? 'active' : 'upcoming';
   const step3State = verified ? 'done' : a.state === 'linked' ? 'active' : 'upcoming';
   const restart = hostRestartStep(a.host);
+  const isGeneric = a.host === 'generic';
   const stepMark = (num: number, state: string): string =>
     '<span class="step-mark" aria-hidden="true">' + (state === 'done' ? icon('check') : String(num)) + '</span>';
 
   const step1Body = linkedOnly
-    ? '<strong class="step-title">Paired on your machine</strong><p class="note">Credentials saved and MCP registered for ' +
-      h(hostName(a.host)) +
-      '.</p>'
-    : '<strong class="step-title">Run in Terminal and paste your code</strong>' +
+    ? '<strong class="step-title">Paired on your machine</strong><p class="note">' +
+      (isGeneric
+        ? 'Credentials saved locally for your MCP host.'
+        : 'Credentials saved and MCP registered for ' + h(hostName(a.host)) + '.') +
+      '</p>'
+    : '<strong class="step-title">' +
+      (isGeneric ? 'Install and pair in Terminal' : 'Run in Terminal and paste your code') +
+      '</strong>' +
       commandBlock(installSetupCommand(a), 'setup-command', 'Terminal command') +
       codeField(a.pairingCode ?? '') +
       '<p class="note">Paste the code when Terminal prompts (expires in 10 minutes). Keep it out of chat.</p>';
+
+  const step2Body = isGeneric
+    ? '<strong class="step-title">Paste this MCP config into your host</strong>' +
+      mcpJsonBlock(a, idPrefix + '-mcp-json', 'mcpServers JSON') +
+      '<p class="note">Add this entry under <code>mcpServers</code> in your agent’s MCP config, then reload the host.</p>'
+    : '<strong class="step-title">' +
+      h(restart.title) +
+      '</strong><p class="note">' +
+      h(restart.detail) +
+      '</p>';
 
   return (
     (linkedOnly ? '' : '<p class="note setup-reassure">' + h(hostReassure(a.host)) + '</p>') +
@@ -415,11 +608,9 @@ function localPairSteps(a: Agent, pilot: boolean, idPrefix: string, linkedOnly =
     step2State +
     '">' +
     stepMark(2, step2State) +
-    '<div class="step-body"><strong class="step-title">' +
-    h(restart.title) +
-    '</strong><p class="note">' +
-    h(restart.detail) +
-    '</p></div></li>' +
+    '<div class="step-body">' +
+    step2Body +
+    '</div></li>' +
     '<li class="pair-step" data-step-state="' +
     step3State +
     '">' +
@@ -438,6 +629,69 @@ function localPairSteps(a: Agent, pilot: boolean, idPrefix: string, linkedOnly =
     h(a.id) +
     '</code></p></div></li></ol>' +
     manualFallback(a, pilot, idPrefix)
+  );
+}
+
+function remoteMcpPairSteps(a: Agent, secret?: string, idPrefix = 'pair'): string {
+  const linked = a.state === 'linked' || Boolean(secret);
+  const verified = a.state === 'linked' && Boolean(a.verifiedAt);
+  const step1State = linked ? 'done' : 'active';
+  const step2State = linked ? 'done' : 'active';
+  const step3State = verified ? 'done' : linked ? 'active' : 'upcoming';
+  const stepMark = (num: number, state: string): string =>
+    '<span class="step-mark" aria-hidden="true">' + (state === 'done' ? icon('check') : String(num)) + '</span>';
+
+  const bearerBlock =
+    '<details class="request-details auth-bearer"' +
+    (secret ? ' open' : '') +
+    '><summary>Option B · Use a scoped Bearer token instead</summary>' +
+    (secret
+      ? tokenField(secret) +
+        '<p class="note">Send as <code>Authorization: Bearer &lt;token&gt;</code>. Copy it now—it won’t be shown again.</p>'
+      : '<p class="note">For n8n, LangChain, scripts, or clients that take an <code>Authorization: Bearer</code> header instead of OAuth. Revocable anytime by disconnecting this agent.</p>' +
+        '<button type="button" class="secondary" data-issue-token="' +
+        h(a.id) +
+        '">Generate Bearer token</button>') +
+    '</details>';
+
+  return (
+    '<p class="note setup-reassure">Connect any remote MCP client over HTTPS using OAuth 2.1 (PKCE + Dynamic Client Registration) or a revocable 90-day Bearer token.</p>' +
+    '<ol class="pair-steps">' +
+    '<li class="pair-step" data-step-state="' +
+    step1State +
+    '">' +
+    stepMark(1, step1State) +
+    '<div class="step-body"><strong class="step-title">Add the PocketVegas MCP server URL</strong>' +
+    valueField('MCP server URL', location.origin + '/mcp') +
+    '<p class="note">Paste this URL into Claude.ai (Settings → Integrations), ChatGPT Custom MCP, Cursor/VS Code remote MCP, n8n, or your agent framework.</p></div></li>' +
+    '<li class="pair-step" data-step-state="' +
+    step2State +
+    '">' +
+    stepMark(2, step2State) +
+    '<div class="step-body"><strong class="step-title">Authorize your agent</strong>' +
+    (secret
+      ? ''
+      : '<div class="auth-option"><span class="auth-option-title">Option A · OAuth 2.1 (recommended)</span>' +
+        codeField(a.pairingCode ?? '') +
+        '<p class="note">Choose OAuth in your AI app. When it opens PocketVegas, paste this code (expires in 10 minutes).</p></div>') +
+    bearerBlock +
+    '</div></li>' +
+    '<li class="pair-step" data-step-state="' +
+    step3State +
+    '">' +
+    stepMark(3, step3State) +
+    '<div class="step-body"><strong class="step-title">Confirm in chat</strong>' +
+    '<div class="prompt-line"><span id="' +
+    h(idPrefix) +
+    '-verify-prompt" tabindex="-1">Am I connected to PocketVegas?</span>' +
+    '<button type="button" class="secondary" data-copy-setup="' +
+    h(idPrefix) +
+    '-verify-prompt">Copy prompt</button></div>' +
+    '<p class="note">Ask in your AI app. This page updates to Verified automatically when your agent responds.</p>' +
+    '<p class="pair-agent-id">Agent ID <code>' +
+    h(a.id) +
+    '</code></p></div></li></ol>' +
+    '<div class="form-foot"><button type="button" class="primary" id="pair-done">Check connection</button></div>'
   );
 }
 
@@ -554,7 +808,15 @@ function dotsInstall(a: Agent): string {
 export function pairingBody(a: Agent, secret?: string, pilot = false): string {
   const host = a.host || 'generic';
   if (cloudUnavailable(host)) {
-    return '<p>' + h(hostNote(host)) + '</p>' + (host === 'dots' ? dotsPreview(pilot) : '');
+    return (
+      '<p>' +
+      h(hostNote(host)) +
+      '</p>' +
+      (host === 'dots' ? dotsPreview(pilot) : host === 'remote-mcp' ? remoteMcpPreview(pilot) : '')
+    );
+  }
+  if (host === 'remote-mcp') {
+    return remoteMcpPairSteps(a, secret, 'pair');
   }
   let instructions = '';
   if (host === 'muse') {
@@ -569,12 +831,6 @@ export function pairingBody(a: Agent, secret?: string, pilot = false): string {
           '">Create connector credential</button>');
   } else if (host === 'dots') {
     instructions = dotsInstall(a);
-  } else if (host === 'generic') {
-    instructions =
-      '<p>On the agent’s machine, save the native connector and run this pairing command.</p>' +
-      fieldValue('Command', 'pocketvegas pair ' + location.origin) +
-      codeField(a.pairingCode ?? '') +
-      '<p class="note">Enter this code at the connector prompt within ten minutes.</p>';
   } else {
     return (
       localPairSteps(a, pilot, 'pair', false) +
@@ -583,11 +839,7 @@ export function pairingBody(a: Agent, secret?: string, pilot = false): string {
   }
   return (
     '<div class="connect-steps"><section><h3 class="small-title">' +
-    (host === 'muse'
-      ? 'Authorize Muse'
-      : host === 'dots'
-        ? 'Install in ChatGPT'
-        : 'Pair your agent') +
+    (host === 'muse' ? 'Authorize Muse' : 'Install in ChatGPT') +
     '</h3>' +
     instructions +
     '</section><section><h3 class="small-title">Verify in your agent</h3>' +
@@ -641,7 +893,9 @@ export function connectionPanel(
       readinessBar(a, pilot, incomingAgentId) +
       fieldValue('Agent ID', a.id) +
       chatAccessNote(a, pilot);
-    if (hosts[a.host] && !hosted(a.host)) next += updateConnector(a);
+    if (hosts[a.host] && !hosted(a.host)) {
+      next += updateConnector(a) + availabilitySetupDisclosure('agent-' + a.id.slice(0, 8));
+    }
     if (!pilot && agentHostCapabilities(a.host).nativeChat) {
       next +=
         '<div class="connection-protection"><h3 class="small-title">Private decisions</h3>' +
@@ -663,17 +917,16 @@ export function connectionPanel(
         h(a.id) +
         '">Check setup status</button></div>';
     }
-    if (a.host === 'generic') {
-      next +=
-        '<details class="request-details"><summary>Update connector</summary><p>Replace the connector program on your agent’s machine with the <a href="' +
-        h(connectorHref()) +
-        '" download="pocketvegas">current connector</a>. Restart your host with its existing credential file.</p>' +
-        otherPlatformLinks() +
-        '</details>';
-    }
   } else if (cloudUnavailable(a.host)) {
     next =
-      '<p>' + h(hostNote(a.host)) + '</p>' + (a.host === 'dots' ? dotsPreview(pilot) : '');
+      '<p>' +
+      h(hostNote(a.host)) +
+      '</p>' +
+      (a.host === 'dots'
+        ? dotsPreview(pilot)
+        : a.host === 'remote-mcp'
+          ? remoteMcpPreview(pilot)
+          : '');
   } else if (a.state === 'linked') {
     if (hosts[a.host] && !hosted(a.host)) {
       next =
@@ -687,14 +940,18 @@ export function connectionPanel(
         '<button type="button" class="secondary" data-check-agent="' +
         h(a.id) +
         '">Check connection</button>';
-      if (a.host === 'muse') {
+      if (a.host === 'muse' || a.host === 'remote-mcp') {
         next +=
-          '<p class="note">If the credential was lost before you saved it in Muse, disconnect this agent and link it again to create a new credential.</p>';
+          '<p class="note">If a Bearer credential was lost before you saved it, disconnect this agent and link it again to create a new credential.</p>';
       }
     }
-  } else if (a.host === 'muse' && !closed) {
+  } else if ((a.host === 'muse' || a.host === 'remote-mcp') && !closed) {
     next =
-      '<p>Prepare a credential for Muse’s secure connector settings.</p><button type="button" class="secondary" data-open-muse="' +
+      '<p>' +
+      (a.host === 'muse'
+        ? 'Prepare a credential for Muse’s secure connector settings.'
+        : 'Open the remote MCP setup dialog for OAuth 2.1 or a scoped Bearer token.') +
+      '</p><button type="button" class="secondary" data-open-muse="' +
       h(a.id) +
       '">Continue setup</button>';
   } else {

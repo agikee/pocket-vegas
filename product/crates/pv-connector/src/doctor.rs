@@ -98,11 +98,55 @@ fn host_registration_summary() -> Vec<&'static str> {
         .join(".gemini")
         .join("antigravity")
         .join("mcp_config.json");
+    let agy_alt = home.join(".gemini").join("config").join("mcp_config.json");
     if fs::read_to_string(&agy_cfg)
         .map(|s| s.contains("pocketvegas"))
         .unwrap_or(false)
+        || fs::read_to_string(&agy_alt)
+            .map(|s| s.contains("pocketvegas"))
+            .unwrap_or(false)
     {
         found.push("antigravity");
+    }
+    if fs::read_to_string(home.join(".cursor").join("mcp.json"))
+        .map(|s| s.contains("pocketvegas"))
+        .unwrap_or(false)
+    {
+        found.push("cursor");
+    }
+    if fs::read_to_string(
+        home.join(".codeium")
+            .join("windsurf")
+            .join("mcp_config.json"),
+    )
+    .map(|s| s.contains("pocketvegas"))
+    .unwrap_or(false)
+    {
+        found.push("windsurf");
+    }
+    let vscode_cfg = if cfg!(target_os = "macos") {
+        home.join("Library")
+            .join("Application Support")
+            .join("Code")
+            .join("User")
+            .join("mcp.json")
+    } else {
+        home.join(".config")
+            .join("Code")
+            .join("User")
+            .join("mcp.json")
+    };
+    if fs::read_to_string(&vscode_cfg)
+        .map(|s| s.contains("pocketvegas"))
+        .unwrap_or(false)
+    {
+        found.push("vscode");
+    }
+    if fs::read_to_string(home.join(".gemini").join("settings.json"))
+        .map(|s| s.contains("pocketvegas"))
+        .unwrap_or(false)
+    {
+        found.push("gemini-cli");
     }
     found
 }
@@ -282,7 +326,7 @@ pub async fn run_doctor(agent_file: &Path) -> Result<Value> {
         checks.push(CheckItem::warn(
             "mcp_hosts",
             "No local MCP host configuration references pocketvegas yet",
-            "Run `pocketvegas setup <codex|claude-code|claude-desktop|antigravity> <origin> <agent-id>`.".to_string(),
+            "Run `pocketvegas setup <codex|claude-code|claude-desktop|cursor|windsurf|vscode|gemini-cli|antigravity|generic> <origin> <agent-id>`.".to_string(),
         ));
     } else {
         checks.push(CheckItem::ok(
@@ -358,6 +402,21 @@ pub async fn run_doctor(agent_file: &Path) -> Result<Value> {
                         "calendar",
                         format!("Meeting availability configured (mode: {mode}, timeZone: {tz})"),
                     ));
+                } else if mode == "google-calendar" {
+                    let gcal_dir = append_extension_path(agent_file, ".meetings");
+                    match crate::google_calendar::load_config(&gcal_dir) {
+                        Ok(Some(_)) => checks.push(CheckItem::ok(
+                            "calendar",
+                            format!(
+                                "Meeting availability configured (mode: google-calendar, read-only free/busy, timeZone: {tz})"
+                            ),
+                        )),
+                        _ => checks.push(CheckItem::fail(
+                            "calendar",
+                            "Google Calendar mode selected but OAuth token file is missing.".to_string(),
+                            "Run `pocketvegas init-google-calendar` to connect Google Calendar.".to_string(),
+                        )),
+                    }
                 } else if !cmd.is_empty() && !Path::new(cmd).is_file() {
                     checks.push(CheckItem::fail(
                         "calendar",

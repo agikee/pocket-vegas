@@ -1638,3 +1638,349 @@ async fn overlapping_shared_choices_replay_and_disambiguate_in_the_original_chat
         (2, 0, 1)
     );
 }
+
+#[tokio::test]
+async fn universal_ide_hosts_and_google_calendar_freebusy_scheduling() {
+    use std::sync::atomic::AtomicUsize;
+
+    let env = TestEnv::start(55642).await;
+    let mut alice = OwnerHttp::new(&env.origin);
+    let mut bob = OwnerHttp::new(&env.origin);
+    alice.signup("GCal Alice", "gcal_alice").await;
+    let bob_owner = bob.signup("GCal Bob", "gcal_bob").await;
+
+    let fr = alice
+        .call(
+            "POST",
+            "/friends",
+            Some(json!({ "shareCode": bob_owner["shareCode"] })),
+        )
+        .await;
+    bob.call(
+        "PUT",
+        &format!("/friends/{}", fr["id"].as_str().unwrap()),
+        Some(json!({ "decision": "accepted", "revision": 1 })),
+    )
+    .await;
+
+    // 1. Verify universal local IDE/CLI host setup & config file generation
+    let bin = env!("CARGO_BIN_EXE_pocketvegas");
+    let hosts_and_paths: &[(&str, &str)] = &[
+        ("cursor", ".cursor/mcp.json"),
+        ("windsurf", ".codeium/windsurf/mcp_config.json"),
+        ("gemini-cli", ".gemini/settings.json"),
+        ("generic", ""),
+    ];
+    for (idx, (host, rel_cfg)) in hosts_and_paths.iter().enumerate() {
+        let ag = alice
+            .call(
+                "POST",
+                "/agents",
+                Some(json!({
+                    "name": format!("Alice {host}"),
+                    "host": host,
+                    "scopes": ["friends", "requests", "receipts"]
+                })),
+            )
+            .await;
+        let aid = ag["id"].as_str().unwrap();
+        let code = ag["pairingCode"].as_str().unwrap();
+        let home = env.dir.join(format!("ide-home-{idx}"));
+        fs::create_dir_all(&home).unwrap();
+        let mut child = tokio::process::Command::new(bin)
+            .args(["setup", "--defaults", "--tz", "UTC", host, &env.origin, aid])
+            .env("HOME", &home)
+            .env("PATH", "")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        stdin
+            .write_all(format!("{code}\n").as_bytes())
+            .await
+            .unwrap();
+        drop(stdin);
+        let out = child.wait_with_output().await.unwrap();
+        assert!(
+            out.status.success(),
+            "setup {host} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        if !rel_cfg.is_empty() {
+            let cfg_text = fs::read_to_string(home.join(rel_cfg)).unwrap();
+            assert!(cfg_text.contains(&format!("pocketvegas-{}", &aid[..12])));
+        } else {
+            assert!(stdout.contains("\"mcpServers\""));
+        }
+    }
+
+    // Also verify `vscode` writes official `"servers"` + `"type": "stdio"` format and `print-config` works
+    let ag_vsc = alice
+        .call(
+            "POST",
+            "/agents",
+            Some(json!({
+                "name": "Alice VSCode",
+                "host": "vscode",
+                "scopes": ["friends", "requests", "receipts"]
+            })),
+        )
+        .await;
+    let vsc_id = ag_vsc["id"].as_str().unwrap();
+    let vsc_home = env.dir.join("vsc-home");
+    fs::create_dir_all(&vsc_home).unwrap();
+    let mut vsc_child = tokio::process::Command::new(bin)
+        .args([
+            "setup",
+            "--defaults",
+            "--tz",
+            "UTC",
+            "vscode",
+            &env.origin,
+            vsc_id,
+        ])
+        .env("HOME", &vsc_home)
+        .env("PATH", "")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut vsc_in = vsc_child.stdin.take().unwrap();
+    vsc_in
+        .write_all(format!("{}\n", ag_vsc["pairingCode"].as_str().unwrap()).as_bytes())
+        .await
+        .unwrap();
+    drop(vsc_in);
+    let vsc_out = vsc_child.wait_with_output().await.unwrap();
+    assert!(vsc_out.status.success());
+    let vsc_cfg_path = if cfg!(target_os = "macos") {
+        vsc_home.join("Library/Application Support/Code/User/mcp.json")
+    } else {
+        vsc_home.join(".config/Code/User/mcp.json")
+    };
+    let vsc_json: Value =
+        serde_json::from_str(&fs::read_to_string(&vsc_cfg_path).unwrap()).unwrap();
+    let srv_key = format!("pocketvegas-{}", &vsc_id[..12]);
+    assert_eq!(vsc_json["servers"][&srv_key]["type"], "stdio");
+
+    let print_out = tokio::process::Command::new(bin)
+        .args(["print-config", "vscode", vsc_id])
+        .env("HOME", &vsc_home)
+        .output()
+        .await
+        .unwrap();
+    assert!(print_out.status.success());
+    let printed: Value = serde_json::from_slice(&print_out.stdout).unwrap();
+    assert_eq!(printed["servers"][&srv_key]["type"], "stdio");
+
+    // 2. Mock Google OAuth token + read-only /calendar/v3/freeBusy server
+    #[derive(Clone)]
+    struct MockGcalState {
+        refresh_calls: Arc<AtomicUsize>,
+        freebusy_calls: Arc<AtomicUsize>,
+    }
+    let gcal_state = MockGcalState {
+        refresh_calls: Arc::new(AtomicUsize::new(0)),
+        freebusy_calls: Arc::new(AtomicUsize::new(0)),
+    };
+    let gcal_router = Router::new()
+        .route(
+            "/token",
+            axum::routing::post(|State(st): State<MockGcalState>, body: Bytes| async move {
+                let raw = String::from_utf8_lossy(&body);
+                if raw.contains("grant_type=refresh_token") {
+                    st.refresh_calls
+                        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    (
+                        StatusCode::OK,
+                        axum::Json(json!({
+                            "access_token": "fresh-gcal-token",
+                            "expires_in": 3600
+                        })),
+                    )
+                } else {
+                    (
+                        StatusCode::OK,
+                        axum::Json(json!({
+                            "access_token": "initial-gcal-token",
+                            "refresh_token": "gcal-refresh-tok-123",
+                            "expires_in": 3600
+                        })),
+                    )
+                }
+            }),
+        )
+        .route(
+            "/freeBusy",
+            axum::routing::post(
+                |State(st): State<MockGcalState>,
+                 headers: axum::http::HeaderMap,
+                 axum::Json(body): axum::Json<Value>| async move {
+                    let auth = headers
+                        .get("authorization")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("");
+                    if auth == "Bearer expired-token" {
+                        return (
+                            StatusCode::UNAUTHORIZED,
+                            axum::Json(json!({ "error": "invalid_token" })),
+                        );
+                    }
+                    assert_eq!(auth, "Bearer fresh-gcal-token");
+                    st.freebusy_calls
+                        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let cal_id = body["items"][0]["id"].as_str().unwrap_or("primary");
+                    // Alice busy at 18:00; Bob busy at 20:00 -> overlap is 19:00 UTC!
+                    let busy = if cal_id == "alice@example.invalid" {
+                        json!([{
+                            "start": "2030-08-12T18:00:00Z",
+                            "end": "2030-08-12T19:00:00Z"
+                        }])
+                    } else {
+                        json!([{
+                            "start": "2030-08-12T20:30:00Z",
+                            "end": "2030-08-12T22:00:00Z"
+                        }])
+                    };
+                    (
+                        StatusCode::OK,
+                        axum::Json(json!({
+                            "calendars": { cal_id: { "busy": busy } }
+                        })),
+                    )
+                },
+            ),
+        )
+        .with_state(gcal_state.clone());
+
+    let gcal_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gcal_port = gcal_listener.local_addr().unwrap().port();
+    let gcal_base = format!("http://127.0.0.1:{gcal_port}");
+    tokio::spawn(async move {
+        let _ = axum::serve(gcal_listener, gcal_router).await;
+    });
+
+    // Pair Alice & Bob agents and configure both with Google Calendar read-only free/busy mode
+    let ag_b = bob
+        .call(
+            "POST",
+            "/agents",
+            Some(json!({
+                "name": "Bob Cursor",
+                "host": "cursor",
+                "scopes": ["friends", "requests", "receipts"]
+            })),
+        )
+        .await;
+    let file_a = vsc_home
+        .join(".config/pocketvegas/connections")
+        .join(vsc_id)
+        .join("agent.json");
+    let file_b = env.dir.join("bob-gcal.json");
+    link_device(
+        &env.origin,
+        ag_b["pairingCode"].as_str().unwrap(),
+        &file_b,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+
+    let host_a = MeetingHost::new(agent_api(&file_a).unwrap(), file_a.clone(), None);
+    let host_b = MeetingHost::new(agent_api(&file_b).unwrap(), file_b.clone(), None);
+
+    // Seed Alice with an expired access token so the first freeBusy call exercises 401 -> automatic refresh!
+    host_a
+        .configure_google_calendar(
+            &pv_connector::google_calendar::GoogleCalendarConfig {
+                client_id: "gcal-test-client".to_string(),
+                client_secret: None,
+                refresh_token: "gcal-refresh-tok-123".to_string(),
+                calendar_id: "alice@example.invalid".to_string(),
+                access_token: Some("expired-token".to_string()),
+                access_expires_at: Some(Utc::now().timestamp() + 3600),
+                token_url: Some(format!("{gcal_base}/token")),
+                freebusy_url: Some(format!("{gcal_base}/freeBusy")),
+            },
+            Some("UTC"),
+            Some(90),
+            Some(vec!["18:00".into(), "19:00".into(), "20:00".into()]),
+        )
+        .await
+        .unwrap();
+
+    host_b
+        .configure_google_calendar(
+            &pv_connector::google_calendar::GoogleCalendarConfig {
+                client_id: "gcal-test-client".to_string(),
+                client_secret: None,
+                refresh_token: "gcal-refresh-tok-123".to_string(),
+                calendar_id: "bob@example.invalid".to_string(),
+                access_token: Some("fresh-gcal-token".to_string()),
+                access_expires_at: Some(Utc::now().timestamp() + 3600),
+                token_url: Some(format!("{gcal_base}/token")),
+                freebusy_url: Some(format!("{gcal_base}/freeBusy")),
+            },
+            Some("UTC"),
+            Some(90),
+            Some(vec!["18:00".into(), "19:00".into(), "20:00".into()]),
+        )
+        .await
+        .unwrap();
+
+    // Verify Alice's dinner search + Bob's automatic free/busy tick agree on 19:00 UTC!
+    let started = host_a
+        .schedule(ScheduleArgs {
+            person: "@gcal_bob".to_string(),
+            when: "2030-08-12".to_string(),
+            duration_minutes: None,
+            find_time: true,
+            available_options: None,
+            sender_available: None,
+        })
+        .await
+        .unwrap();
+    let req_id = started["id"].as_str().unwrap().to_string();
+    assert_eq!(started["status"], "pending");
+    assert!(
+        gcal_state
+            .refresh_calls
+            .load(std::sync::atomic::Ordering::SeqCst)
+            >= 1,
+        "expired token must trigger automatic refresh"
+    );
+
+    assert!(host_b.tick().await.unwrap());
+    let decided = wait_for_decisions(&env.settings(DbRole::Decision), 1).await;
+    assert_eq!(decided.len(), 1);
+    wait_until_released(&env.settings(DbRole::Admin), decided[0]).await;
+
+    let done_a = host_a
+        .status(StatusArgs {
+            id: Some(req_id.clone()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(done_a["status"], "agreed");
+    assert_eq!(done_a["slot"]["start"], "2030-08-12T19:00:00.000Z");
+
+    let done_b = host_b
+        .status(StatusArgs {
+            id: Some(req_id),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(done_b["status"], "agreed");
+    assert_eq!(done_b["slot"]["start"], "2030-08-12T19:00:00.000Z");
+
+    // Verify doctor reports healthy Google Calendar + VS Code MCP registration
+    let doc = pv_connector::doctor::run_doctor(&file_a).await.unwrap();
+    assert_eq!(doc["ok"], true, "doctor failed: {doc}");
+}

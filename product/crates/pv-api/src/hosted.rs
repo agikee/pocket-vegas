@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::net::IpAddr;
 
 use chrono::{DateTime, Utc};
 use http::{HeaderMap, HeaderValue, StatusCode};
@@ -11,13 +12,19 @@ use serde_json::{Value, json};
 use tokio_postgres::Client;
 use url::Url;
 
-use crate::auth::agent_record_from_row;
-use crate::dots::CHATGPT_CALLBACK;
+use crate::auth::{agent_record_from_row, throttle_pool};
+use crate::dots::{CHATGPT_CALLBACK, CHATGPT_CLIENT};
 use crate::hosted_mcp::handle_hosted_mcp;
 use crate::state::AppState;
 
 const ACCESS_SECONDS: u64 = 3600;
 const GRANT_SCOPE: &str = "pocketvegas";
+
+struct ResolvedOAuthClient {
+    is_dots: bool,
+    client_name: Option<String>,
+    redirect_uri: Option<String>,
+}
 
 fn escape_html(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
@@ -34,6 +41,53 @@ fn escape_html(value: &str) -> String {
     out
 }
 
+fn is_valid_redirect_uri(raw: &str) -> bool {
+    if raw.is_empty() || raw.len() > 512 {
+        return false;
+    }
+    let Ok(url) = Url::parse(raw) else {
+        return false;
+    };
+    if !url.username().is_empty() || url.password().is_some() || url.fragment().is_some() {
+        return false;
+    }
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    match url.scheme() {
+        "https" => {
+            if host.eq_ignore_ascii_case("localhost") || host.ends_with(".localhost") {
+                return false;
+            }
+            if let Ok(ip) = host
+                .trim_matches(|c| c == '[' || c == ']')
+                .parse::<IpAddr>()
+            {
+                return !ip.is_loopback() && !ip.is_unspecified();
+            }
+            host.contains('.')
+        }
+        // RFC 8252 loopback redirect URIs for native desktop/IDE MCP clients
+        "http" => {
+            host.eq_ignore_ascii_case("localhost")
+                || host == "127.0.0.1"
+                || host == "[::1]"
+                || host == "::1"
+        }
+        _ => false,
+    }
+}
+
+fn redirect_csp_target(redirect_uri: &str) -> String {
+    if let Ok(u) = Url::parse(redirect_uri) {
+        let origin = u.origin().ascii_serialization();
+        if origin != "null" {
+            return origin;
+        }
+    }
+    CHATGPT_CALLBACK.to_string()
+}
+
 pub async fn create_hosted_credential(
     db: &Client,
     actor: &Actor,
@@ -46,7 +100,7 @@ pub async fn create_hosted_credential(
     let aid = parse_uuid(id_str)?;
     let agent = db
         .query_opt(
-            "SELECT * FROM pv.agents WHERE id=$1 AND owner_id=$2 AND host='muse' AND revoked_at IS NULL FOR UPDATE",
+            "SELECT * FROM pv.agents WHERE id=$1 AND owner_id=$2 AND host IN ('muse','remote-mcp') AND revoked_at IS NULL FOR UPDATE",
             &[&aid, &actor.owner],
         )
         .await
@@ -60,13 +114,18 @@ pub async fn create_hosted_credential(
         409,
         "renew_pairing",
     )?;
+    let host: String = agent.get("host");
     let key = random_token();
     let key_hash = digest_hex(&key);
     let resource = format!("{origin}/mcp");
     db.execute(
         "INSERT INTO pv.hosted_grants(agent,client_id,resource,access_hash,access_until) \
-         VALUES($1,'muse',$2,$3,clock_timestamp()+interval '90 days')",
-        &[&aid, &resource, &key_hash],
+         VALUES($1,$2,$3,$4,clock_timestamp()+interval '90 days') \
+         ON CONFLICT(agent) DO UPDATE SET client_id=excluded.client_id,resource=excluded.resource,\
+         code_hash=NULL,challenge=NULL,code_until=NULL,\
+         access_hash=excluded.access_hash,access_until=excluded.access_until,\
+         refresh_hash=NULL,refresh_until=NULL",
+        &[&aid, &host, &resource, &key_hash],
     )
     .await
     .map_err(map_db_err)?;
@@ -84,7 +143,7 @@ pub async fn create_hosted_credential(
         "agent": {
             "id": aid,
             "name": agent.get::<_, String>("name"),
-            "host": agent.get::<_, String>("host"),
+            "host": host,
             "revision": new_rev,
             "state": "linked",
             "verifiedAt": Value::Null,
@@ -92,13 +151,67 @@ pub async fn create_hosted_credential(
     }))
 }
 
+async fn resolve_oauth_client(
+    state: &AppState,
+    client_id: &str,
+    redirect_uri: Option<&str>,
+) -> Result<ResolvedOAuthClient> {
+    if client_id == CHATGPT_CLIENT || client_id == "pocketvegas-dots" {
+        state.dots_registry.validate(client_id).await?;
+        if let Some(uri) = redirect_uri {
+            ensure(uri == CHATGPT_CALLBACK, 400, "invalid_request")?;
+        }
+        return Ok(ResolvedOAuthClient {
+            is_dots: true,
+            client_name: Some("OpenAI Dots".to_string()),
+            redirect_uri: Some(CHATGPT_CALLBACK.to_string()),
+        });
+    }
+
+    ensure(
+        client_id.starts_with("pv_client_") && client_id.len() <= 80,
+        400,
+        "invalid_client",
+    )?;
+    let db = state
+        .pool
+        .get()
+        .await
+        .map_err(|_| Problem::new(503, "temporarily_unavailable"))?;
+    let row = db
+        .query_opt(
+            "SELECT client_name, redirect_uris FROM pv.oauth_clients WHERE client_id=$1",
+            &[&client_id],
+        )
+        .await
+        .map_err(map_db_err)?
+        .ok_or_else(|| Problem::bad_request("invalid_client"))?;
+    let client_name: String = row.get("client_name");
+    let uris: Vec<String> = row.get("redirect_uris");
+    let matched_uri = if let Some(uri) = redirect_uri {
+        ensure(uris.iter().any(|u| u == uri), 400, "invalid_request")?;
+        Some(uri.to_string())
+    } else {
+        None
+    };
+    Ok(ResolvedOAuthClient {
+        is_dots: false,
+        client_name: Some(client_name),
+        redirect_uri: matched_uri,
+    })
+}
+
 fn validate_authorize_params(params: &HashMap<String, String>, origin: &str) -> Result<()> {
     let resource = format!("{origin}/mcp");
     ensure(
-        params.get("redirect_uri").map(String::as_str) == Some(CHATGPT_CALLBACK)
+        params
+            .get("redirect_uri")
+            .is_some_and(|u| is_valid_redirect_uri(u))
             && params.get("response_type").map(String::as_str) == Some("code")
             && params.get("code_challenge_method").map(String::as_str) == Some("S256")
-            && params.get("resource").map(String::as_str) == Some(resource.as_str()),
+            && params
+                .get("resource")
+                .is_none_or(|r| r == resource.as_str()),
         400,
         "invalid_request",
     )?;
@@ -122,7 +235,11 @@ fn validate_authorize_params(params: &HashMap<String, String>, origin: &str) -> 
     Ok(())
 }
 
-fn authorization_html(params: &HashMap<String, String>, status: u16) -> String {
+fn authorization_html(
+    params: &HashMap<String, String>,
+    status: u16,
+    client: &ResolvedOAuthClient,
+) -> String {
     let allowed_hidden = [
         "client_id",
         "redirect_uri",
@@ -152,22 +269,61 @@ fn authorization_html(params: &HashMap<String, String>, status: u16) -> String {
     } else {
         "pair-help pair-error"
     };
+
+    let (title, heading, intro, return_line) = if client.is_dots {
+        (
+            "Connect OpenAI Dots · PocketVegas".to_string(),
+            "Connect OpenAI Dots".to_string(),
+            "Your dot will be able to use the PocketVegas permissions you selected for this connection.".to_string(),
+            "You’ll return to ChatGPT to finish connecting your dot.".to_string(),
+        )
+    } else {
+        let intro = match client.client_name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(name) => {
+                let short: String = name.chars().take(64).collect();
+                format!(
+                    "<strong>{}</strong> will be able to use the PocketVegas permissions you selected for this connection.",
+                    escape_html(&short)
+                )
+            }
+            None => "This AI agent will be able to use the PocketVegas permissions you selected for this connection.".to_string(),
+        };
+        let redirect_host = client
+            .redirect_uri
+            .as_deref()
+            .and_then(|u| Url::parse(u).ok())
+            .and_then(|u| u.host_str().map(str::to_string));
+        let return_line = match redirect_host {
+            Some(host) => format!(
+                "You’ll return to <strong>{}</strong> to finish connecting.",
+                escape_html(&host)
+            ),
+            None => "You’ll return to your AI app to finish connecting.".to_string(),
+        };
+        (
+            "Connect your AI agent · PocketVegas".to_string(),
+            "Connect your AI agent".to_string(),
+            intro,
+            return_line,
+        )
+    };
+
     format!(
         r##"<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="dark"><meta name="theme-color" content="#0b1012"><title>Connect OpenAI Dots · PocketVegas</title>
+<meta name="color-scheme" content="dark"><meta name="theme-color" content="#0b1012"><title>{title}</title>
 <link rel="stylesheet" href="/assets/overlap.css"></head><body class="host-authorization">
 <header class="topbar"><div class="container"><span class="wordmark"><svg class="mark" viewBox="0 0 42 33" aria-hidden="true">
 <g transform="rotate(-31 21 17)"><rect x="3" y="7" width="24" height="18" rx="9"/><rect x="15" y="7" width="24" height="18" rx="9"/></g></svg>PocketVegas</span></div></header>
-<main><h1>Connect OpenAI Dots</h1>
-<p class="authorization-intro">Your dot will be able to use the PocketVegas permissions you selected for this connection.</p>
+<main><h1>{heading}</h1>
+<p class="authorization-intro">{intro}</p>
 <form class="paper-panel" method="post" action="/oauth/authorize">{hidden}
 {error_block}
 <label class="field">One-time pairing code<input type="password" name="pair" autocomplete="off" autocapitalize="none" spellcheck="false"
   maxlength="43" minlength="43" required aria-describedby="{describedby}"></label>
-<p class="note" id="pair-help">Paste the code from the Dots setup screen in your PocketVegas console. Codes expire after ten minutes.</p>
+<p class="note" id="pair-help">Paste the one-time pairing code from Agents in your PocketVegas console. Codes expire after ten minutes.</p>
 <button class="primary" type="submit">Authorize this connection</button>
-<p class="note">You’ll return to ChatGPT to finish connecting your dot.</p></form>
+<p class="note">{return_line}</p></form>
 <a class="text-button" href="/#agents">Back to Agents</a></main></body></html>"##
     )
 }
@@ -219,6 +375,123 @@ async fn hosted_actor(db: &Client, headers: &HeaderMap, origin: &str) -> Result<
     })
 }
 
+async fn handle_oauth_register(
+    state: &AppState,
+    headers: &HeaderMap,
+    raw_body: &[u8],
+    remote: &str,
+) -> Result<HostedResponse> {
+    let ct = headers
+        .get(http::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.split(';').next())
+        .unwrap_or("");
+    ensure(ct == "application/json", 415, "json_required")?;
+    ensure(raw_body.len() <= 8192, 413, "body_too_large")?;
+
+    let k = format!("oauth-reg:{remote}");
+    throttle_pool(&state.pool, &[(&k, 30)]).await?;
+
+    let body: Value = serde_json::from_slice(raw_body)
+        .map_err(|_| Problem::bad_request("invalid_client_metadata"))?;
+    let obj = body
+        .as_object()
+        .ok_or_else(|| Problem::bad_request("invalid_client_metadata"))?;
+
+    if let Some(auth_method) = obj.get("token_endpoint_auth_method") {
+        ensure(
+            auth_method.as_str() == Some("none"),
+            400,
+            "invalid_client_metadata",
+        )?;
+    }
+    if let Some(grants) = obj.get("grant_types") {
+        let arr = grants
+            .as_array()
+            .ok_or_else(|| Problem::bad_request("invalid_client_metadata"))?;
+        ensure(
+            !arr.is_empty()
+                && arr.iter().all(|v| {
+                    matches!(
+                        v.as_str(),
+                        Some("authorization_code") | Some("refresh_token")
+                    )
+                }),
+            400,
+            "invalid_client_metadata",
+        )?;
+    }
+    if let Some(resp_types) = obj.get("response_types") {
+        let arr = resp_types
+            .as_array()
+            .ok_or_else(|| Problem::bad_request("invalid_client_metadata"))?;
+        ensure(
+            arr.len() == 1 && arr[0].as_str() == Some("code"),
+            400,
+            "invalid_client_metadata",
+        )?;
+    }
+
+    let uris_arr = obj
+        .get("redirect_uris")
+        .and_then(Value::as_array)
+        .ok_or_else(|| Problem::bad_request("invalid_redirect_uri"))?;
+    ensure(
+        (1..=8).contains(&uris_arr.len()),
+        400,
+        "invalid_redirect_uri",
+    )?;
+    let mut redirect_uris = Vec::with_capacity(uris_arr.len());
+    for item in uris_arr {
+        let u = item
+            .as_str()
+            .filter(|s| is_valid_redirect_uri(s))
+            .ok_or_else(|| Problem::bad_request("invalid_redirect_uri"))?;
+        if !redirect_uris.iter().any(|existing: &String| existing == u) {
+            redirect_uris.push(u.to_string());
+        }
+    }
+
+    let client_name = match obj.get("client_name") {
+        None | Some(Value::Null) => "Remote MCP Agent".to_string(),
+        Some(v) => {
+            let s = v
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && s.chars().count() <= 120)
+                .ok_or_else(|| Problem::bad_request("invalid_client_metadata"))?;
+            s.to_string()
+        }
+    };
+
+    let client_id = format!("pv_client_{}", random_token());
+    let db = state
+        .pool
+        .get()
+        .await
+        .map_err(|_| Problem::new(503, "temporarily_unavailable"))?;
+    db.execute(
+        "INSERT INTO pv.oauth_clients(client_id, client_name, redirect_uris) VALUES($1,$2,$3)",
+        &[&client_id, &client_name, &redirect_uris],
+    )
+    .await
+    .map_err(map_db_err)?;
+
+    Ok(HostedResponse::Json(
+        201,
+        Some(json!({
+            "client_id": client_id,
+            "client_name": client_name,
+            "redirect_uris": redirect_uris,
+            "grant_types": ["authorization_code", "refresh_token"],
+            "response_types": ["code"],
+            "token_endpoint_auth_method": "none",
+            "scope": GRANT_SCOPE,
+        })),
+        vec![],
+    ))
+}
+
 pub enum HostedResponse {
     NotHandled,
     Json(u16, Option<Value>, Vec<(http::header::HeaderName, String)>),
@@ -233,6 +506,7 @@ pub async fn handle_hosted_route(
     query: &HashMap<String, String>,
     headers: &HeaderMap,
     raw_body: &[u8],
+    remote: &str,
 ) -> Result<HostedResponse> {
     let resource = format!("{}/mcp", state.origin);
     if path == "/.well-known/oauth-protected-resource/mcp"
@@ -258,6 +532,7 @@ pub async fn handle_hosted_route(
                 "issuer": state.origin,
                 "authorization_endpoint": format!("{}/oauth/authorize", state.origin),
                 "token_endpoint": format!("{}/oauth/token", state.origin),
+                "registration_endpoint": format!("{}/oauth/register", state.origin),
                 "response_types_supported": ["code"],
                 "grant_types_supported": ["authorization_code", "refresh_token"],
                 "code_challenge_methods_supported": ["S256"],
@@ -270,6 +545,11 @@ pub async fn handle_hosted_route(
         ));
     }
 
+    if path == "/oauth/register" {
+        ensure(method == "POST", 405, "method")?;
+        return handle_oauth_register(state, headers, raw_body, remote).await;
+    }
+
     if path == "/oauth/authorize" {
         ensure(matches!(method, "GET" | "POST"), 405, "method")?;
         let params = if method == "GET" {
@@ -279,14 +559,21 @@ pub async fn handle_hosted_route(
         };
         validate_authorize_params(&params, &state.origin)?;
         let client_id = params.get("client_id").map(String::as_str).unwrap_or("");
-        state.dots_registry.validate(client_id).await?;
+        let redirect_uri = params.get("redirect_uri").map(String::as_str).unwrap_or("");
+        let resolved = resolve_oauth_client(state, client_id, Some(redirect_uri)).await?;
+        let validated_redirect = resolved
+            .redirect_uri
+            .as_deref()
+            .unwrap_or(CHATGPT_CALLBACK)
+            .to_string();
+        let form_target = redirect_csp_target(&validated_redirect);
         let csp = format!(
-            "default-src 'none'; style-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self' {CHATGPT_CALLBACK}"
+            "default-src 'none'; style-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self' {form_target}"
         );
         if method == "GET" {
             return Ok(HostedResponse::Html(
                 200,
-                authorization_html(&params, 200),
+                authorization_html(&params, 200, &resolved),
                 csp,
             ));
         }
@@ -306,7 +593,7 @@ pub async fn handle_hosted_route(
             if accepts_html {
                 return Ok(HostedResponse::Html(
                     400,
-                    authorization_html(&params, 400),
+                    authorization_html(&params, 400, &resolved),
                     csp,
                 ));
             }
@@ -319,11 +606,12 @@ pub async fn handle_hosted_route(
         let challenge = params.get("code_challenge").cloned().unwrap_or_default();
         let cid_owned = client_id.to_string();
         let res_owned = resource.clone();
+        let redir_owned = validated_redirect.clone();
         let accepted = transaction(&state.pool, async |db| {
             let a = db
                 .query_opt(
                     "UPDATE pv.agents SET pairing_hash=NULL,pairing_until=NULL,revision=revision+1 \
-                     WHERE host='dots' AND revoked_at IS NULL AND pairing_hash=$1 \
+                     WHERE host IN ('dots','remote-mcp') AND revoked_at IS NULL AND pairing_hash=$1 \
                      AND pairing_until>clock_timestamp() RETURNING id",
                     &[&pair_hash],
                 )
@@ -336,9 +624,9 @@ pub async fn handle_hosted_route(
             db.execute(
                 "INSERT INTO pv.hosted_grants(agent,resource,client_id,redirect_uri,code_hash,challenge,code_until) \
                  VALUES($1,$2,$3,$4,$5,$6,clock_timestamp()+interval '2 minutes') \
-                 ON CONFLICT(agent) DO UPDATE SET client_id=excluded.client_id,code_hash=excluded.code_hash,\
-                 challenge=excluded.challenge,code_until=excluded.code_until",
-                &[&aid, &res_owned, &cid_owned, &CHATGPT_CALLBACK, &code_hash, &challenge],
+                 ON CONFLICT(agent) DO UPDATE SET client_id=excluded.client_id,redirect_uri=excluded.redirect_uri,\
+                 code_hash=excluded.code_hash,challenge=excluded.challenge,code_until=excluded.code_until",
+                &[&aid, &res_owned, &cid_owned, &redir_owned, &code_hash, &challenge],
             )
             .await
             .map_err(map_db_err)?;
@@ -350,13 +638,14 @@ pub async fn handle_hosted_route(
             if accepts_html {
                 return Ok(HostedResponse::Html(
                     401,
-                    authorization_html(&params, 401),
+                    authorization_html(&params, 401, &resolved),
                     csp,
                 ));
             }
             return Err(Problem::unauthorized("invalid_pairing"));
         }
-        let mut target = Url::parse(CHATGPT_CALLBACK).unwrap();
+        let mut target =
+            Url::parse(&validated_redirect).map_err(|_| Problem::bad_request("invalid_request"))?;
         target
             .query_pairs_mut()
             .append_pair("code", &code)
@@ -381,7 +670,7 @@ pub async fn handle_hosted_route(
             "invalid_client",
         )?;
         ensure(
-            p.get("resource").map(String::as_str) == Some(resource.as_str()),
+            p.get("resource").is_none_or(|r| r == resource.as_str()),
             400,
             "invalid_target",
         )?;
@@ -398,19 +687,19 @@ pub async fn handle_hosted_route(
             .unwrap_or("");
         ensure(is_token43(cred), 400, "invalid_grant")?;
         let verifier = p.get("code_verifier").map(String::as_str).unwrap_or("");
+        let req_redirect = p.get("redirect_uri").map(String::as_str);
         if !refresh {
             let valid_verifier = (43..=128).contains(&verifier.len())
                 && verifier
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'~' | b'-'));
             ensure(
-                p.get("redirect_uri").map(String::as_str) == Some(CHATGPT_CALLBACK)
-                    && valid_verifier,
+                req_redirect.is_some_and(is_valid_redirect_uri) && valid_verifier,
                 400,
                 "invalid_grant",
             )?;
         }
-        state.dots_registry.validate(client_id).await?;
+        resolve_oauth_client(state, client_id, if refresh { None } else { req_redirect }).await?;
 
         let access = random_token();
         let next_refresh = random_token();
@@ -420,6 +709,7 @@ pub async fn handle_hosted_route(
         let cid_owned = client_id.to_string();
         let verifier_owned = verifier.to_string();
         let res_owned = resource.clone();
+        let req_redir_owned = req_redirect.map(str::to_string);
 
         transaction(&state.pool, async |db| {
             let cond = if refresh {
@@ -430,7 +720,7 @@ pub async fn handle_hosted_route(
             let grant = db
                 .query_opt(
                     &format!(
-                        "SELECT g.agent, g.challenge FROM pv.hosted_grants g JOIN pv.agents a ON a.id=g.agent \
+                        "SELECT g.agent, g.challenge, g.redirect_uri FROM pv.hosted_grants g JOIN pv.agents a ON a.id=g.agent \
                          WHERE {cond} AND g.resource=$2 AND g.client_id=$3 AND a.revoked_at IS NULL FOR UPDATE OF a,g"
                     ),
                     &[&cred_hash, &res_owned, &cid_owned],
@@ -439,6 +729,12 @@ pub async fn handle_hosted_route(
                 .map_err(map_db_err)?
                 .ok_or_else(|| Problem::bad_request("invalid_grant"))?;
             if !refresh {
+                let stored_redir: Option<String> = grant.get("redirect_uri");
+                ensure(
+                    stored_redir.as_deref() == req_redir_owned.as_deref(),
+                    400,
+                    "invalid_grant",
+                )?;
                 let challenge: Option<String> = grant.get("challenge");
                 let computed = sha256_b64url(&verifier_owned);
                 ensure(
@@ -491,7 +787,11 @@ pub async fn handle_hosted_route(
         .and_then(|v| v.to_str().ok())
     {
         ensure(
-            org == state.origin || org == "https://chatgpt.com",
+            org == state.origin
+                || matches!(
+                    org,
+                    "https://chatgpt.com" | "https://claude.ai" | "https://console.anthropic.com"
+                ),
             403,
             "origin_required",
         )?;

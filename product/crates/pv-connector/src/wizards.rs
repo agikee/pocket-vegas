@@ -254,3 +254,65 @@ pub async fn run_init_calendar(agent_file: &Path, exe: &Path) -> Result<Value> {
     let mut w = stdout.lock();
     run_init_calendar_with_io(agent_file, exe, &mut r, &mut w).await
 }
+
+pub async fn run_init_google_calendar(
+    agent_file: &Path,
+    client_id_arg: Option<&str>,
+    client_secret_arg: Option<&str>,
+    calendar_id_arg: Option<&str>,
+    time_zone_arg: Option<&str>,
+) -> Result<Value> {
+    let env_cid = std::env::var("PV_GOOGLE_CALENDAR_CLIENT_ID")
+        .ok()
+        .filter(|s| !s.trim().is_empty());
+    let env_secret = std::env::var("PV_GOOGLE_CALENDAR_CLIENT_SECRET")
+        .ok()
+        .filter(|s| !s.trim().is_empty());
+
+    let client_id = match client_id_arg.map(str::to_string).or(env_cid) {
+        Some(v) => v,
+        None => {
+            let stdin = io::stdin();
+            let stdout = io::stdout();
+            let mut r = stdin.lock();
+            let mut w = stdout.lock();
+            writeln!(
+                w,
+                "Connect Google Calendar (read-only free/busy only; event titles never leave your computer)."
+            )?;
+            let v = prompt_line(&mut r, &mut w, "Google OAuth Desktop client ID", None)?;
+            if v.trim().is_empty() {
+                return Err(ConnError::new(
+                    "Google OAuth client ID is required (pass --client-id or set PV_GOOGLE_CALENDAR_CLIENT_ID).",
+                ));
+            }
+            v
+        }
+    };
+    let client_secret = client_secret_arg.map(str::to_string).or(env_secret);
+    let calendar_id = calendar_id_arg.unwrap_or("primary");
+    let tz = time_zone_arg
+        .map(str::to_string)
+        .unwrap_or_else(crate::meetings::detect_local_timezone);
+
+    let gcal_cfg = crate::google_calendar::run_loopback_oauth(
+        &client_id,
+        client_secret.as_deref(),
+        calendar_id,
+        None,
+        None,
+        None,
+        true,
+    )
+    .await?;
+
+    let api = agent_api(agent_file)?;
+    let host = MeetingHost::new(api, agent_file.to_path_buf(), None);
+    let res = host
+        .configure_google_calendar(&gcal_cfg, Some(&tz), None, None)
+        .await?;
+    println!(
+        "Connected Google Calendar (read-only free/busy, calendar: {calendar_id}, timeZone: {tz})."
+    );
+    Ok(res)
+}

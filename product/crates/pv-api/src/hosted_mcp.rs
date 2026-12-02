@@ -6,6 +6,7 @@ use tokio_postgres::Client;
 
 use crate::agent_routes::agent_route;
 use crate::practice::hosted_practice_decision;
+use crate::requests::{approve_request, start_request};
 
 fn hosted_tools_list() -> Value {
     json!([
@@ -127,6 +128,72 @@ fn hosted_tools_list() -> Value {
             "annotations": { "readOnlyHint": true }
         },
         {
+            "name": "create_request",
+            "description": "Start a private numbered decision request (1-8 options) with an accepted friend. Never send private option labels, titles, or context — only optionCount and the option numbers your owner accepts.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "friend": { "type": "string", "format": "uuid" },
+                    "optionCount": { "type": "integer", "minimum": 1, "maximum": 8 },
+                    "accepted": {
+                        "type": "array",
+                        "items": { "type": "integer", "minimum": 1, "maximum": 8 }
+                    },
+                    "proposal": { "type": "string", "format": "uuid" },
+                    "key": { "type": "string", "format": "uuid" }
+                },
+                "required": ["friend", "optionCount", "accepted"],
+                "additionalProperties": false
+            },
+            "annotations": { "readOnlyHint": false }
+        },
+        {
+            "name": "answer_request",
+            "description": "Approve or decline a received numbered decision request. Use the current revision from list_requests and supply accepted option numbers when approving.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string", "format": "uuid" },
+                    "revision": { "type": "integer", "minimum": 1 },
+                    "decision": { "type": "string", "enum": ["approve", "decline"] },
+                    "accepted": {
+                        "type": "array",
+                        "items": { "type": "integer", "minimum": 1, "maximum": 8 }
+                    }
+                },
+                "required": ["id", "revision", "decision"],
+                "additionalProperties": false
+            },
+            "annotations": { "readOnlyHint": false }
+        },
+        {
+            "name": "withdraw_request",
+            "description": "Withdraw an open decision request before its cutoff deadline.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string", "format": "uuid" },
+                    "revision": { "type": "integer", "minimum": 1 }
+                },
+                "required": ["id", "revision"],
+                "additionalProperties": false
+            },
+            "annotations": { "readOnlyHint": false }
+        },
+        {
+            "name": "receipt",
+            "description": "Read one released five-field decision receipt by request id.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string", "format": "uuid" }
+                },
+                "required": ["id"],
+                "additionalProperties": false
+            },
+            "annotations": { "readOnlyHint": true }
+        },
+        {
             "name": "receipts",
             "description": "List released five-field decision receipts visible to this hosted agent.",
             "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
@@ -242,6 +309,74 @@ async fn call_hosted_tool(
         "list_requests" => {
             pv_core::input::fields(args, &[], &[])?;
             agent_route(db, actor, "GET", "/requests", &empty, timing, notice).await
+        }
+        "create_request" => {
+            actor.require_scope("requests")?;
+            let m = pv_core::input::fields(
+                args,
+                &["friend", "optionCount", "accepted"],
+                &["proposal", "key"],
+            )?;
+            let proposal = match m.get("proposal") {
+                Some(v) => pv_core::input::uuid_str(Some(v))?,
+                None => uuid::Uuid::new_v4(),
+            };
+            let key = match m.get("key") {
+                Some(v) => pv_core::input::uuid_str(Some(v))?,
+                None => uuid::Uuid::new_v4(),
+            };
+            let body = json!({
+                "key": key,
+                "friend": m.get("friend").unwrap(),
+                "proposal": proposal,
+                "optionCount": m.get("optionCount").unwrap(),
+                "accepted": m.get("accepted").unwrap(),
+            });
+            let id = start_request(db, actor, &body, timing, notice, false).await?;
+            Ok(json!({ "id": id, "proposal": proposal, "key": key }))
+        }
+        "answer_request" => {
+            actor.require_scope("requests")?;
+            let m = pv_core::input::fields(args, &["id", "revision", "decision"], &["accepted"])?;
+            let id = pv_core::input::uuid_str(m.get("id"))?;
+            let decision = pv_core::input::choice(m.get("decision"), &["approve", "decline"])?;
+            let body = if decision == "approve" {
+                json!({
+                    "decision": decision,
+                    "revision": m.get("revision").unwrap(),
+                    "accepted": m.get("accepted").cloned().unwrap_or(Value::Null),
+                })
+            } else {
+                json!({
+                    "decision": decision,
+                    "revision": m.get("revision").unwrap(),
+                })
+            };
+            approve_request(db, actor, &id.to_string(), &body, timing, notice).await
+        }
+        "withdraw_request" => {
+            actor.require_scope("requests")?;
+            let m = pv_core::input::fields(args, &["id", "revision"], &[])?;
+            let id = pv_core::input::uuid_str(m.get("id"))?;
+            let body = json!({
+                "decision": "withdraw",
+                "revision": m.get("revision").unwrap(),
+            });
+            approve_request(db, actor, &id.to_string(), &body, timing, notice).await
+        }
+        "receipt" => {
+            let m = pv_core::input::fields(args, &["id"], &[])?;
+            let id = pv_core::input::uuid_str(m.get("id"))?;
+            agent_route(
+                db,
+                actor,
+                "GET",
+                &format!("/receipts/{id}"),
+                &empty,
+                timing,
+                notice,
+            )
+            .await
         }
         "receipts" => {
             pv_core::input::fields(args, &[], &[])?;

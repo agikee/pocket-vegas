@@ -235,7 +235,16 @@ pub async fn email_route(
         let obj = fields(body, &["email", "destination"], &[])?;
         let email = string_val(obj.get("email"), 3, 254)?.to_ascii_lowercase();
         ensure(is_valid_strict_email(&email), 400, "invalid_input")?;
-        let dest = choice(obj.get("destination"), &["desk", "agents/link/dots"])?.to_string();
+        let dest = choice(
+            obj.get("destination"),
+            &[
+                "desk",
+                "agents/link",
+                "agents/link/dots",
+                "agents/link/remote-mcp",
+            ],
+        )?
+        .to_string();
 
         let ip_k = format!("email-start-ip:{remote}");
         let em_k = format!("email-start-address:{email}");

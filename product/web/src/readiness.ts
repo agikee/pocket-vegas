@@ -8,16 +8,14 @@ export interface HostCapabilities {
 }
 
 export function agentHostCapabilities(host: string | undefined): HostCapabilities {
-  const hosted = host === 'dots' || host === 'muse';
+  const hosted = host === 'remote-mcp' || host === 'dots' || host === 'muse';
   const nativeChat = host === 'codex' || host === 'claude-code';
-  const practice = ['codex', 'claude-code', 'claude-desktop', 'antigravity', 'dots'].includes(
-    host ?? '',
-  );
+  const practice = Boolean(host) && host !== 'muse';
   return { hosted, nativeChat, practice, privateDecisions: !hosted };
 }
 
 export function supportsAgentAction(host: string | undefined, key: string): boolean {
-  if (host === 'dots') {
+  if (host === 'remote-mcp' || host === 'dots') {
     return key === 'friends' || key === 'access' || key === 'requests' || key === 'receipts';
   }
   return !agentHostCapabilities(host).hosted || key === 'friends' || key === 'access';

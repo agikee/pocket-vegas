@@ -4,10 +4,15 @@ export type AgentHost =
   | 'codex'
   | 'claude-desktop'
   | 'claude-code'
+  | 'cursor'
+  | 'windsurf'
+  | 'vscode'
+  | 'gemini-cli'
   | 'antigravity'
+  | 'generic'
+  | 'remote-mcp'
   | 'dots'
-  | 'muse'
-  | 'generic';
+  | 'muse';
 
 export type AgentScope = 'friends' | 'access' | 'requests' | 'receipts';
 export type AccessField = 'invite' | 'profile';

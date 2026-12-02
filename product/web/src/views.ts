@@ -400,12 +400,12 @@ function setupChecklist(s: SignedInState, compact: boolean): string {
       ? '<p class="note">' +
         (pendingAgent
           ? 'Finish pairing ' + h(pendingAgent.name) + ' and run the connection check.'
-          : 'Pair Claude Code, Claude Desktop, Codex, Antigravity, or OpenAI Dots.') +
+          : 'Pair a local agent (Claude, Codex, Cursor, VS Code, Gemini CLI) or connect a remote MCP agent.') +
         '</p>' +
         (pendingAgent
           ? link('Finish connecting ' + pendingAgent.name, 'agent/' + pendingAgent.id, ctaClass)
           : link('Link an agent', 'agents/link', ctaClass))
-      : '<p class="note">Pair your agent on this computer or connect OpenAI Dots.</p>';
+      : '<p class="note">Pair a local agent on this computer or connect a remote MCP agent.</p>';
 
   const practiceAgent = s.agents.find(
     (a) => a.state === 'linked' && Boolean(a.verifiedAt) && agentHostCapabilities(a.host).practice,
@@ -428,7 +428,7 @@ function setupChecklist(s: SignedInState, compact: boolean): string {
             h(practiceAgent.name) +
             ' in chat. A synthetic partner returns a real five-field receipt.</p>' +
             '<div class="prompt-line"><span id="next-prompt" tabindex="-1">Pick a dinner spot with the practice agent.</span><button type="button" class="secondary" data-copy-setup="next-prompt">Copy prompt</button></div>'
-        : '<p class="note">Muse handles identity and friend settings. To try a practice room, link Claude Code, Claude Desktop, Codex, Antigravity, or OpenAI Dots—or skip ahead and add a friend.</p>' +
+        : '<p class="note">Muse handles identity and friend settings. To try a practice room, link any local or remote MCP agent—or skip ahead and add a friend.</p>' +
           '<div class="step-actions">' +
           link('Link a practice-ready agent', 'agents/link', ctaClass) +
           link('Add a friend', 'friends', 'text-button') +

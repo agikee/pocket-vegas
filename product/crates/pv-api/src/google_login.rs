@@ -368,7 +368,15 @@ pub async fn google_entry(
     if path == "/auth/google/start" && method == "POST" {
         let obj = fields(body, &["entry", "destination"], &[])?;
         let entry_mode = choice(obj.get("entry"), &["login", "signup"])?;
-        let dest = choice(obj.get("destination"), &["desk", "agents/link/dots"])?;
+        let dest = choice(
+            obj.get("destination"),
+            &[
+                "desk",
+                "agents/link",
+                "agents/link/dots",
+                "agents/link/remote-mcp",
+            ],
+        )?;
         let k = format!("google-start:{remote}");
         throttle_pool(&state.pool, &[(&k, 120)]).await?;
         let db = state

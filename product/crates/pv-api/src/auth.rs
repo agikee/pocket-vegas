@@ -527,7 +527,7 @@ pub async fn account(
             let found = db
                 .query_opt(
                     "SELECT id FROM pv.agents WHERE id=$1 AND owner_id=$2 AND revoked_at IS NULL \
-                     AND linked_at IS NOT NULL AND host NOT IN ('dots','muse') \
+                     AND linked_at IS NOT NULL AND host NOT IN ('remote-mcp','dots','muse') \
                      AND ARRAY['requests','receipts'] <@ scopes FOR SHARE",
                     &[&sel, &actor.owner],
                 )

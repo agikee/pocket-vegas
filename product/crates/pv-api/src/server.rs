@@ -503,7 +503,10 @@ async fn dispatch_inner(
         } else {
             read_body_limited(req.into_body(), 16384).await?
         };
-        match handle_hosted_route(state, method_str, &pathname, &query, &headers, &raw_body).await?
+        match handle_hosted_route(
+            state, method_str, &pathname, &query, &headers, &raw_body, &remote,
+        )
+        .await?
         {
             HostedResponse::NotHandled => return Err(Problem::not_found("not_found")),
             HostedResponse::Json(st, val, extra) => {

@@ -607,6 +607,24 @@ dialog{width:min(540px,calc(100vw - 32px))}
 .default-rules .block{margin-top:14px}
 .default-rules .checkline{min-height:44px;margin-top:12px}
 .default-rules .request-details{border-bottom:0;padding-bottom:0}
+
+/* Universal agent connectors: optgroup, MCP JSON block, remote auth options & calendar modes */
+select optgroup{background:var(--panel);color:var(--muted);font-weight:640}
+select option{background:var(--raised);color:var(--text);font-weight:450}
+.json-block{margin:0;padding:10px 12px;border:1px solid var(--rule);border-radius:4px;background:var(--raised);overflow-x:auto;max-width:100%}
+.json-block code{display:block;border:0;padding:0;background:transparent;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;line-height:1.5;white-space:pre;overflow-wrap:normal}
+.auth-option{margin-top:10px;padding:12px 14px;border:1px solid var(--rule);border-radius:6px;background:var(--canvas)}
+.auth-option-title{display:block;font-size:13px;font-weight:640;color:var(--text);margin-bottom:4px}
+.auth-bearer{margin-top:12px;border-bottom:0;padding-bottom:0}
+.auth-bearer .secondary{margin-top:10px}
+.availability-modes{margin:10px 0 0;display:grid;gap:12px}
+.availability-modes>div{padding-top:10px;border-top:1px solid var(--rule);min-width:0}
+.availability-modes>div:first-child{border-top:0;padding-top:0}
+.availability-modes dt{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:4px 10px;font-size:14px;font-weight:620;color:var(--text)}
+.availability-modes dd{margin:4px 0 0;min-width:0}
+.availability-modes dd code{display:block;background:var(--raised);border:1px solid var(--rule);border-radius:4px;padding:7px 10px;font-size:12px;line-height:1.45;overflow-wrap:anywhere;user-select:all}
+.availability-modes dd .note{margin-top:4px;font-size:13px}
+.host-authorization h1,.host-authorization .authorization-intro{overflow-wrap:anywhere}
 .step-actions{display:flex;align-items:center;flex-wrap:wrap;gap:6px 16px;margin-top:8px}
 .step-actions .text-button,.step-actions .primary,.step-actions .secondary{margin-top:0}
 

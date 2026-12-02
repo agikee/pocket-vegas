@@ -150,8 +150,17 @@ async fn run() -> Result<(), String> {
         .await
         .map_err(|e| format!("Failed to bind {addr}: {e}"))?;
 
-    let (shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(false);
-    events.spawn_listener(settings, shutdown_rx.clone());
+    let drain_secs: u64 = env::var("PV_SHUTDOWN_TIMEOUT_SECONDS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .map(|v| v.clamp(1, 60))
+        .unwrap_or(10);
+    let drain_timeout = std::time::Duration::from_secs(drain_secs);
+
+    let (shutdown_tx, mut main_rx) = tokio::sync::watch::channel(false);
+    events.spawn_listener(settings, main_rx.clone());
+    let events_for_signal = events.clone();
+    let signal_tx = shutdown_tx.clone();
     tokio::spawn(async move {
         let ctrl_c = tokio::signal::ctrl_c();
         #[cfg(unix)]
@@ -168,19 +177,20 @@ async fn run() -> Result<(), String> {
         {
             let _ = ctrl_c.await;
         }
-        let _ = shutdown_tx.send(true);
+        events_for_signal.trigger_shutdown();
+        let _ = signal_tx.send(true);
     });
 
-    let tunnel_task = if tunnel_active {
+    let mut tunnel_task = if tunnel_active {
         let unix_listener = inherit_tunnel_listener()?;
         let t_app = router_tunnel(state.clone());
-        let mut t_rx = shutdown_rx.clone();
+        let mut t_rx = main_rx.clone();
         Some(tokio::spawn(async move {
-            let _ = axum::serve(unix_listener, t_app)
+            axum::serve(unix_listener, t_app)
                 .with_graceful_shutdown(async move {
                     let _ = t_rx.changed().await;
                 })
-                .await;
+                .await
         }))
     } else {
         None
@@ -188,18 +198,56 @@ async fn run() -> Result<(), String> {
 
     println!("PocketVegas console {origin}");
     let app = router_tcp(state);
-    axum::serve(
-        tcp_listener,
-        app.into_make_service_with_connect_info::<SocketAddr>(),
-    )
-    .with_graceful_shutdown(async move {
-        let _ = shutdown_rx.changed().await;
-    })
-    .await
-    .map_err(|e| format!("HTTP server error: {e}"))?;
+    let mut tcp_rx = main_rx.clone();
+    let mut tcp_task = tokio::spawn(async move {
+        axum::serve(
+            tcp_listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .with_graceful_shutdown(async move {
+            let _ = tcp_rx.changed().await;
+        })
+        .await
+    });
 
-    if let Some(t) = tunnel_task {
-        let _ = t.await;
+    tokio::select! {
+        res = &mut tcp_task => {
+            events.trigger_shutdown();
+            let _ = shutdown_tx.send(true);
+            if let Some(t) = tunnel_task.take() {
+                let _ = tokio::time::timeout(drain_timeout, t).await;
+            }
+            res.map_err(|e| format!("HTTP server task failed: {e}"))?
+                .map_err(|e| format!("HTTP server error: {e}"))?;
+            return Ok(());
+        }
+        res = async {
+            match tunnel_task.as_mut() {
+                Some(t) => t.await,
+                None => std::future::pending().await,
+            }
+        } => {
+            events.trigger_shutdown();
+            let _ = shutdown_tx.send(true);
+            let _ = tokio::time::timeout(drain_timeout, tcp_task).await;
+            res.map_err(|e| format!("Tunnel server task failed: {e}"))?
+                .map_err(|e| format!("Tunnel server error: {e}"))?;
+            return Ok(());
+        }
+        _ = main_rx.changed() => {}
+    }
+
+    // Shutdown signal received: intake stopped and SSE streams closed; drain bounded.
+    let drain = async {
+        let _ = tcp_task.await;
+        if let Some(t) = tunnel_task {
+            let _ = t.await;
+        }
+    };
+    if tokio::time::timeout(drain_timeout, drain).await.is_err() {
+        eprintln!(
+            "Shutdown drain deadline ({drain_secs}s) reached; closing remaining idle connections."
+        );
     }
     Ok(())
 }

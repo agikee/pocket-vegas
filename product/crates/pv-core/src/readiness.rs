@@ -10,11 +10,21 @@ pub struct HostCapabilities {
 }
 
 pub fn agent_host_capabilities(host: &str) -> HostCapabilities {
-    let hosted = matches!(host, "dots" | "muse");
+    let hosted = matches!(host, "remote-mcp" | "dots" | "muse");
     let native_chat = matches!(host, "codex" | "claude-code");
     let practice = matches!(
         host,
-        "codex" | "claude-code" | "claude-desktop" | "antigravity" | "dots"
+        "codex"
+            | "claude-code"
+            | "claude-desktop"
+            | "antigravity"
+            | "cursor"
+            | "windsurf"
+            | "vscode"
+            | "gemini-cli"
+            | "generic"
+            | "remote-mcp"
+            | "dots"
     );
     HostCapabilities {
         hosted,
@@ -25,7 +35,7 @@ pub fn agent_host_capabilities(host: &str) -> HostCapabilities {
 }
 
 pub fn supports_agent_action(host: &str, key: &str) -> bool {
-    if host == "dots" {
+    if matches!(host, "remote-mcp" | "dots") {
         return matches!(key, "friends" | "access" | "requests" | "receipts");
     }
     !agent_host_capabilities(host).hosted || matches!(key, "friends" | "access")

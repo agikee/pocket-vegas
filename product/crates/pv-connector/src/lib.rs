@@ -8,6 +8,7 @@ pub mod dinner;
 pub mod doctor;
 pub mod error;
 pub mod friend_permission;
+pub mod google_calendar;
 pub mod intents;
 pub mod mcp;
 pub mod meeting_slot;

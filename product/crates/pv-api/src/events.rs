@@ -23,6 +23,7 @@ pub struct OwnerEvent {
 #[derive(Clone)]
 pub struct OwnerEventHub {
     tx: broadcast::Sender<OwnerEvent>,
+    shutdown_tx: watch::Sender<bool>,
 }
 
 impl Default for OwnerEventHub {
@@ -34,11 +35,20 @@ impl Default for OwnerEventHub {
 impl OwnerEventHub {
     pub fn new() -> Self {
         let (tx, _) = broadcast::channel(512);
-        Self { tx }
+        let (shutdown_tx, _) = watch::channel(false);
+        Self { tx, shutdown_tx }
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<OwnerEvent> {
         self.tx.subscribe()
+    }
+
+    pub fn subscribe_shutdown(&self) -> watch::Receiver<bool> {
+        self.shutdown_tx.subscribe()
+    }
+
+    pub fn trigger_shutdown(&self) {
+        let _ = self.shutdown_tx.send(true);
     }
 
     pub fn publish(&self, owner_id: Uuid, kind: &'static str) {
@@ -156,26 +166,38 @@ pub async fn sse_events(state: &Arc<AppState>, headers: &HeaderMap) -> Result<Re
     drop(db);
 
     let rx = state.events.subscribe();
+    let shutdown_rx = state.events.subscribe_shutdown();
     let initial = stream::once(async { Ok::<Vec<u8>, Infallible>(b": connected\n\n".to_vec()) });
-    let live = stream::unfold(rx, move |mut rx| async move {
-        loop {
-            match tokio::time::timeout(Duration::from_secs(25), rx.recv()).await {
-                Ok(Ok(ev)) if ev.owner_id == owner_id => {
-                    let frame = format!("event: change\ndata: {}\n\n", json!({ "kind": ev.kind }));
-                    return Some((Ok::<Vec<u8>, Infallible>(frame.into_bytes()), rx));
-                }
-                Ok(Ok(_)) => continue,
-                Ok(Err(broadcast::error::RecvError::Lagged(_))) => {
-                    let frame = b"event: change\ndata: {\"kind\":\"all\"}\n\n".to_vec();
-                    return Some((Ok::<Vec<u8>, Infallible>(frame), rx));
-                }
-                Ok(Err(broadcast::error::RecvError::Closed)) => return None,
-                Err(_) => {
-                    return Some((Ok::<Vec<u8>, Infallible>(b": keepalive\n\n".to_vec()), rx));
+    let live = stream::unfold(
+        (rx, shutdown_rx),
+        move |(mut rx, mut shutdown)| async move {
+            if *shutdown.borrow() {
+                return None;
+            }
+            loop {
+                tokio::select! {
+                    _ = shutdown.changed() => return None,
+                    res = tokio::time::timeout(Duration::from_secs(25), rx.recv()) => {
+                        match res {
+                            Ok(Ok(ev)) if ev.owner_id == owner_id => {
+                                let frame = format!("event: change\ndata: {}\n\n", json!({ "kind": ev.kind }));
+                                return Some((Ok::<Vec<u8>, Infallible>(frame.into_bytes()), (rx, shutdown)));
+                            }
+                            Ok(Ok(_)) => continue,
+                            Ok(Err(broadcast::error::RecvError::Lagged(_))) => {
+                                let frame = b"event: change\ndata: {\"kind\":\"all\"}\n\n".to_vec();
+                                return Some((Ok::<Vec<u8>, Infallible>(frame), (rx, shutdown)));
+                            }
+                            Ok(Err(broadcast::error::RecvError::Closed)) => return None,
+                            Err(_) => {
+                                return Some((Ok::<Vec<u8>, Infallible>(b": keepalive\n\n".to_vec()), (rx, shutdown)));
+                            }
+                        }
+                    }
                 }
             }
-        }
-    });
+        },
+    );
 
     let body = Body::from_stream(futures_util::StreamExt::chain(initial, live));
     let mut resp = Response::builder()
