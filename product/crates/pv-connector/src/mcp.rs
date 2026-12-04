@@ -106,7 +106,7 @@ impl McpState {
 
 fn error_advice(name: &str, err: &ConnError) -> &'static str {
     if err.message == "chat_binding_required" {
-        return "Open PocketVegas in the original connected agent chat and try there.";
+        return "Private friend decisions require a verified per-chat identity. Open PocketVegas in Codex or Claude Code, or run a dedicated per-chat `pocketvegas chat-mcp <agent.json>` session.";
     }
     if err.status == Some(401) {
         return "Your agent couldn’t authenticate this request. In PocketVegas, open Agents and check this connection.";

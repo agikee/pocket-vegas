@@ -185,7 +185,7 @@ pub async fn account_action(
         let ip_k = format!("reset-confirm:{remote}");
         throttle_pool(&state.pool, &[(&ip_k, 60)]).await?;
 
-        transaction(&state.pool, async |db| {
+        let reset_owner_id = transaction(&state.pool, async |db| {
             let id = lookup_action_link(db, cfg, "password", tok.as_deref()).await?;
             // Serialize all reset links for one owner before allocating scrypt memory.
             db.execute("SELECT id FROM pv.owners WHERE id=$1 FOR UPDATE", &[&id])
@@ -202,9 +202,11 @@ pub async fn account_action(
                 .await
                 .map_err(map_db_err)?
                 .get("reset");
-            ensure(reset, 410, "email_link_expired")
+            ensure(reset, 410, "email_link_expired")?;
+            Ok(id)
         })
         .await?;
+        state.events.revoke_owner(reset_owner_id);
 
         return Ok((
             200,
@@ -258,7 +260,7 @@ pub async fn account_action(
     let obj = fields(body, &["token"], &[])?;
     let tok = obj.get("token").and_then(Value::as_str).map(str::to_string);
     let hdrs = headers.clone();
-    transaction(&state.pool, async |db| {
+    let deleted_owner_id = transaction(&state.pool, async |db| {
         let actor = identify(db, &hdrs, &state.origin, true).await?;
         actor.owner_only()?;
         let target_owner = lookup_action_link(db, cfg, "deletion", tok.as_deref()).await?;
@@ -277,9 +279,11 @@ pub async fn account_action(
             .await
             .map_err(map_db_err)?
             .get("erased");
-        ensure(erased, 410, "email_link_expired")
+        ensure(erased, 410, "email_link_expired")?;
+        Ok(actor.owner)
     })
     .await?;
+    state.events.revoke_owner(deleted_owner_id);
 
     Ok((
         200,

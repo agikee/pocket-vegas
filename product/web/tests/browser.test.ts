@@ -598,9 +598,13 @@ test('signed-in usability polish: checklist, invite deep link, delegate matrix, 
   const oauthPage = await desktopCtx.newPage();
   oauthPage.on('pageerror', (err) => pageErrors.push(err.message));
   await oauthPage.goto(authUrl);
-  await oauthPage.getByRole('heading', { name: 'Connect your AI agent' }).waitFor();
-  await oauthPage.getByText('Claude Web').waitFor();
+  await oauthPage.getByRole('heading', { name: 'Connect Claude Web' }).waitFor();
   await oauthPage.getByText('claude.ai').waitFor();
+  assert.equal(await oauthPage.locator('a[href="/#agents"]').getAttribute('target'), '_blank');
+  await oauthPage.getByRole('button', { name: 'Show code' }).click();
+  assert.equal(await oauthPage.locator('#pair-input').getAttribute('type'), 'text');
+  await oauthPage.getByRole('button', { name: 'Hide code' }).click();
+  assert.equal(await oauthPage.locator('#pair-input').getAttribute('type'), 'password');
   await capture(oauthPage, 'oauth-authorize-generic-1440');
   await oauthPage.setViewportSize({ width: 390, height: 844 });
   await capture(oauthPage, 'oauth-authorize-generic-390');

@@ -1944,6 +1944,7 @@ async fn universal_remote_mcp_dcr_bearer_and_two_remote_agent_decision() {
         as_meta["registration_endpoint"],
         format!("{}/oauth/register", env.origin)
     );
+    assert_eq!(as_meta["client_id_metadata_document_supported"], false);
 
     // 2. Reject invalid non-HTTPS non-loopback redirect URI; accept HTTPS + RFC 8252 loopback
     let bad_reg = http
@@ -2031,9 +2032,12 @@ async fn universal_remote_mcp_dcr_bearer_and_two_remote_agent_decision() {
         .unwrap();
     assert_eq!(auth_get.status().as_u16(), 200);
     let auth_html = auth_get.text().await.unwrap();
-    assert!(auth_html.contains("Connect your AI agent"));
-    assert!(auth_html.contains("Claude Web"));
+    assert!(auth_html.contains("<h1>Connect Claude Web</h1>"));
     assert!(auth_html.contains("claude.ai"));
+    assert!(auth_html.contains("id=\"toggle-pair\""));
+    assert!(auth_html.contains("target=\"_blank\" rel=\"noopener\""));
+    assert!(auth_html.contains("stay on your device"));
+    assert!(!auth_html.contains("maxlength=\"43\""));
     assert!(!auth_html.contains("Connect OpenAI Dots"));
 
     let auth_post = http
@@ -2324,4 +2328,454 @@ async fn bounded_graceful_shutdown_closes_active_sse_and_exits_cleanly() {
         .env("PV_DB_PORT", pg_port.to_string())
         .output();
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn oauth_hardening_cors_strict_mcp_and_client_reap() {
+    let env = TestEnv::start(55644, AppMode::Full, false, false).await;
+    let http = Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+
+    // 1. Register two dynamic OAuth clients (one active, one stale & unreferenced)
+    let callback = "https://claude.ai/api/mcp/auth_callback";
+    let reg_active: Value = http
+        .post(format!("{}/oauth/register", env.origin))
+        .json(&json!({
+            "client_name": "Claude Web",
+            "redirect_uris": [callback]
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let active_cid = reg_active["client_id"].as_str().unwrap().to_string();
+
+    let reg_stale: Value = http
+        .post(format!("{}/oauth/register", env.origin))
+        .json(&json!({
+            "client_name": "Stale Client",
+            "redirect_uris": [callback]
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let stale_cid = reg_stale["client_id"].as_str().unwrap().to_string();
+
+    let mut owner = ApiClient::new(&env.origin, None);
+    owner.signup("OAuth Alice", "oauth_alice").await;
+    let dots_ag = owner
+        .ok(
+            "POST",
+            "/agents",
+            Some(json!({
+                "name": "Alice Dots",
+                "host": "dots",
+                "scopes": ["friends", "requests", "receipts"]
+            })),
+        )
+        .await;
+    let remote_ag = owner
+        .ok(
+            "POST",
+            "/agents",
+            Some(json!({
+                "name": "Alice Remote",
+                "host": "remote-mcp",
+                "scopes": ["friends", "requests", "receipts"]
+            })),
+        )
+        .await;
+    let dots_pair = dots_ag["pairingCode"].as_str().unwrap().to_string();
+    let remote_pair = remote_ag["pairingCode"].as_str().unwrap().to_string();
+
+    let verifier = "oauth-hardening-pkce-verifier-0123456789abcdef0123456789";
+    let challenge = sha256_b64url(verifier);
+
+    // 2. Cross-host pairing isolation: DCR client CANNOT redeem a `dots` code, and Dots CANNOT redeem a `remote-mcp` code!
+    let cross_dots_by_dcr = http
+        .post(format!("{}/oauth/authorize", env.origin))
+        .header("Origin", &env.origin)
+        .form(&[
+            ("client_id", active_cid.as_str()),
+            ("redirect_uri", callback),
+            ("response_type", "code"),
+            ("code_challenge_method", "S256"),
+            ("code_challenge", challenge.as_str()),
+            ("state", "st-cross-1"),
+            ("pair", dots_pair.as_str()),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cross_dots_by_dcr.status().as_u16(), 401);
+
+    let cross_remote_by_dots = http
+        .post(format!("{}/oauth/authorize", env.origin))
+        .header("Origin", &env.origin)
+        .form(&[
+            ("client_id", "pocketvegas-dots"),
+            (
+                "redirect_uri",
+                "https://chatgpt.com/connector_platform_oauth_redirect",
+            ),
+            ("response_type", "code"),
+            ("code_challenge_method", "S256"),
+            ("code_challenge", challenge.as_str()),
+            ("state", "st-cross-2"),
+            ("pair", remote_pair.as_str()),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cross_remote_by_dots.status().as_u16(), 401);
+
+    // 3. Whitespace-padded pairing code is trimmed server-side and succeeds for matching `remote-mcp` host
+    let padded_pair = format!("  {remote_pair}\n ");
+    let auth_ok = http
+        .post(format!("{}/oauth/authorize", env.origin))
+        .header("Origin", &env.origin)
+        .form(&[
+            ("client_id", active_cid.as_str()),
+            ("redirect_uri", callback),
+            ("response_type", "code"),
+            ("code_challenge_method", "S256"),
+            ("code_challenge", challenge.as_str()),
+            ("state", "st-pad-1"),
+            ("pair", padded_pair.as_str()),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(auth_ok.status().as_u16(), 303);
+    let auth_code = url::Url::parse(auth_ok.headers().get("location").unwrap().to_str().unwrap())
+        .unwrap()
+        .query_pairs()
+        .find(|(k, _)| k == "code")
+        .unwrap()
+        .1
+        .into_owned();
+
+    let tok_body: Value = http
+        .post(format!("{}/oauth/token", env.origin))
+        .form(&[
+            ("grant_type", "authorization_code"),
+            ("client_id", active_cid.as_str()),
+            ("redirect_uri", callback),
+            ("code", auth_code.as_str()),
+            ("code_verifier", verifier),
+        ])
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let access_tok = tok_body["access_token"].as_str().unwrap().to_string();
+
+    // 4. OPTIONS /mcp CORS preflight & Access-Control-Allow-Origin headers
+    let preflight_ok = http
+        .request(reqwest::Method::OPTIONS, format!("{}/mcp", env.origin))
+        .header("Origin", "https://claude.ai")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(preflight_ok.status().as_u16(), 204);
+    assert_eq!(
+        preflight_ok
+            .headers()
+            .get("access-control-allow-origin")
+            .and_then(|v| v.to_str().ok()),
+        Some("https://claude.ai")
+    );
+    assert!(
+        preflight_ok
+            .headers()
+            .get("access-control-allow-methods")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .contains("POST")
+    );
+
+    let preflight_evil = http
+        .request(reqwest::Method::OPTIONS, format!("{}/mcp", env.origin))
+        .header("Origin", "https://evil.example")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(preflight_evil.status().as_u16(), 403);
+
+    // 5. Hosted practice_decision returns a real non-null RFC 3339 releaseAt + CORS header
+    let prac_resp = http
+        .post(format!("{}/mcp", env.origin))
+        .header("Origin", "https://claude.ai")
+        .header("Authorization", format!("Bearer {access_tok}"))
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": { "name": "practice_decision", "arguments": {} }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(prac_resp.status().as_u16(), 200);
+    assert_eq!(
+        prac_resp
+            .headers()
+            .get("access-control-allow-origin")
+            .and_then(|v| v.to_str().ok()),
+        Some("https://claude.ai")
+    );
+    let prac_rpc: Value = prac_resp.json().await.unwrap();
+    let prac_val: Value =
+        serde_json::from_str(prac_rpc["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let release_at = prac_val["releaseAt"]
+        .as_str()
+        .expect("hosted practice_decision must return non-null releaseAt");
+    assert!(chrono::DateTime::parse_from_rfc3339(release_at).is_ok());
+
+    // 6. answer_friend strictly rejects unknown fields
+    let bad_af: Value = http
+        .post(format!("{}/mcp", env.origin))
+        .header("Authorization", format!("Bearer {access_tok}"))
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "answer_friend",
+                "arguments": {
+                    "id": Uuid::new_v4(),
+                    "revision": 1,
+                    "decision": "accepted",
+                    "extraField": true
+                }
+            }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(bad_af["result"]["isError"], true);
+    assert_eq!(bad_af["result"]["content"][0]["text"], "invalid_input");
+
+    // 7. pv.reap() prunes unreferenced oauth_clients older than 24h while keeping active/referenced ones
+    let admin_pool = env.settings(DbRole::Admin).build_pool().unwrap();
+    let admin_db = admin_pool.get().await.unwrap();
+    admin_db
+        .execute(
+            "UPDATE pv.oauth_clients SET created_at = clock_timestamp() - interval '25 hours' \
+             WHERE client_id IN ($1, $2)",
+            &[&active_cid, &stale_cid],
+        )
+        .await
+        .unwrap();
+    drop(admin_db);
+
+    let dec_pool = env.settings(DbRole::Decision).build_pool().unwrap();
+    let dec_db = dec_pool.get().await.unwrap();
+    dec_db.execute("SELECT pv.reap()", &[]).await.unwrap();
+    drop(dec_db);
+
+    let admin_db = admin_pool.get().await.unwrap();
+    let stale_exists: bool = admin_db
+        .query_one(
+            "SELECT EXISTS(SELECT 1 FROM pv.oauth_clients WHERE client_id=$1) AS ex",
+            &[&stale_cid],
+        )
+        .await
+        .unwrap()
+        .get("ex");
+    let active_exists: bool = admin_db
+        .query_one(
+            "SELECT EXISTS(SELECT 1 FROM pv.oauth_clients WHERE client_id=$1) AS ex",
+            &[&active_cid],
+        )
+        .await
+        .unwrap()
+        .get("ex");
+    assert!(
+        !stale_exists,
+        "stale unreferenced oauth_client must be reaped"
+    );
+    assert!(active_exists, "referenced oauth_client must be retained");
+    drop(admin_db);
+
+    // 8. Rate limiting triggers 429 on POST /oauth/authorize, POST /oauth/token, and POST /api/v1/pair
+    let mut hit_auth_429 = false;
+    for _ in 0..35 {
+        let r = http
+            .post(format!("{}/oauth/authorize", env.origin))
+            .header("Origin", &env.origin)
+            .form(&[
+                ("client_id", active_cid.as_str()),
+                ("redirect_uri", callback),
+                ("response_type", "code"),
+                ("code_challenge_method", "S256"),
+                ("code_challenge", challenge.as_str()),
+                ("state", "st-rl"),
+                ("pair", "invalid-short"),
+            ])
+            .send()
+            .await
+            .unwrap();
+        if r.status().as_u16() == 429 {
+            hit_auth_429 = true;
+            break;
+        }
+    }
+    assert!(hit_auth_429, "POST /oauth/authorize must throttle at 429");
+
+    let mut hit_tok_429 = false;
+    for _ in 0..65 {
+        let r = http
+            .post(format!("{}/oauth/token", env.origin))
+            .form(&[
+                ("grant_type", "authorization_code"),
+                ("client_id", active_cid.as_str()),
+                ("redirect_uri", callback),
+                ("code", "bad"),
+                ("code_verifier", verifier),
+            ])
+            .send()
+            .await
+            .unwrap();
+        if r.status().as_u16() == 429 {
+            hit_tok_429 = true;
+            break;
+        }
+    }
+    assert!(hit_tok_429, "POST /oauth/token must throttle at 429");
+
+    let mut hit_pair_429 = false;
+    for _ in 0..35 {
+        let r = http
+            .post(format!("{}/api/v1/pair", env.origin))
+            .json(&json!({ "code": "not-a-valid-pairing-code" }))
+            .send()
+            .await
+            .unwrap();
+        if r.status().as_u16() == 429 {
+            hit_pair_429 = true;
+            break;
+        }
+    }
+    assert!(hit_pair_429, "POST /api/v1/pair must throttle at 429");
+}
+
+#[tokio::test]
+async fn sse_revocation_connection_cap_and_listen_reconnect_resync() {
+    let env = TestEnv::start(55645, AppMode::Full, false, false).await;
+    let http = Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+
+    let mut s1 = ApiClient::new(&env.origin, None);
+    let owner = s1.signup("SSE Owner", "sse_owner").await;
+    let owner_id = Uuid::parse_str(owner["id"].as_str().unwrap()).unwrap();
+    let owner_email = owner["email"].as_str().unwrap().to_string();
+
+    // Open a second independent browser session for the same owner
+    let mut s2 = ApiClient::new(&env.origin, None);
+    let _ = s2
+        .ok(
+            "POST",
+            "/login",
+            Some(json!({ "email": owner_email, "password": "correct-horse-battery-staple" })),
+        )
+        .await;
+
+    // 1. Per-owner SSE cap (8 concurrent streams max, 9th gets 429; dropping 1 frees a slot)
+    let mut held_streams = Vec::new();
+    for _ in 0..pv_api::events::MAX_SSE_PER_OWNER {
+        let mut resp = http
+            .get(format!("{}/api/v1/events", env.origin))
+            .header("Cookie", s1.cookie.as_ref().unwrap())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status().as_u16(), 200);
+        let mut b = String::new();
+        read_sse_until(&mut resp, &mut b, ": connected\n\n").await;
+        held_streams.push(resp);
+    }
+    let ninth = http
+        .get(format!("{}/api/v1/events", env.origin))
+        .header("Cookie", s1.cookie.as_ref().unwrap())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ninth.status().as_u16(), 429);
+
+    // Drop held streams and verify slot release
+    let mut s1_stream = held_streams.pop().unwrap();
+    held_streams.clear();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    let mut s2_stream = http
+        .get(format!("{}/api/v1/events", env.origin))
+        .header("Cookie", s2.cookie.as_ref().unwrap())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(s2_stream.status().as_u16(), 200);
+    let mut s2_buf = String::new();
+    read_sse_until(&mut s2_stream, &mut s2_buf, ": connected\n\n").await;
+
+    // 2. Logging out session 1 immediately closes session 1's SSE stream, while session 2 stays open!
+    let _ = s1.ok("POST", "/logout", Some(json!({}))).await;
+    let closed_s1 = tokio::time::timeout(Duration::from_secs(3), async {
+        while let Ok(Some(_)) = s1_stream.chunk().await {}
+    })
+    .await;
+    assert!(
+        closed_s1.is_ok(),
+        "logout must close that session's SSE stream"
+    );
+
+    // 3. Terminating the Postgres LISTEN backend forces reconnect and emits `{"kind":"all"}` resync to s2!
+    let admin_pool = env.settings(DbRole::Admin).build_pool().unwrap();
+    let admin_db = admin_pool.get().await.unwrap();
+    let terminated: i64 = admin_db
+        .query_one(
+            "SELECT count(*) AS n FROM ( \
+               SELECT pg_terminate_backend(pid) FROM pg_stat_activity \
+               WHERE application_name = 'pv-api-events' AND pid <> pg_backend_pid() \
+             ) t",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get("n");
+    assert!(terminated >= 1, "expected pv-api-events LISTEN connection");
+    read_sse_until(&mut s2_stream, &mut s2_buf, "\"kind\":\"all\"").await;
+
+    // 4. Cross-process owner suspension (via DB function pv.set_owner_suspension) closes s2's SSE stream!
+    let suspended: Option<bool> = admin_db
+        .query_one(
+            "SELECT pv.set_owner_suspension($1, true) AS ok",
+            &[&owner_id],
+        )
+        .await
+        .unwrap()
+        .get("ok");
+    assert_eq!(suspended, Some(true));
+    let closed_s2 = tokio::time::timeout(Duration::from_secs(3), async {
+        while let Ok(Some(_)) = s2_stream.chunk().await {}
+    })
+    .await;
+    assert!(
+        closed_s2.is_ok(),
+        "owner suspension must close active SSE streams via DB trigger"
+    );
 }

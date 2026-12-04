@@ -211,7 +211,6 @@ async fn call_hosted_tool(
     notice: &Notice,
 ) -> Result<Value> {
     let empty = json!({});
-    let obj = args.as_object();
     match name {
         "connection_status" => {
             pv_core::input::fields(args, &[], &[])?;
@@ -288,11 +287,11 @@ async fn call_hosted_tool(
         }
         "friend_request" => agent_route(db, actor, "POST", "/friends", args, timing, notice).await,
         "answer_friend" => {
-            let m = obj.ok_or_else(pv_core::Problem::invalid_input)?;
+            let m = pv_core::input::fields(args, &["id", "revision", "decision"], &[])?;
             let id = pv_core::input::uuid_str(m.get("id"))?;
             let body = json!({
-                "revision": m.get("revision").cloned().unwrap_or(Value::Null),
-                "decision": m.get("decision").cloned().unwrap_or(Value::Null),
+                "revision": m.get("revision").unwrap(),
+                "decision": m.get("decision").unwrap(),
             });
             agent_route(
                 db,

@@ -1984,3 +1984,492 @@ async fn universal_ide_hosts_and_google_calendar_freebusy_scheduling() {
     let doc = pv_connector::doctor::run_doctor(&file_a).await.unwrap();
     assert_eq!(doc["ok"], true, "doctor failed: {doc}");
 }
+
+#[tokio::test]
+async fn universal_local_hosts_practice_and_strict_chat_isolation() {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+
+    let env = TestEnv::start(55643).await;
+    let mut alice = OwnerHttp::new(&env.origin);
+    let mut bob = OwnerHttp::new(&env.origin);
+    alice.signup("IDE Alice", "ide_alice").await;
+    let bob_owner = bob.signup("IDE Bob", "ide_bob").await;
+
+    let fr = alice
+        .call(
+            "POST",
+            "/friends",
+            Some(json!({ "shareCode": bob_owner["shareCode"] })),
+        )
+        .await;
+    let fid = fr["id"].as_str().unwrap().to_string();
+    bob.call(
+        "PUT",
+        &format!("/friends/{fid}"),
+        Some(json!({ "decision": "accepted", "revision": 1 })),
+    )
+    .await;
+
+    // Pair Bob's receiving local agent so scoped requests have a valid destination
+    let bob_ag = bob
+        .call(
+            "POST",
+            "/agents",
+            Some(json!({
+                "name": "Bob Codex",
+                "host": "codex",
+                "scopes": ["friends", "requests", "receipts"]
+            })),
+        )
+        .await;
+    let bob_file = env.dir.join("bob-agent.json");
+    link_device(
+        &env.origin,
+        bob_ag["pairingCode"].as_str().unwrap(),
+        &bob_file,
+        Some(bob_ag["id"].as_str().unwrap()),
+        Some("codex"),
+    )
+    .await
+    .unwrap();
+
+    // Start background room + decision workers for practice_decision and real decisions
+    let room_settings = env.settings(DbRole::Room);
+    let dec_pool = env.settings(DbRole::Decision).build_pool().unwrap();
+    let guest_bin = env.root.join("target/debug/pv-room-guest");
+    let (worker_stop_tx, worker_stop_rx) = watch::channel(false);
+    let worker_handle = tokio::spawn(async move {
+        let gw = Arc::new(HttpModelGateway::new(OPENAI_PROVIDER, None).unwrap());
+        let opts = RunRoomOptions {
+            provider: gw,
+            model_provider: OPENAI_PROVIDER,
+            practice_only: true,
+            guest_bin: Some(guest_bin),
+            shutdown: worker_stop_rx.clone(),
+        };
+        while !*worker_stop_rx.borrow() {
+            let _ = run_next_room(&room_settings, &opts).await;
+            let _ = decide_due(&dec_pool, 16).await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    });
+
+    async fn call_stdio_mcp(
+        stdin: &mut tokio::process::ChildStdin,
+        lines: &mut tokio::io::Lines<BufReader<tokio::process::ChildStdout>>,
+        id: i64,
+        method: &str,
+        params: Value,
+    ) -> Value {
+        let req = json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": method,
+            "params": params
+        });
+        let mut raw = serde_json::to_vec(&req).unwrap();
+        raw.push(b'\n');
+        stdin.write_all(&raw).await.unwrap();
+        stdin.flush().await.unwrap();
+        let line = tokio::time::timeout(Duration::from_secs(20), lines.next_line())
+            .await
+            .expect("mcp response timeout")
+            .unwrap()
+            .expect("mcp stdout closed");
+        serde_json::from_str(&line).unwrap()
+    }
+
+    let bin = env!("CARGO_BIN_EXE_pocketvegas");
+
+    // 1. Verify `--calendar google-calendar` is accepted by setup CLI and falls back cleanly on non-interactive OAuth failure
+    let gcal_flag_ag = alice
+        .call(
+            "POST",
+            "/agents",
+            Some(json!({
+                "name": "Alice GCal Flag",
+                "host": "cursor",
+                "scopes": ["friends", "requests", "receipts"]
+            })),
+        )
+        .await;
+    let gcal_flag_home = env.dir.join("gcal-flag-home");
+    fs::create_dir_all(&gcal_flag_home).unwrap();
+    let mut gcal_setup = tokio::process::Command::new(bin)
+        .args([
+            "setup",
+            "--defaults",
+            "--calendar",
+            "google-calendar",
+            "--tz",
+            "UTC",
+            "cursor",
+            &env.origin,
+            gcal_flag_ag["id"].as_str().unwrap(),
+        ])
+        .env("HOME", &gcal_flag_home)
+        .env("PATH", "")
+        .env_remove("PV_GOOGLE_CALENDAR_CLIENT_ID")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        let mut s_in = gcal_setup.stdin.take().unwrap();
+        s_in.write_all(format!("{}\n", gcal_flag_ag["pairingCode"].as_str().unwrap()).as_bytes())
+            .await
+            .unwrap();
+    }
+    let gcal_out = gcal_setup.wait_with_output().await.unwrap();
+    assert!(
+        gcal_out.status.success(),
+        "setup --calendar google-calendar should be accepted and fall back cleanly: {}",
+        String::from_utf8_lossy(&gcal_out.stderr)
+    );
+    let gcal_stdout = String::from_utf8_lossy(&gcal_out.stdout);
+    let gcal_stderr = String::from_utf8_lossy(&gcal_out.stderr);
+    assert!(
+        gcal_stderr.contains("Google Calendar setup skipped"),
+        "expected error warning on stderr, got: {gcal_stderr}"
+    );
+    assert!(
+        gcal_stdout.contains("fallback after Google Calendar error"),
+        "must not falsely report google-calendar OK, got: {gcal_stdout}"
+    );
+
+    // 2. Spawn the EXACT registered `host-mcp` command from setup for cursor, vscode, and gemini-cli
+    let ide_cases: &[(&str, &str, &str)] = &[
+        ("cursor", ".cursor/mcp.json", "mcpServers"),
+        (
+            "vscode",
+            if cfg!(target_os = "macos") {
+                "Library/Application Support/Code/User/mcp.json"
+            } else {
+                ".config/Code/User/mcp.json"
+            },
+            "servers",
+        ),
+        ("gemini-cli", ".gemini/settings.json", "mcpServers"),
+    ];
+    let mut cursor_agent_file = PathBuf::new();
+
+    for (idx, (host, rel_cfg, top_key)) in ide_cases.iter().enumerate() {
+        let ag = alice
+            .call(
+                "POST",
+                "/agents",
+                Some(json!({
+                    "name": format!("Alice {host} live"),
+                    "host": host,
+                    "scopes": ["friends", "requests", "receipts"]
+                })),
+            )
+            .await;
+        let aid = ag["id"].as_str().unwrap();
+        let home = env.dir.join(format!("live-ide-{idx}"));
+        fs::create_dir_all(&home).unwrap();
+        let mut setup_cmd = tokio::process::Command::new(bin)
+            .args(["setup", "--defaults", "--tz", "UTC", host, &env.origin, aid])
+            .env("HOME", &home)
+            .env("PATH", "")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        {
+            let mut s_in = setup_cmd.stdin.take().unwrap();
+            s_in.write_all(format!("{}\n", ag["pairingCode"].as_str().unwrap()).as_bytes())
+                .await
+                .unwrap();
+        }
+        let s_out = setup_cmd.wait_with_output().await.unwrap();
+        assert!(s_out.status.success());
+
+        let cfg: Value =
+            serde_json::from_str(&fs::read_to_string(home.join(rel_cfg)).unwrap()).unwrap();
+        let srv_key = format!("pocketvegas-{}", &aid[..12]);
+        let entry = &cfg[*top_key][&srv_key];
+        let prog = entry["command"].as_str().unwrap();
+        let args: Vec<String> = entry["args"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap().to_string())
+            .collect();
+        if *host == "cursor" {
+            cursor_agent_file = PathBuf::from(&args[1]);
+        }
+
+        let mut mcp_child = tokio::process::Command::new(prog)
+            .args(&args)
+            .env("HOME", &home)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut mcp_in = mcp_child.stdin.take().unwrap();
+        let mut mcp_lines = BufReader::new(mcp_child.stdout.take().unwrap()).lines();
+
+        let init = call_stdio_mcp(
+            &mut mcp_in,
+            &mut mcp_lines,
+            1,
+            "initialize",
+            json!({
+                "protocolVersion": "2025-03-26",
+                "capabilities": {},
+                "clientInfo": { "name": host, "version": "1.0" }
+            }),
+        )
+        .await;
+        assert_eq!(init["result"]["serverInfo"]["name"], "pocketvegas");
+
+        // connection_status succeeds
+        let st = call_stdio_mcp(
+            &mut mcp_in,
+            &mut mcp_lines,
+            2,
+            "tools/call",
+            json!({ "name": "connection_status", "arguments": {} }),
+        )
+        .await;
+        assert!(st["result"].get("isError").is_none(), "{host} status: {st}");
+        let st_body: Value =
+            serde_json::from_str(st["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(st_body["connected"], true);
+        assert_eq!(st_body["host"], *host);
+
+        // practice_decision succeeds via ephemeral per-call namespace!
+        let prac = call_stdio_mcp(
+            &mut mcp_in,
+            &mut mcp_lines,
+            3,
+            "tools/call",
+            json!({ "name": "practice_decision", "arguments": {} }),
+        )
+        .await;
+        assert!(
+            prac["result"].get("isError").is_none(),
+            "{host} practice_decision failed: {prac}"
+        );
+        let prac_body: Value =
+            serde_json::from_str(prac["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(prac_body["practice"], true);
+        assert_eq!(prac_body["dinnerSpot"], "Cedar Café");
+
+        // Real friend conversation tools MUST still fail closed with chat_binding_required on shared host-mcp!
+        for (req_id, tool_name, tool_args) in [
+            (
+                4,
+                "create_request",
+                json!({
+                    "key": Uuid::new_v4(),
+                    "friend": fid,
+                    "proposal": Uuid::new_v4(),
+                    "optionCount": 3,
+                    "accepted": [1, 2]
+                }),
+            ),
+            (5, "list_requests", json!({})),
+            (6, "receipts", json!({})),
+            (
+                7,
+                "propose_choice",
+                json!({ "person": "@ide_bob", "choices": ["Thai", "Sushi"] }),
+            ),
+        ] {
+            let denied = call_stdio_mcp(
+                &mut mcp_in,
+                &mut mcp_lines,
+                req_id,
+                "tools/call",
+                json!({ "name": tool_name, "arguments": tool_args }),
+            )
+            .await;
+            assert_eq!(
+                denied["result"]["isError"], true,
+                "{host} {tool_name} must fail closed on host-mcp: {denied}"
+            );
+            assert_eq!(
+                denied["result"]["content"][0]["text"], "chat_binding_required",
+                "{host} {tool_name} wrong error: {denied}"
+            );
+        }
+
+        drop(mcp_in);
+        let _ = mcp_child.wait().await;
+    }
+
+    // 3. Two independent dedicated `chat-mcp` sessions for the same agent cannot read each other's scoped requests/receipts
+    let mut chat1 = tokio::process::Command::new(bin)
+        .args(["chat-mcp", cursor_agent_file.to_str().unwrap()])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut c1_in = chat1.stdin.take().unwrap();
+    let mut c1_lines = BufReader::new(chat1.stdout.take().unwrap()).lines();
+
+    let mut chat2 = tokio::process::Command::new(bin)
+        .args(["chat-mcp", cursor_agent_file.to_str().unwrap()])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut c2_in = chat2.stdin.take().unwrap();
+    let mut c2_lines = BufReader::new(chat2.stdout.take().unwrap()).lines();
+
+    let _ = call_stdio_mcp(
+        &mut c1_in,
+        &mut c1_lines,
+        1,
+        "initialize",
+        json!({ "protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": { "name": "c1", "version": "1.0" } }),
+    )
+    .await;
+    let _ = call_stdio_mcp(
+        &mut c2_in,
+        &mut c2_lines,
+        1,
+        "initialize",
+        json!({ "protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": { "name": "c2", "version": "1.0" } }),
+    )
+    .await;
+
+    let created = call_stdio_mcp(
+        &mut c1_in,
+        &mut c1_lines,
+        2,
+        "tools/call",
+        json!({
+            "name": "create_request",
+            "arguments": {
+                "key": Uuid::new_v4(),
+                "friend": fid,
+                "proposal": Uuid::new_v4(),
+                "optionCount": 3,
+                "accepted": [1, 2]
+            }
+        }),
+    )
+    .await;
+    assert!(
+        created["result"].get("isError").is_none(),
+        "chat-mcp create_request failed: {created}"
+    );
+    let created_body: Value =
+        serde_json::from_str(created["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let scoped_id = created_body["id"].as_str().unwrap().to_string();
+
+    // Bob receives and approves the scoped request via dedicated chat-mcp
+    let mut bob_chat = tokio::process::Command::new(bin)
+        .args([
+            "chat-mcp",
+            bob_file.to_str().unwrap(),
+            "--receive",
+            &scoped_id,
+        ])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut b_in = bob_chat.stdin.take().unwrap();
+    let mut b_lines = BufReader::new(bob_chat.stdout.take().unwrap()).lines();
+    let _ = call_stdio_mcp(
+        &mut b_in,
+        &mut b_lines,
+        1,
+        "initialize",
+        json!({ "protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": { "name": "bob", "version": "1.0" } }),
+    )
+    .await;
+    let bob_ans = call_stdio_mcp(
+        &mut b_in,
+        &mut b_lines,
+        2,
+        "tools/call",
+        json!({
+            "name": "answer_request",
+            "arguments": { "id": scoped_id, "revision": 1, "decision": "approve", "accepted": [2, 3] }
+        }),
+    )
+    .await;
+    assert!(
+        bob_ans["result"].get("isError").is_none(),
+        "bob answer: {bob_ans}"
+    );
+
+    wait_until_released(
+        &env.settings(DbRole::Admin),
+        Uuid::parse_str(&scoped_id).unwrap(),
+    )
+    .await;
+
+    // Session 1 sees its own request & released receipt
+    let c1_rcpt = call_stdio_mcp(
+        &mut c1_in,
+        &mut c1_lines,
+        3,
+        "tools/call",
+        json!({ "name": "receipt", "arguments": { "id": scoped_id } }),
+    )
+    .await;
+    assert!(
+        c1_rcpt["result"].get("isError").is_none(),
+        "c1 receipt: {c1_rcpt}"
+    );
+    let c1_rcpt_body: Value =
+        serde_json::from_str(c1_rcpt["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(c1_rcpt_body["outcome"], "agreed");
+    assert_eq!(c1_rcpt_body["option"], 2);
+
+    // Session 2 CANNOT see Session 1's request or receipt!
+    let c2_reqs = call_stdio_mcp(
+        &mut c2_in,
+        &mut c2_lines,
+        2,
+        "tools/call",
+        json!({ "name": "list_requests", "arguments": {} }),
+    )
+    .await;
+    let c2_reqs_body: Value =
+        serde_json::from_str(c2_reqs["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(c2_reqs_body.as_array().unwrap().len(), 0);
+
+    let c2_rcpts = call_stdio_mcp(
+        &mut c2_in,
+        &mut c2_lines,
+        3,
+        "tools/call",
+        json!({ "name": "receipts", "arguments": {} }),
+    )
+    .await;
+    let c2_rcpts_body: Value =
+        serde_json::from_str(c2_rcpts["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(c2_rcpts_body.as_array().unwrap().len(), 0);
+
+    let c2_direct = call_stdio_mcp(
+        &mut c2_in,
+        &mut c2_lines,
+        4,
+        "tools/call",
+        json!({ "name": "receipt", "arguments": { "id": scoped_id } }),
+    )
+    .await;
+    assert_eq!(c2_direct["result"]["isError"], true);
+
+    drop(c1_in);
+    drop(c2_in);
+    drop(b_in);
+    let _ = chat1.wait().await;
+    let _ = chat2.wait().await;
+    let _ = bob_chat.wait().await;
+    let _ = worker_stop_tx.send(true);
+    let _ = worker_handle.await;
+}

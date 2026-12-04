@@ -422,7 +422,7 @@ pub async fn hosted_practice_decision(
         "revision": 1,
         "accepted": [2, 3],
     });
-    let approved = approve_request(
+    let _ = approve_request(
         db,
         &peer_actor,
         &req_id.to_string(),
@@ -431,12 +431,17 @@ pub async fn hosted_practice_decision(
         notice,
     )
     .await?;
+    let release_at: Option<chrono::DateTime<chrono::Utc>> = db
+        .query_one("SELECT release_at FROM pv.requests WHERE id=$1", &[&req_id])
+        .await
+        .map_err(map_db_err)?
+        .get("release_at");
 
     Ok(json!({
         "practice": true,
         "status": "awaiting_result",
         "id": req_id,
-        "releaseAt": approved.get("releaseAt"),
+        "releaseAt": release_at,
         "options": practice_options_json(),
         "next": "Your practice room has started with a synthetic partner (no real friend contacted and nothing booked). Call practice_decision with this id in about 10 seconds—or call receipts—to read the agreed dinner spot.",
     }))

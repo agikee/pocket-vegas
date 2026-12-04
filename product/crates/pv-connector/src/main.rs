@@ -134,11 +134,16 @@ async fn run() -> Result<()> {
                     }
                     "--calendar" => {
                         let v = args.get(i + 1).ok_or_else(|| {
-                            ConnError::new("--calendar requires agent, macos-calendar, or caldav")
+                            ConnError::new(
+                                "--calendar requires agent, macos-calendar, google-calendar, or caldav",
+                            )
                         })?;
-                        if !matches!(v.as_str(), "agent" | "macos-calendar" | "caldav") {
+                        if !matches!(
+                            v.as_str(),
+                            "agent" | "macos-calendar" | "google-calendar" | "caldav"
+                        ) {
                             return Err(ConnError::new(
-                                "--calendar must be agent, macos-calendar, or caldav",
+                                "--calendar must be agent, macos-calendar, google-calendar, or caldav",
                             ));
                         }
                         opts.calendar = Some(v.clone());
@@ -153,7 +158,7 @@ async fn run() -> Result<()> {
                     }
                     other if other.starts_with('-') => {
                         return Err(ConnError::new(format!(
-                            "Unknown setup flag: {other}. Use setup [--defaults] [--calendar agent|macos-calendar|caldav] [--tz IANA_TZ] [--daemon|--no-daemon] HOST ORIGIN AGENT_ID"
+                            "Unknown setup flag: {other}. Use setup [--defaults] [--calendar agent|macos-calendar|google-calendar|caldav] [--tz IANA_TZ] [--daemon|--no-daemon] HOST ORIGIN AGENT_ID"
                         )));
                     }
                     other => {
@@ -164,7 +169,7 @@ async fn run() -> Result<()> {
             }
             let (Some(host), Some(origin), Some(id)) = (pos.first(), pos.get(1), pos.get(2)) else {
                 return Err(ConnError::new(
-                    "Use setup [--defaults] [--calendar agent|macos-calendar|caldav] [--tz IANA_TZ] [--daemon|--no-daemon] HOST ORIGIN AGENT_ID",
+                    "Use setup [--defaults] [--calendar agent|macos-calendar|google-calendar|caldav] [--tz IANA_TZ] [--daemon|--no-daemon] HOST ORIGIN AGENT_ID",
                 ));
             };
             let exe = std::env::current_exe()?;

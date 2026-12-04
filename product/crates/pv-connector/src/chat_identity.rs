@@ -255,6 +255,23 @@ impl IdentityResolver {
                         h
                     }
                 };
+                if tool == "practice_decision"
+                    && matches!(
+                        host.as_str(),
+                        "cursor"
+                            | "windsurf"
+                            | "vscode"
+                            | "gemini-cli"
+                            | "claude-desktop"
+                            | "antigravity"
+                            | "generic"
+                    )
+                {
+                    // Synthetic practice partner only (zero real friend data): allocate a fresh
+                    // ephemeral per-call namespace so practice_decision works out of the box on
+                    // shared stdio hosts while all real friend tools stay fail-closed.
+                    return Ok(random_token());
+                }
                 let (thread, subagent) = if host == "codex" {
                     let tid = meta
                         .and_then(|m| m.get("threadId"))

@@ -192,14 +192,25 @@ async fn refresh_access_token(
         .clamp(60, 86400);
     cfg.access_token = Some(access.clone());
     cfg.access_expires_at = Some(Utc::now().timestamp() + expires_in);
-    if let Some(new_refresh) = body
+    let rotated = body
         .get("refresh_token")
         .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-    {
+        .filter(|s| !s.is_empty());
+    if let Some(new_refresh) = rotated {
         cfg.refresh_token = new_refresh.to_string();
     }
-    let _ = save_private(meetings_dir, STORE_FILENAME, cfg, true);
+    if let Err(err) = save_private(meetings_dir, STORE_FILENAME, cfg, true) {
+        if rotated.is_some() {
+            return Err(ConnError::new(format!(
+                "Failed to persist rotated Google Calendar refresh token: {}",
+                err.message
+            )));
+        }
+        eprintln!(
+            "Warning: could not cache Google Calendar access token locally: {}",
+            err.message
+        );
+    }
     Ok(access)
 }
 
@@ -339,6 +350,112 @@ pub fn build_authorize_url(
     Ok(url.to_string())
 }
 
+async fn read_http_head(
+    stream: &mut tokio::net::TcpStream,
+    deadline: tokio::time::Instant,
+) -> Result<Vec<u8>> {
+    const MAX_HEADER_BYTES: usize = 8192;
+    let mut buf = Vec::with_capacity(1024);
+    let mut chunk = [0u8; 1024];
+    let conn_deadline = deadline.min(tokio::time::Instant::now() + Duration::from_secs(5));
+    while buf.len() < MAX_HEADER_BYTES {
+        let max_read = (MAX_HEADER_BYTES - buf.len()).min(chunk.len());
+        match tokio::time::timeout_at(conn_deadline, stream.read(&mut chunk[..max_read])).await {
+            Ok(Ok(0)) => break,
+            Ok(Ok(n)) => {
+                buf.extend_from_slice(&chunk[..n]);
+                if buf.windows(4).any(|w| w == b"\r\n\r\n") || buf.windows(2).any(|w| w == b"\n\n")
+                {
+                    break;
+                }
+            }
+            Ok(Err(e)) => {
+                return Err(ConnError::new(format!("OAuth callback read error: {e}")));
+            }
+            Err(_) => break,
+        }
+    }
+    Ok(buf)
+}
+
+pub(crate) async fn wait_for_oauth_callback(
+    listener: &TcpListener,
+    port: u16,
+    expected_state: &str,
+    timeout: Duration,
+) -> Result<String> {
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        let (mut stream, _) = tokio::time::timeout_at(deadline, listener.accept())
+            .await
+            .map_err(|_| ConnError::new("Timed out waiting for Google Calendar OAuth callback."))?
+            .map_err(|e| ConnError::new(format!("OAuth callback accept error: {e}")))?;
+
+        let raw = match read_http_head(&mut stream, deadline).await {
+            Ok(bytes) => bytes,
+            Err(_) => continue,
+        };
+        if raw.is_empty() {
+            // Speculative browser preconnect socket closed without sending HTTP bytes; keep waiting.
+            continue;
+        }
+
+        let req_line = String::from_utf8_lossy(&raw)
+            .lines()
+            .next()
+            .unwrap_or("")
+            .to_string();
+        let path_and_q = req_line.split_whitespace().nth(1).unwrap_or("");
+        let parsed = Url::parse(&format!("http://127.0.0.1:{port}{path_and_q}")).ok();
+        let Some(parsed) = parsed.filter(|u| u.path() == "/callback") else {
+            let not_found = "HTTP/1.1 404 Not Found\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 9\r\nConnection: close\r\n\r\nNot Found";
+            let _ = stream.write_all(not_found.as_bytes()).await;
+            let _ = stream.shutdown().await;
+            continue;
+        };
+
+        let params: HashMap<String, String> = parsed.query_pairs().into_owned().collect();
+
+        let (html_status, html_body, result) = if params.get("state").map(String::as_str)
+            != Some(expected_state)
+        {
+            (
+                "400 Bad Request",
+                "<h1>Authorization failed</h1><p>State mismatch. Return to your terminal and retry.</p>",
+                Err(ConnError::new("Google OAuth state mismatch.")),
+            )
+        } else if let Some(err) = params.get("error") {
+            (
+                "400 Bad Request",
+                "<h1>Authorization cancelled</h1><p>No calendar access was saved. You may close this tab.</p>",
+                Err(ConnError::new(format!("Google OAuth denied: {err}"))),
+            )
+        } else if let Some(code) = params.get("code").filter(|c| !c.is_empty()) {
+            (
+                "200 OK",
+                "<h1>Google Calendar connected</h1><p>Read-only free/busy access saved locally. You may close this tab and return to your terminal.</p>",
+                Ok(code.clone()),
+            )
+        } else {
+            (
+                "400 Bad Request",
+                "<h1>Missing code</h1><p>Return to your terminal and retry.</p>",
+                Err(ConnError::new(
+                    "Google OAuth callback omitted authorization code.",
+                )),
+            )
+        };
+
+        let resp = format!(
+            "HTTP/1.1 {html_status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{html_body}",
+            html_body.len()
+        );
+        let _ = stream.write_all(resp.as_bytes()).await;
+        let _ = stream.shutdown().await;
+        return result;
+    }
+}
+
 /// Runs an RFC 8252 loopback OAuth 2.0 + PKCE S256 flow locally on 127.0.0.1.
 pub async fn run_loopback_oauth(
     client_id: &str,
@@ -381,64 +498,7 @@ pub async fn run_loopback_oauth(
             .spawn();
     }
 
-    let (mut stream, _) = tokio::time::timeout(Duration::from_secs(180), listener.accept())
-        .await
-        .map_err(|_| ConnError::new("Timed out waiting for Google Calendar OAuth callback."))?
-        .map_err(|e| ConnError::new(format!("OAuth callback accept error: {e}")))?;
-
-    let mut buf = [0u8; 8192];
-    let n = stream
-        .read(&mut buf)
-        .await
-        .map_err(|e| ConnError::new(format!("OAuth callback read error: {e}")))?;
-    let req_line = String::from_utf8_lossy(&buf[..n])
-        .lines()
-        .next()
-        .unwrap_or("")
-        .to_string();
-    let path_and_q = req_line.split_whitespace().nth(1).unwrap_or("/");
-    let parsed = Url::parse(&format!("http://127.0.0.1:{port}{path_and_q}"))
-        .map_err(|_| ConnError::new("Invalid OAuth callback request."))?;
-    let params: HashMap<String, String> = parsed.query_pairs().into_owned().collect();
-
-    let (html_status, html_body, result) = if params.get("state").map(String::as_str)
-        != Some(&state)
-    {
-        (
-            "400 Bad Request",
-            "<h1>Authorization failed</h1><p>State mismatch. Return to your terminal and retry.</p>",
-            Err(ConnError::new("Google OAuth state mismatch.")),
-        )
-    } else if let Some(err) = params.get("error") {
-        (
-            "400 Bad Request",
-            "<h1>Authorization cancelled</h1><p>No calendar access was saved. You may close this tab.</p>",
-            Err(ConnError::new(format!("Google OAuth denied: {err}"))),
-        )
-    } else if let Some(code) = params.get("code").filter(|c| !c.is_empty()) {
-        (
-            "200 OK",
-            "<h1>Google Calendar connected</h1><p>Read-only free/busy access saved locally. You may close this tab and return to your terminal.</p>",
-            Ok(code.clone()),
-        )
-    } else {
-        (
-            "400 Bad Request",
-            "<h1>Missing code</h1><p>Return to your terminal and retry.</p>",
-            Err(ConnError::new(
-                "Google OAuth callback omitted authorization code.",
-            )),
-        )
-    };
-
-    let resp = format!(
-        "HTTP/1.1 {html_status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{html_body}",
-        html_body.len()
-    );
-    let _ = stream.write_all(resp.as_bytes()).await;
-    let _ = stream.shutdown().await;
-
-    let code = result?;
+    let code = wait_for_oauth_callback(&listener, port, &state, Duration::from_secs(180)).await?;
     let token_ep = token_url_override.unwrap_or(GOOGLE_TOKEN_URL);
     let (access, refresh, expires_at) = exchange_code(
         token_ep,
@@ -467,4 +527,50 @@ pub async fn run_loopback_oauth(
         token_url: token_url_override.map(str::to_string),
         freebusy_url: freebusy_url_override.map(str::to_string),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::net::TcpStream;
+
+    #[tokio::test]
+    async fn loopback_oauth_survives_preconnect_and_favicon_before_callback() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let state = "expected-state-token";
+
+        let server = tokio::spawn(async move {
+            wait_for_oauth_callback(&listener, port, state, Duration::from_secs(10)).await
+        });
+
+        // 1. Empty speculative preconnect socket
+        let preconnect = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        drop(preconnect);
+
+        // 2. Stray /favicon.ico probe should get 404 and keep listener waiting
+        let mut fav = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        fav.write_all(b"GET /favicon.ico HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+            .await
+            .unwrap();
+        let mut fav_resp = Vec::new();
+        fav.read_to_end(&mut fav_resp).await.unwrap();
+        assert!(String::from_utf8_lossy(&fav_resp).starts_with("HTTP/1.1 404"));
+
+        // 3. Real /callback arriving in split TCP chunks
+        let mut cb = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        cb.write_all(b"GET /callback?code=gcal-auth-code-123&state=")
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(15)).await;
+        cb.write_all(b"expected-state-token HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+            .await
+            .unwrap();
+        let mut cb_resp = Vec::new();
+        cb.read_to_end(&mut cb_resp).await.unwrap();
+        assert!(String::from_utf8_lossy(&cb_resp).starts_with("HTTP/1.1 200"));
+
+        let code = server.await.unwrap().unwrap();
+        assert_eq!(code, "gcal-auth-code-123");
+    }
 }

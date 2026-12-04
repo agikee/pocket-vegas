@@ -721,12 +721,56 @@ where
 
         if !chosen_mode.is_empty() {
             if chosen_mode == "caldav" {
-                let _ = run_init_calendar(&loc.file, &loc.program).await;
-                availability_summary = "caldav".to_string();
+                match run_init_calendar(&loc.file, &loc.program).await {
+                    Ok(_) => availability_summary = "caldav".to_string(),
+                    Err(err) => {
+                        eprintln!(
+                            "CalDAV setup skipped ({}); falling back to agent mode.",
+                            err.message
+                        );
+                        match meetings
+                            .configure_mode("agent", Some(&detected_tz), None, None)
+                            .await
+                        {
+                            Ok(res) => {
+                                let t = res["timeZone"].as_str().unwrap_or(&detected_tz);
+                                availability_summary =
+                                    format!("agent (fallback after CalDAV error; timeZone: {t})");
+                            }
+                            Err(fb_err) => {
+                                availability_summary = format!("deferred ({})", fb_err.message);
+                            }
+                        }
+                    }
+                }
             } else if chosen_mode == "google-calendar" {
-                let _ =
-                    run_init_google_calendar(&loc.file, None, None, None, Some(&detected_tz)).await;
-                availability_summary = format!("google-calendar (timeZone: {detected_tz})");
+                match run_init_google_calendar(&loc.file, None, None, None, Some(&detected_tz))
+                    .await
+                {
+                    Ok(_) => {
+                        availability_summary = format!("google-calendar (timeZone: {detected_tz})");
+                    }
+                    Err(err) => {
+                        eprintln!(
+                            "Google Calendar setup skipped ({}); falling back to agent mode.",
+                            err.message
+                        );
+                        match meetings
+                            .configure_mode("agent", Some(&detected_tz), None, None)
+                            .await
+                        {
+                            Ok(res) => {
+                                let t = res["timeZone"].as_str().unwrap_or(&detected_tz);
+                                availability_summary = format!(
+                                    "agent (fallback after Google Calendar error; timeZone: {t})"
+                                );
+                            }
+                            Err(fb_err) => {
+                                availability_summary = format!("deferred ({})", fb_err.message);
+                            }
+                        }
+                    }
+                }
             } else {
                 match meetings
                     .configure_mode(&chosen_mode, Some(&detected_tz), None, None)

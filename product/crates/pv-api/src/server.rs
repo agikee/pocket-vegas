@@ -18,7 +18,7 @@ use url::form_urlencoded;
 use crate::account_actions::account_action;
 use crate::admission::{check_invitation, invitation_digest};
 use crate::agent_routes::agent_route;
-use crate::auth::{account, entry, identify};
+use crate::auth::{account, entry, identify, throttle_pool};
 use crate::commands::commands;
 use crate::conversations::{check_room_route, conversation_control, has_room_bearer, room_actor};
 use crate::decision_changes::decision_changes;
@@ -498,7 +498,7 @@ async fn dispatch_inner(
             || pathname.starts_with("/oauth/")
             || pathname == "/mcp")
     {
-        let raw_body = if method == Method::GET {
+        let raw_body = if matches!(method, Method::GET | Method::OPTIONS) {
             vec![]
         } else {
             read_body_limited(req.into_body(), 16384).await?
@@ -844,10 +844,16 @@ async fn dispatch_inner(
     }
 
     // 9. Authenticated & pairing transactional routes
+    if path == "/pair" && method == Method::POST {
+        let pair_key = format!("pair:{remote}");
+        throttle_pool(&state.pool, &[(&pair_key, 30)]).await?;
+    }
     let hdrs = headers.clone();
     let path_owned = path.to_string();
     let method_owned = method_str.to_string();
     let body_owned = body.clone();
+    let logout_revoked = Arc::new(std::sync::Mutex::new(None::<(uuid::Uuid, Option<String>)>));
+    let logout_revoked_tx = logout_revoked.clone();
     let (data, cookies) = transaction(&state.pool, async |db| {
         if path_owned == "/pair" && method_owned == "POST" {
             return Ok((pair(db, &body_owned).await?, vec![]));
@@ -880,7 +886,7 @@ async fn dispatch_inner(
             path_owned.as_str(),
             "/me" | "/me/handle" | "/me/incoming-agent" | "/me/defaults" | "/consent" | "/logout"
         ) {
-            return account(
+            let res = account(
                 db,
                 &who,
                 &path_owned,
@@ -889,7 +895,14 @@ async fn dispatch_inner(
                 &state.origin,
                 &state.notice,
             )
-            .await;
+            .await?;
+            if path_owned == "/logout"
+                && method_owned == "POST"
+                && let Ok(mut guard) = logout_revoked_tx.lock()
+            {
+                *guard = Some((who.owner, who.session.clone()));
+            }
+            return Ok(res);
         }
         if path_owned == "/meetings" || path_owned.starts_with("/meetings/") {
             return Ok((
@@ -1006,6 +1019,12 @@ async fn dispatch_inner(
         Err(Problem::not_found("not_found"))
     })
     .await?;
+
+    if let Ok(mut guard) = logout_revoked.lock()
+        && let Some((owner_id, digest)) = guard.take()
+    {
+        state.events.revoke_session(owner_id, digest);
+    }
 
     Ok(json_response(200, Some(data), &cookies, &[], None))
 }

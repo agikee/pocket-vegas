@@ -265,11 +265,11 @@ fn validate_config(raw: Option<Value>) -> Result<MeetingProfileConfig> {
     if let Some(ref mode) = cfg.mode
         && !matches!(
             mode.as_str(),
-            "agent" | "macos-calendar" | "caldav" | "command"
+            "agent" | "macos-calendar" | "google-calendar" | "caldav" | "command"
         )
     {
         return Err(ConnError::new(
-            "Meeting mode must be agent, macos-calendar, caldav, or command.",
+            "Meeting mode must be agent, macos-calendar, google-calendar, caldav, or command.",
         ));
     }
     let effective = cfg.effective_mode();
@@ -1807,4 +1807,22 @@ pub fn parse_meeting_sentence(sentence: &str) -> Result<ScheduleArgs> {
     Err(ConnError::new(
         "Use “Schedule a meeting for tomorrow at 3 PM with Robin.”",
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validate_config_accepts_google_calendar_mode() {
+        let cfg = validate_config(Some(json!({
+            "timeZone": "UTC",
+            "durationMinutes": 60,
+            "mode": "google-calendar"
+        })))
+        .expect("google-calendar mode should validate");
+        assert_eq!(cfg.effective_mode(), "google-calendar");
+        assert!(!cfg.is_agent_mode());
+        assert!(!cfg.has_booking_adapter());
+    }
 }

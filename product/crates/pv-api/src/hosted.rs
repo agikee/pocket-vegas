@@ -1,9 +1,11 @@
 use std::collections::HashMap;
 use std::net::IpAddr;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use chrono::{DateTime, Utc};
-use http::{HeaderMap, HeaderValue, StatusCode};
-use pv_core::crypto::{digest_hex, random_token, sha256_b64url};
+use http::HeaderMap;
+use pv_core::crypto::{digest_hex, random_token, sha256_b64url, sha256_bytes};
 use pv_core::error::{Problem, Result, ensure};
 use pv_core::input::{current_revision, fields, is_token43, parse_uuid};
 use pv_core::types::Actor;
@@ -19,6 +21,15 @@ use crate::state::AppState;
 
 const ACCESS_SECONDS: u64 = 3600;
 const GRANT_SCOPE: &str = "pocketvegas";
+const AUTHORIZE_INLINE_SCRIPT: &str = "(function(){var i=document.getElementById('pair-input'),b=document.getElementById('toggle-pair'),f=i&&i.form;if(i&&b){b.addEventListener('click',function(){var s=i.type==='password';i.type=s?'text':'password';b.textContent=s?'Hide code':'Show code';b.setAttribute('aria-pressed',String(s));});}if(i&&f){f.addEventListener('submit',function(){i.value=i.value.trim();});}})();";
+
+fn is_allowed_mcp_origin(origin: &str, state_origin: &str) -> bool {
+    origin == state_origin
+        || matches!(
+            origin,
+            "https://chatgpt.com" | "https://claude.ai" | "https://console.anthropic.com"
+        )
+}
 
 struct ResolvedOAuthClient {
     is_dots: bool,
@@ -274,19 +285,29 @@ fn authorization_html(
         (
             "Connect OpenAI Dots · PocketVegas".to_string(),
             "Connect OpenAI Dots".to_string(),
-            "Your dot will be able to use the PocketVegas permissions you selected for this connection.".to_string(),
-            "You’ll return to ChatGPT to finish connecting your dot.".to_string(),
+            "<strong>OpenAI Dots</strong> will be able to use the PocketVegas permissions you selected for this connection.".to_string(),
+            "After authorizing, you’ll return to <strong>chatgpt.com</strong> to finish connecting your dot.".to_string(),
         )
     } else {
-        let intro = match client.client_name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            Some(name) => {
-                let short: String = name.chars().take(64).collect();
+        let trimmed_name = client
+            .client_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| escape_html(&s.chars().take(64).collect::<String>()));
+        let (title, heading, intro) = match trimmed_name {
+            Some(name) => (
+                format!("Connect {name} · PocketVegas"),
+                format!("Connect {name}"),
                 format!(
-                    "<strong>{}</strong> will be able to use the PocketVegas permissions you selected for this connection.",
-                    escape_html(&short)
-                )
-            }
-            None => "This AI agent will be able to use the PocketVegas permissions you selected for this connection.".to_string(),
+                    "<strong>{name}</strong> will be able to use the PocketVegas permissions you selected for this connection."
+                ),
+            ),
+            None => (
+                "Connect your AI agent · PocketVegas".to_string(),
+                "Connect your AI agent".to_string(),
+                "This AI agent will be able to use the PocketVegas permissions you selected for this connection.".to_string(),
+            ),
         };
         let redirect_host = client
             .redirect_uri
@@ -295,17 +316,14 @@ fn authorization_html(
             .and_then(|u| u.host_str().map(str::to_string));
         let return_line = match redirect_host {
             Some(host) => format!(
-                "You’ll return to <strong>{}</strong> to finish connecting.",
+                "After authorizing, you’ll return to <strong>{}</strong> to finish connecting.",
                 escape_html(&host)
             ),
-            None => "You’ll return to your AI app to finish connecting.".to_string(),
+            None => {
+                "After authorizing, you’ll return to your AI app to finish connecting.".to_string()
+            }
         };
-        (
-            "Connect your AI agent · PocketVegas".to_string(),
-            "Connect your AI agent".to_string(),
-            intro,
-            return_line,
-        )
+        (title, heading, intro, return_line)
     };
 
     format!(
@@ -319,12 +337,14 @@ fn authorization_html(
 <p class="authorization-intro">{intro}</p>
 <form class="paper-panel" method="post" action="/oauth/authorize">{hidden}
 {error_block}
-<label class="field">One-time pairing code<input type="password" name="pair" autocomplete="off" autocapitalize="none" spellcheck="false"
-  maxlength="43" minlength="43" required aria-describedby="{describedby}"></label>
+<label class="field">One-time pairing code<input id="pair-input" type="password" name="pair" autocomplete="off" autocapitalize="none" spellcheck="false"
+  required aria-describedby="{describedby}"></label>
+<div class="inline-actions"><button type="button" class="secondary" id="toggle-pair" aria-controls="pair-input" aria-pressed="false">Show code</button></div>
 <p class="note" id="pair-help">Paste the one-time pairing code from Agents in your PocketVegas console. Codes expire after ten minutes.</p>
+<p class="note">Your private questions, calendars, and local files stay on your device.</p>
 <button class="primary" type="submit">Authorize this connection</button>
 <p class="note">{return_line}</p></form>
-<a class="text-button" href="/#agents">Back to Agents</a></main></body></html>"##
+<a class="text-button" href="/#agents" target="_blank" rel="noopener">Back to Agents</a></main><script>{AUTHORIZE_INLINE_SCRIPT}</script></body></html>"##
     )
 }
 
@@ -538,7 +558,7 @@ pub async fn handle_hosted_route(
                 "code_challenge_methods_supported": ["S256"],
                 "token_endpoint_auth_methods_supported": ["none"],
                 "authorization_response_iss_parameter_supported": true,
-                "client_id_metadata_document_supported": true,
+                "client_id_metadata_document_supported": false,
                 "scopes_supported": [GRANT_SCOPE],
             })),
             vec![],
@@ -567,8 +587,9 @@ pub async fn handle_hosted_route(
             .unwrap_or(CHATGPT_CALLBACK)
             .to_string();
         let form_target = redirect_csp_target(&validated_redirect);
+        let script_hash = BASE64_STD.encode(sha256_bytes(AUTHORIZE_INLINE_SCRIPT.as_bytes()));
         let csp = format!(
-            "default-src 'none'; style-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self' {form_target}"
+            "default-src 'none'; script-src 'sha256-{script_hash}'; style-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self' {form_target}"
         );
         if method == "GET" {
             return Ok(HostedResponse::Html(
@@ -584,11 +605,15 @@ pub async fn handle_hosted_route(
         let same_origin_ok = origin_hdr == Some(state.origin.as_str())
             || (matches!(origin_hdr, None | Some("null")) && fetch_site == Some("same-origin"));
         ensure(same_origin_ok, 403, "origin_required")?;
+
+        let auth_throttle_key = format!("oauth-auth:{remote}");
+        throttle_pool(&state.pool, &[(&auth_throttle_key, 30)]).await?;
+
         let accepts_html = headers
             .get(http::header::ACCEPT)
             .and_then(|v| v.to_str().ok())
             .is_some_and(|a| a.contains("text/html"));
-        let pair = params.get("pair").map(String::as_str).unwrap_or("");
+        let pair = params.get("pair").map(|s| s.trim()).unwrap_or("");
         if !is_token43(pair) {
             if accepts_html {
                 return Ok(HostedResponse::Html(
@@ -607,13 +632,18 @@ pub async fn handle_hosted_route(
         let cid_owned = client_id.to_string();
         let res_owned = resource.clone();
         let redir_owned = validated_redirect.clone();
+        let required_host = if resolved.is_dots {
+            "dots"
+        } else {
+            "remote-mcp"
+        };
         let accepted = transaction(&state.pool, async |db| {
             let a = db
                 .query_opt(
                     "UPDATE pv.agents SET pairing_hash=NULL,pairing_until=NULL,revision=revision+1 \
-                     WHERE host IN ('dots','remote-mcp') AND revoked_at IS NULL AND pairing_hash=$1 \
+                     WHERE host=$2 AND revoked_at IS NULL AND pairing_hash=$1 \
                      AND pairing_until>clock_timestamp() RETURNING id",
-                    &[&pair_hash],
+                    &[&pair_hash, &required_host],
                 )
                 .await
                 .map_err(map_db_err)?;
@@ -659,6 +689,8 @@ pub async fn handle_hosted_route(
 
     if path == "/oauth/token" {
         ensure(method == "POST", 405, "method")?;
+        let tok_throttle_key = format!("oauth-tok:{remote}");
+        throttle_pool(&state.pool, &[(&tok_throttle_key, 60)]).await?;
         let p = parse_form_bytes(headers, raw_body)?;
         let client_id = p.get("client_id").map(String::as_str).unwrap_or("");
         ensure(
@@ -781,42 +813,55 @@ pub async fn handle_hosted_route(
         return Ok(HostedResponse::NotHandled);
     }
 
-    ensure(method == "POST", 405, "method")?;
-    if let Some(org) = headers
+    let req_origin = headers
         .get(http::header::ORIGIN)
-        .and_then(|v| v.to_str().ok())
-    {
+        .and_then(|v| v.to_str().ok());
+    if let Some(org) = req_origin {
         ensure(
-            org == state.origin
-                || matches!(
-                    org,
-                    "https://chatgpt.com" | "https://claude.ai" | "https://console.anthropic.com"
-                ),
+            is_allowed_mcp_origin(org, &state.origin),
             403,
             "origin_required",
         )?;
     }
 
+    let mut cors_headers: Vec<(http::header::HeaderName, String)> = Vec::new();
+    if let Some(org) = req_origin {
+        cors_headers.push((http::header::ACCESS_CONTROL_ALLOW_ORIGIN, org.to_string()));
+        cors_headers.push((http::header::VARY, "Origin".to_string()));
+    }
+
+    if method == "OPTIONS" {
+        cors_headers.push((
+            http::header::ACCESS_CONTROL_ALLOW_METHODS,
+            "POST, OPTIONS".to_string(),
+        ));
+        cors_headers.push((
+            http::header::ACCESS_CONTROL_ALLOW_HEADERS,
+            "Authorization, Content-Type, Accept, MCP-Protocol-Version, Mcp-Session-Id".to_string(),
+        ));
+        cors_headers.push((http::header::ACCESS_CONTROL_MAX_AGE, "600".to_string()));
+        return Ok(HostedResponse::Json(204, None, cors_headers));
+    }
+
+    ensure(method == "POST", 405, "method")?;
+
     let www_auth = format!(
         "Bearer resource_metadata=\"{}/.well-known/oauth-protected-resource/mcp\"",
         state.origin
     );
-    let auth_check = {
-        let hdrs = headers.clone();
-        transaction(&state.pool, async |db| {
-            hosted_actor(db, &hdrs, &state.origin).await
-        })
-        .await
-    };
-    if let Err(err) = auth_check {
-        if err.status == 401 {
-            return Ok(HostedResponse::Json(
-                401,
-                Some(json!({ "error": err.code })),
-                vec![(http::header::WWW_AUTHENTICATE, www_auth)],
-            ));
-        }
-        return Err(err);
+    let has_bearer = headers
+        .get(http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|raw| raw.strip_prefix("Bearer "))
+        .is_some_and(is_token43);
+    if !has_bearer {
+        let mut hdrs = cors_headers;
+        hdrs.push((http::header::WWW_AUTHENTICATE, www_auth));
+        return Ok(HostedResponse::Json(
+            401,
+            Some(json!({ "error": "unauthenticated" })),
+            hdrs,
+        ));
     }
 
     let ct = headers
@@ -824,18 +869,33 @@ pub async fn handle_hosted_route(
         .and_then(|v| v.to_str().ok())
         .and_then(|s| s.split(';').next())
         .unwrap_or("");
-    ensure(ct == "application/json", 415, "json_required")?;
-    ensure(raw_body.len() <= 16384, 413, "body_too_large")?;
-    let body: Value =
-        serde_json::from_slice(raw_body).map_err(|_| Problem::bad_request("invalid_json"))?;
+    let parsed_body: Result<Value> = if ct != "application/json" {
+        Err(Problem::new(415, "json_required"))
+    } else if raw_body.len() > 16384 {
+        Err(Problem::new(413, "body_too_large"))
+    } else {
+        serde_json::from_slice(raw_body).map_err(|_| Problem::bad_request("invalid_json"))
+    };
 
     let hdrs = headers.clone();
-    let (status, resp_body) = transaction(&state.pool, async |db| {
+    let tx_res = transaction(&state.pool, async |db| {
         let actor = hosted_actor(db, &hdrs, &state.origin).await?;
+        let body = parsed_body.clone()?;
         Ok(handle_hosted_mcp(db, &actor, &body, state.timing, &state.notice).await)
     })
-    .await?;
+    .await;
 
-    let _ = (StatusCode::OK, HeaderValue::from_static("ok"));
-    Ok(HostedResponse::Json(status, resp_body, vec![]))
+    match tx_res {
+        Ok((status, resp_body)) => Ok(HostedResponse::Json(status, resp_body, cors_headers)),
+        Err(err) if err.status == 401 => {
+            let mut resp_hdrs = cors_headers;
+            resp_hdrs.push((http::header::WWW_AUTHENTICATE, www_auth));
+            Ok(HostedResponse::Json(
+                401,
+                Some(json!({ "error": err.code })),
+                resp_hdrs,
+            ))
+        }
+        Err(err) => Err(err),
+    }
 }
