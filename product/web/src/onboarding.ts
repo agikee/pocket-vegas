@@ -392,7 +392,7 @@ function manualLocalCommand(a: Agent): string {
 
 function hostReassure(host: string): string {
   if (host === 'claude-desktop' || host === 'claude-code') {
-    return 'One command installs the verified binary, registers MCP, and sets up availability—no manual config editing or claude.ai connector needed.';
+    return 'One command installs the verified binary, registers MCP, and sets up availability with no manual config editing or claude.ai connector needed.';
   }
   if (host === 'generic') {
     return 'Install and pair once, then paste the standard mcpServers block into Zed, OpenCode, Continue, Cline, or any local MCP host.';
@@ -400,7 +400,7 @@ function hostReassure(host: string): string {
   return (
     'One command installs the verified binary, registers MCP for ' +
     hostName(host) +
-    ', and sets up availability—no manual JSON editing needed.'
+    ', and sets up availability with no manual JSON editing needed.'
   );
 }
 
@@ -636,7 +636,7 @@ function remoteMcpPairSteps(a: Agent, secret?: string, idPrefix = 'pair'): strin
   const linked = a.state === 'linked' || Boolean(secret);
   const verified = a.state === 'linked' && Boolean(a.verifiedAt);
   const step1State = linked ? 'done' : 'active';
-  const step2State = linked ? 'done' : 'active';
+  const step2State = linked ? 'done' : 'upcoming';
   const step3State = verified ? 'done' : linked ? 'active' : 'upcoming';
   const stepMark = (num: number, state: string): string =>
     '<span class="step-mark" aria-hidden="true">' + (state === 'done' ? icon('check') : String(num)) + '</span>';
@@ -647,7 +647,7 @@ function remoteMcpPairSteps(a: Agent, secret?: string, idPrefix = 'pair'): strin
     '><summary>Option B · Use a scoped Bearer token instead</summary>' +
     (secret
       ? tokenField(secret) +
-        '<p class="note">Send as <code>Authorization: Bearer &lt;token&gt;</code>. Copy it now—it won’t be shown again.</p>'
+        '<p class="note">Send as <code>Authorization: Bearer &lt;token&gt;</code>. Copy it now, because it will not be shown again.</p>'
       : '<p class="note">For n8n, LangChain, scripts, or clients that take an <code>Authorization: Bearer</code> header instead of OAuth. Revocable anytime by disconnecting this agent.</p>' +
         '<button type="button" class="secondary" data-issue-token="' +
         h(a.id) +
@@ -657,14 +657,14 @@ function remoteMcpPairSteps(a: Agent, secret?: string, idPrefix = 'pair'): strin
   return (
     '<p class="note setup-reassure">Connect any remote MCP client over HTTPS using OAuth 2.1 (PKCE + Dynamic Client Registration) or a revocable 90-day Bearer token.</p>' +
     '<ol class="pair-steps">' +
-    '<li class="pair-step" data-step-state="' +
+    '<li class="pair-step" data-pair-step="1" data-step-state="' +
     step1State +
     '">' +
     stepMark(1, step1State) +
     '<div class="step-body"><strong class="step-title">Add the PocketVegas MCP server URL</strong>' +
     valueField('MCP server URL', location.origin + '/mcp') +
     '<p class="note">Paste this URL into Claude.ai (Settings → Integrations), ChatGPT Custom MCP, Cursor/VS Code remote MCP, n8n, or your agent framework.</p></div></li>' +
-    '<li class="pair-step" data-step-state="' +
+    '<li class="pair-step" data-pair-step="2" data-step-state="' +
     step2State +
     '">' +
     stepMark(2, step2State) +
@@ -676,7 +676,7 @@ function remoteMcpPairSteps(a: Agent, secret?: string, idPrefix = 'pair'): strin
         '<p class="note">Choose OAuth in your AI app. When it opens PocketVegas, paste this code (expires in 10 minutes).</p></div>') +
     bearerBlock +
     '</div></li>' +
-    '<li class="pair-step" data-step-state="' +
+    '<li class="pair-step" data-pair-step="3" data-step-state="' +
     step3State +
     '">' +
     stepMark(3, step3State) +

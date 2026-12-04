@@ -102,7 +102,7 @@ function agentPanel(s: SignedInState): string {
         '</div></form>'
       : empty(
           'Link a local agent',
-          'The console sends instructions to a local connector. In Dots or Muse, ask the hosted agent directly. ',
+          'The console sends instructions to a local connector. In remote MCP apps such as Claude.ai, ChatGPT, or Meta Muse, ask your agent directly.',
           link('Link an agent', 'agents/link'),
         )) +
     '<div id="chat-result" role="status"></div></section><aside class="side"><h2 class="panel-title">Starting a decision?</h2><p class="note">Ask in your agent’s own app. Your agent can use your private information there and send the options you approve.</p></aside></div>'

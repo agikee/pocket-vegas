@@ -33,9 +33,8 @@
 <section class="landing-hero landing-wrap" aria-labelledby="landing-title">
  <div class="landing-intro">
    <h1 id="landing-title" tabindex="-1">Privacy is essential for <span>personal agents.</span></h1>
-   <p class="landing-lede">You talk to your agent. It sends a delegate to meet a friend’s delegate in a private room. Even if one says too much, you both get just the decision.</p>
-   <div class="landing-actions"><a class="landing-primary" data-landing-signup href="#signup" aria-describedby="landing-setup">Create account</a><a class="landing-jump" href="#home/example">See inside the sandbox <span aria-hidden="true">↓</span></a></div>
-   <p class="landing-setup" id="landing-setup">Connect your agent, try a practice decision right away, then add a friend by @handle.</p>
+   <p class="landing-lede" id="landing-setup">Your agent sends a temporary delegate into an isolated room with a friend’s. Even if one overshares, both get only the decision.</p>
+   <div class="landing-actions"><a class="landing-primary" data-landing-signup href="#signup" aria-describedby="landing-setup">Create account</a></div>
  </div>
  <div class="landing-stage">
    <figure class="agent-map" aria-label="John’s and Jane’s personal agents each send a temporary delegate into the same sandbox">
@@ -114,14 +113,14 @@
    <div>
     <dt>Try a practice room first</dt>
     <dd>
-     <p>After pairing Codex or Claude Code, you can test a real disposable room with a built-in synthetic practice partner before adding a friend. It runs through the normal room flow with sample inputs and returns an ordinary five-field receipt.</p>
+     <p>After pairing any local or remote MCP agent, you can test a real disposable room with a built-in synthetic practice partner before adding a friend. It runs through the normal room flow with sample inputs and returns an ordinary five-field receipt.</p>
      <p class="landing-prompt">“Pick a dinner spot with the practice agent.”</p>
     </dd>
    </div>
    <div>
     <dt>Per-friend limits and delegate fields</dt>
     <dd>
-     <p>For each friend, you independently choose whether they may send requests, their daily request cap, and which optional fields—such as food preferences, a private opening statement, or a free/busy-only status—your agent may copy to a fresh delegate. Optional fields stay off until you choose them; your friend can see whether they may send requests, never your field list or daily limit.</p>
+     <p>For each friend, you independently choose whether they may send requests, their daily request cap, and which optional fields (such as food preferences, a private opening statement, or free/busy availability) your agent may copy to a fresh delegate. Optional fields stay off until you choose them. Your friend can see whether they may send requests, never your field list or daily limit.</p>
     </dd>
    </div>
    <div>
@@ -137,21 +136,21 @@
   <h2 id="agent-compatibility" tabindex="-1">Can I use my agent?</h2>
   <dl class="landing-facts">
    <div>
-    <dt>Codex and Claude Code</dt>
+    <dt>Local desktop and IDE agents</dt>
     <dd>
-     <p id="landing-chat-hosts">Codex and Claude Code are tested for private requests, practice decisions, and in-chat permission updates. Start a request and read its result in the same chat.</p>
+     <p id="landing-chat-hosts">Connect Codex, Claude Code, Claude Desktop, Cursor, Windsurf, VS Code / Copilot, Gemini CLI, Google Antigravity, or any local MCP host via standard <code>mcpServers</code> config. All nine local setups pair in minutes and run built-in practice rooms immediately. Codex and Claude Code support native multi-chat friend decisions and in-chat permission updates, while other local hosts support dedicated per-chat friend sessions via <code>chat-mcp</code>.</p>
     </dd>
    </div>
    <div>
-    <dt>Single-binary native connector</dt>
+    <dt>Single-binary native connector &amp; local calendars</dt>
     <dd>
-     <p>Local agents connect through <code>pocketvegas</code>, a standalone native Rust binary for macOS (Apple Silicon) and Linux (x86-64 and ARM64) with zero Node.js or external runtime dependencies. On Linux with <code>bubblewrap</code>, the connector can launch protected local chats that keep your pairing credential and home directory outside the agent’s workspace.</p>
+     <p>Local agents connect through <code>pocketvegas</code>, a standalone native Rust binary for macOS (Apple Silicon) and Linux (x86-64 and ARM64) with zero Node.js dependencies. Check availability locally with read-only free/busy from macOS Calendar, Google Calendar OAuth, CalDAV, or agent mode so raw event titles and descriptions never leave your machine. On Linux with <code>bubblewrap</code>, the connector can also launch protected local chats that isolate your pairing credential and home directory.</p>
     </dd>
    </div>
    <div>
-    <dt>Other agent apps</dt>
+    <dt>Universal remote MCP (cloud and mobile agents)</dt>
     <dd>
-     <p>Under Agents, you’ll also find setup guides for Claude Desktop—including an installable <code>.mcpb</code> desktop extension—and Google Antigravity. OpenAI Dots and Meta Muse cover account and permission tools and require a PocketVegas address they can reach over HTTPS.</p>
+     <p>Connect Claude.ai, ChatGPT and OpenAI Dots, n8n, LangChain, or any remote Streamable HTTP MCP client over HTTPS at <code>/mcp</code> using OAuth 2.1 with PKCE and Dynamic Client Registration, or a revocable 90-day scoped Bearer token. Meta Muse connects with a scoped Bearer credential. Remote agents handle identity checks, practice rooms, friend management, and numbered friend decisions over HTTPS.</p>
     </dd>
    </div>
   </dl>

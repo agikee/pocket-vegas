@@ -372,7 +372,7 @@ function resultGuide(r: Receipt): string {
   const prompt = 'What was the outcome of my request with ' + r.friend + '?';
   return (
     '<section class="result-guide"><h2 class="section-title">Understand this result</h2>' +
-    '<p>Return to the chat that handled this request—your agent holds what this option means.</p>' +
+    '<p>Return to the chat that handled this request. Your agent holds what this option means.</p>' +
     '<div class="prompt-line"><span id="result-prompt" tabindex="-1"><span class="prompt-question">' +
     h(prompt) +
     '</span></span><button type="button" class="secondary" data-copy-setup="result-prompt" data-proposal="' +
@@ -400,7 +400,7 @@ function setupChecklist(s: SignedInState, compact: boolean): string {
       ? '<p class="note">' +
         (pendingAgent
           ? 'Finish pairing ' + h(pendingAgent.name) + ' and run the connection check.'
-          : 'Pair a local agent (Claude, Codex, Cursor, VS Code, Gemini CLI) or connect a remote MCP agent.') +
+          : 'Pair a local agent (Codex, Claude, Cursor, Windsurf, VS Code, Gemini CLI, Antigravity) or connect a remote MCP agent.') +
         '</p>' +
         (pendingAgent
           ? link('Finish connecting ' + pendingAgent.name, 'agent/' + pendingAgent.id, ctaClass)
@@ -428,7 +428,7 @@ function setupChecklist(s: SignedInState, compact: boolean): string {
             h(practiceAgent.name) +
             ' in chat. A synthetic partner returns a real five-field receipt.</p>' +
             '<div class="prompt-line"><span id="next-prompt" tabindex="-1">Pick a dinner spot with the practice agent.</span><button type="button" class="secondary" data-copy-setup="next-prompt">Copy prompt</button></div>'
-        : '<p class="note">Muse handles identity and friend settings. To try a practice room, link any local or remote MCP agent—or skip ahead and add a friend.</p>' +
+        : '<p class="note">Muse handles identity and friend settings. To try a practice room, link any local or remote MCP agent, or skip ahead and add a friend.</p>' +
           '<div class="step-actions">' +
           link('Link a practice-ready agent', 'agents/link', ctaClass) +
           link('Add a friend', 'friends', 'text-button') +
@@ -551,8 +551,8 @@ export function friendsPage(s: SignedInState): string {
               ) +
               '<p class="note incoming-default-note">' +
               (defaultInvite
-                ? 'Uses your default sharing rules—you can restrict any friend anytime.'
-                : 'Defaults to off per your sharing rules in Settings—check to allow this friend.') +
+                ? 'Uses your default sharing rules. You can restrict any friend anytime.'
+                : 'Defaults to off per your sharing rules in Settings. Check to allow this friend.') +
               '</p>' +
               '<div class="inline-actions"><button class="primary" data-decision="accepted" data-id="' +
               h(f.id) +
@@ -712,7 +712,7 @@ function profileEditor(s: SignedInState, friend: Friend): string {
     (inheritsDefault
       ? 'Inherits your default rules from <a href="#settings">Settings</a>. Uncheck any field to restrict ' +
         h(peer) +
-        '—they never see your field list or daily limit.'
+        '. They never see your field list or daily limit.'
       : 'Custom restrictions apply to new rooms with ' +
         h(peer) +
         ' until changed or reset. ' +

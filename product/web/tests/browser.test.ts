@@ -4,7 +4,49 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import test from 'node:test';
 import { chromium, type Page } from 'playwright';
+import { pairingBody } from '../src/onboarding.ts';
 import { binPath, issueSignupInvite, linkConnectorDevice, spawnPocketVegas, startStack } from './harness.ts';
+
+async function assertDesignInvariants(page: Page, label: string, scope = 'main'): Promise<void> {
+  const result = await page.evaluate((sel) => {
+    const root = document.querySelector(sel) ?? document.body;
+    const minViolations: Array<{ tag: string; cls: string; size: number; text: string }> = [];
+    const emDashHits: string[] = [];
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    let node: Node | null;
+    while ((node = walker.nextNode())) {
+      const txt = (node.textContent ?? '').trim();
+      if (!txt) continue;
+      const el = node.parentElement;
+      if (!el) continue;
+      if (el.closest('[hidden], .sr-only, .icons, script, style')) continue;
+      const style = getComputedStyle(el);
+      if (style.display === 'none' || style.visibility === 'hidden') continue;
+      const rect = el.getBoundingClientRect();
+      if (rect.width === 0 && rect.height === 0) continue;
+      const size = Number.parseFloat(style.fontSize);
+      if (size < 13) {
+        minViolations.push({
+          tag: el.tagName.toLowerCase(),
+          cls: el.className.toString().slice(0, 40),
+          size,
+          text: txt.slice(0, 40),
+        });
+      }
+      if (txt.includes('—') && !el.classList.contains('matrix-dash')) {
+        emDashHits.push(txt.slice(0, 80));
+      }
+    }
+    return {
+      overflow: document.documentElement.scrollWidth > window.innerWidth,
+      minViolations,
+      emDashHits,
+    };
+  }, scope);
+  assert.equal(result.overflow, false, `Horizontal overflow on ${label}`);
+  assert.deepEqual(result.minViolations, [], `Sub-13px text found on ${label}`);
+  assert.deepEqual(result.emDashHits, [], `Em-dash found in customer copy on ${label}`);
+}
 
 async function register(page: Page, origin: string, name: string): Promise<{ email: string; password: string }> {
   const email = `${randomUUID()}@example.invalid`;
@@ -87,11 +129,29 @@ test('landing walkthrough, two owners, native connector pairing, commands, deleg
   await a.getByRole('heading', { name: 'First decision and permissions' }).waitFor();
   await a.getByRole('heading', { name: 'Can I use my agent?' }).waitFor();
   await a.getByRole('heading', { name: 'Privacy and processing' }).waitFor();
-  const desktopOverflow = await a.evaluate(
-    () => document.documentElement.scrollWidth > window.innerWidth,
-  );
-  assert.equal(desktopOverflow, false, 'Landing page must not overflow horizontally at 1440px');
+  await assertDesignInvariants(a, 'landing-1440');
+  const landingChecks = await a.evaluate(() => {
+    const header = document.querySelector<HTMLElement>('.topbar');
+    const setup = document.querySelector<HTMLElement>('#landing-setup');
+    const heroCtas = document.querySelectorAll('.landing-hero .landing-primary').length;
+    const heroLinks = document.querySelectorAll('.landing-hero .landing-actions a').length;
+    const words = (setup?.textContent ?? '').trim().split(/\s+/).filter(Boolean).length;
+    return {
+      borderBottom: header ? getComputedStyle(header).borderBottomWidth : '',
+      words,
+      heroCtas,
+      heroLinks,
+    };
+  });
+  assert.equal(landingChecks.borderBottom, '0px', 'Landing header must be borderless');
+  assert.ok(landingChecks.words > 0 && landingChecks.words <= 25, `Hero copy exceeded 25 words: ${landingChecks.words}`);
+  assert.equal(landingChecks.heroCtas, 1, 'Hero must have exactly one primary CTA');
+  assert.equal(landingChecks.heroLinks, 1, 'Hero actions must not add a competing secondary link');
   if (process.env.PV_CAPTURE_SCREENSHOT_DIR) {
+    await a.screenshot({
+      path: join(process.env.PV_CAPTURE_SCREENSHOT_DIR, 'landing-1440-top.png'),
+      fullPage: false,
+    });
     await a.screenshot({
       path: join(process.env.PV_CAPTURE_SCREENSHOT_DIR, 'landing-1440.png'),
       fullPage: true,
@@ -102,14 +162,18 @@ test('landing walkthrough, two owners, native connector pairing, commands, deleg
   await a.getByRole('button', { name: 'Next room', exact: true }).click();
   await a.getByText('prior messages', { exact: true }).waitFor();
 
-  // Check 320px narrow phone landing layout for zero horizontal overflow
-  await b.setViewportSize({ width: 320, height: 680 });
+  // Check 390px and 320px phone landing layouts for zero horizontal overflow & >= 13px text
   await b.goto(stack.origin);
   await b.getByRole('heading', { name: /Privacy is essential/ }).waitFor();
-  const phoneOverflow = await b.evaluate(
-    () => document.documentElement.scrollWidth > window.innerWidth,
-  );
-  assert.equal(phoneOverflow, false, 'Landing page must not overflow horizontally at 320px');
+  await assertDesignInvariants(b, 'landing-390');
+  if (process.env.PV_CAPTURE_SCREENSHOT_DIR) {
+    await b.screenshot({
+      path: join(process.env.PV_CAPTURE_SCREENSHOT_DIR, 'landing-390.png'),
+      fullPage: true,
+    });
+  }
+  await b.setViewportSize({ width: 320, height: 680 });
+  await assertDesignInvariants(b, 'landing-320');
   if (process.env.PV_CAPTURE_SCREENSHOT_DIR) {
     await b.screenshot({
       path: join(process.env.PV_CAPTURE_SCREENSHOT_DIR, 'landing-320.png'),
@@ -117,6 +181,22 @@ test('landing walkthrough, two owners, native connector pairing, commands, deleg
     });
   }
   await b.setViewportSize({ width: 390, height: 844 });
+
+  // Verify Signup preserves single unchecked Terms & Privacy checkbox + visible .entry-aside on mobile
+  await b.locator('.landing-primary').click();
+  await b.getByRole('heading', { name: 'Create your account' }).waitFor();
+  assert.equal(await b.locator('#signup-agreement').isChecked(), false);
+  assert.equal(await b.locator('input[name="consent"]').count(), 0, 'Signup must not render separate processor radios');
+  assert.equal(await b.locator('.entry-aside').isVisible(), true, 'Mobile signup must keep privacy aside visible');
+  await assertDesignInvariants(b, 'signup-390');
+  const signupInputSize = await b.locator('.entry-form input[name="email"]').evaluate((el) => Number.parseFloat(getComputedStyle(el).fontSize));
+  assert.ok(signupInputSize >= 16, `Signup input font-size must be >= 16px on mobile, got ${signupInputSize}`);
+  if (process.env.PV_CAPTURE_SCREENSHOT_DIR) {
+    await b.screenshot({
+      path: join(process.env.PV_CAPTURE_SCREENSHOT_DIR, 'signup-390.png'),
+      fullPage: true,
+    });
+  }
 
   // Verify HTTP HEAD support on connector download & static assets
   const headConn = await fetch(stack.origin + '/connect/pocketvegas', { method: 'HEAD' });
@@ -406,6 +486,12 @@ test('signed-in usability polish: checklist, invite deep link, delegate matrix, 
   await a.getByRole('heading', { name: 'Connection verified' }).waitFor({ timeout: 5000 });
   assert.equal(await a.locator('.readiness-bar .readiness-chip[data-ready="ok"]').first().textContent(), 'MCP verified');
   assert.match((await a.locator('.readiness-bar').textContent()) ?? '', /Receiving requests/);
+  const chipBorder = await a
+    .locator('.readiness-bar .readiness-chip')
+    .first()
+    .evaluate((el) => getComputedStyle(el).borderTopWidth);
+  assert.equal(chipBorder, '0px', '.readiness-chip must be unboxed typographic status');
+  await assertDesignInvariants(a, 'agent-manage-1440');
   await capture(a, 'agent-manage-1440');
   await a.setViewportSize({ width: 390, height: 844 });
   await capture(a, 'agent-manage-390');
@@ -485,6 +571,11 @@ test('signed-in usability polish: checklist, invite deep link, delegate matrix, 
     await a.locator('.delegate-header .state-label').textContent(),
     'Using default rules',
   );
+  const stateLabelBorder = await a
+    .locator('.delegate-header .state-label')
+    .evaluate((el) => getComputedStyle(el).borderTopWidth);
+  assert.equal(stateLabelBorder, '0px', '.state-label must be unboxed typographic status');
+  await assertDesignInvariants(a, 'friend-default-1440');
   assert.equal(await a.locator('[data-reset-friend-profile]').count(), 0);
   assert.match(
     (await a.locator('[data-profile-summary]').textContent()) ?? '',
@@ -632,6 +723,31 @@ test('signed-in usability polish: checklist, invite deep link, delegate matrix, 
   await b.getByLabel('Agent app').selectOption('claude-desktop');
   await b.getByRole('button', { name: 'Create pairing code' }).click();
   await b.getByRole('dialog').waitFor();
+  // Verify mobile tap targets (>= 44px) and pairing input font-size (>= 16px)
+  const mobileMetrics = await b.evaluate(() => {
+    const navHeights = [...document.querySelectorAll<HTMLElement>('.nav a')].map((a) => ({
+      text: a.textContent?.trim() ?? '',
+      h: Math.round(a.getBoundingClientRect().height),
+      visible: getComputedStyle(a).display !== 'none',
+    }));
+    const closeBtn = document.querySelector<HTMLElement>('dialog .close');
+    const copyCmdBtn = document.querySelector<HTMLElement>('dialog .command-label .text-button');
+    const pairInput = document.querySelector<HTMLElement>('dialog .connect-copy input');
+    return {
+      navHeights,
+      closeH: closeBtn ? Math.round(closeBtn.getBoundingClientRect().height) : 0,
+      copyCmdH: copyCmdBtn ? Math.round(copyCmdBtn.getBoundingClientRect().height) : 0,
+      pairInputSize: pairInput ? Number.parseFloat(getComputedStyle(pairInput).fontSize) : 0,
+    };
+  });
+  for (const item of mobileMetrics.navHeights) {
+    assert.equal(item.visible, true, `Mobile nav link ${item.text} must stay visible at 390px`);
+    assert.ok(item.h >= 44, `Mobile nav link ${item.text} height must be >= 44px, got ${item.h}`);
+  }
+  assert.ok(mobileMetrics.closeH >= 44, `Dialog close height must be >= 44px, got ${mobileMetrics.closeH}`);
+  assert.ok(mobileMetrics.copyCmdH >= 44, `Copy command button height must be >= 44px, got ${mobileMetrics.copyCmdH}`);
+  assert.ok(mobileMetrics.pairInputSize >= 16, `Pairing input font-size must be >= 16px, got ${mobileMetrics.pairInputSize}`);
+  await assertDesignInvariants(b, 'agents-pairing-390', 'dialog');
   await capture(b, 'agents-pairing-390');
   await b.setViewportSize({ width: 320, height: 680 });
   await capture(b, 'agents-pairing-320');
@@ -731,4 +847,36 @@ test('signed-in usability polish: checklist, invite deep link, delegate matrix, 
   await museCtx.close();
 
   assert.equal(pageErrors.length, 0, `Unexpected page errors: ${pageErrors.join('; ')}`);
+});
+
+test('remoteMcpPairSteps keeps only Step 1 active initially and contains zero em-dashes', () => {
+  const prevLocation = globalThis.location;
+  Object.defineProperty(globalThis, 'location', {
+    configurable: true,
+    value: { origin: 'https://pocketvegas.dev', hostname: 'pocketvegas.dev', protocol: 'https:' },
+  });
+  try {
+    const html = pairingBody(
+      {
+        id: '00000000-0000-0000-0000-000000000001',
+        name: 'Claude Web',
+        host: 'remote-mcp',
+        state: 'pending',
+        scopes: ['friends', 'requests', 'receipts'],
+        accessFriend: null,
+        accessFields: [],
+        verifiedAt: null,
+        revision: 1,
+        pairingCode: 'a'.repeat(43),
+      },
+      undefined,
+      false,
+    );
+    assert.match(html, /data-pair-step="1" data-step-state="active"/);
+    assert.match(html, /data-pair-step="2" data-step-state="upcoming"/);
+    assert.match(html, /data-pair-step="3" data-step-state="upcoming"/);
+    assert.equal(html.includes('—'), false, 'Remote MCP pairing markup must not contain em-dashes');
+  } finally {
+    Object.defineProperty(globalThis, 'location', { configurable: true, value: prevLocation });
+  }
 });

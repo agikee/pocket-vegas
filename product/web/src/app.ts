@@ -1499,6 +1499,17 @@ document.addEventListener('click', async (event) => {
           }, 2200),
         );
         announce('Copied to clipboard.');
+        if (el.dataset.copySetup === 'setup-mcp-server-url') {
+          const list = el.closest('.pair-steps');
+          const step1 = list?.querySelector<HTMLElement>('[data-pair-step="1"]');
+          const step2 = list?.querySelector<HTMLElement>('[data-pair-step="2"]');
+          if (step1?.dataset.stepState === 'active' && step2?.dataset.stepState === 'upcoming') {
+            step1.dataset.stepState = 'done';
+            const mark = step1.querySelector<HTMLElement>('.step-mark');
+            if (mark) mark.innerHTML = icon('check');
+            step2.dataset.stepState = 'active';
+          }
+        }
       } catch {
         if (reference && !input.querySelector('.manual-reference')) {
           const detail = document.createElement('span');

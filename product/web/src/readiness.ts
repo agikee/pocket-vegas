@@ -117,7 +117,7 @@ export function ownerNextAction(state: AppState, intent: 'auto' | 'friend' = 'au
       'Connect a practice chat',
       agent.name +
         available +
-        ' Connect Claude Code, Claude Desktop, Codex, Antigravity, or OpenAI Dots to try a practice decision.',
+        ' Connect any local MCP agent (Codex, Claude Code, Claude Desktop, Cursor, Windsurf, VS Code, Gemini CLI, Antigravity) or a remote MCP agent to try a practice decision.',
       'Link an agent',
       'agents/link',
       agent,
