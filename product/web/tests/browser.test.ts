@@ -147,6 +147,21 @@ test('landing walkthrough, two owners, native connector pairing, commands, deleg
   assert.ok(landingChecks.words > 0 && landingChecks.words <= 25, `Hero copy exceeded 25 words: ${landingChecks.words}`);
   assert.equal(landingChecks.heroCtas, 1, 'Hero must have exactly one primary CTA');
   assert.equal(landingChecks.heroLinks, 1, 'Hero actions must not add a competing secondary link');
+  // Verify play bar is removed and sandbox auto-advances without stealing focus or shifting layout
+  assert.equal(await a.locator('[data-play]').count(), 0, 'Play button must be removed');
+  assert.equal(await a.locator('.sandbox-controls').count(), 0, 'Bottom sandbox controls bar must be removed');
+  const initialSandboxHeight = await a
+    .locator('pv-sandbox-example')
+    .evaluate((el) => Math.round(el.getBoundingClientRect().height));
+  await a.locator('.landing-primary').focus();
+  await a.locator('pv-sandbox-example[data-step="2"]').waitFor({ timeout: 5000 });
+  assert.equal(
+    await a.evaluate(() => document.activeElement?.classList.contains('landing-primary') ?? false),
+    true,
+    'Auto-advancing sandbox must never steal keyboard focus',
+  );
+  // Wait for auto-progression through all 4 turns and into Both receipts with zero layout shift
+  await a.locator('pv-sandbox-example[data-step="4"]').waitFor({ timeout: 8000 });
   if (process.env.PV_CAPTURE_SCREENSHOT_DIR) {
     await a.screenshot({
       path: join(process.env.PV_CAPTURE_SCREENSHOT_DIR, 'landing-1440-top.png'),
@@ -157,14 +172,45 @@ test('landing walkthrough, two owners, native connector pairing, commands, deleg
       fullPage: true,
     });
   }
-  await a.getByRole('button', { name: 'Both receipts' }).click();
+  await a.locator('pv-sandbox-example[data-active-view="receipt"]').waitFor({ timeout: 5000 });
   await a.getByText('Room closed · Dialogue discarded').waitFor();
+  const receiptSandboxHeight = await a
+    .locator('pv-sandbox-example')
+    .evaluate((el) => Math.round(el.getBoundingClientRect().height));
+  assert.equal(
+    receiptSandboxHeight,
+    initialSandboxHeight,
+    'Auto-cycling to Both receipts must not shift sandbox height',
+  );
+  if (process.env.PV_CAPTURE_SCREENSHOT_DIR) {
+    await a.screenshot({
+      path: join(process.env.PV_CAPTURE_SCREENSHOT_DIR, 'landing-1440-receipts.png'),
+      fullPage: false,
+    });
+  }
+  // Manual tab clicks still work cleanly and keep height steady
   await a.getByRole('button', { name: 'Next room', exact: true }).click();
   await a.getByText('prior messages', { exact: true }).waitFor();
+  const freshSandboxHeight = await a
+    .locator('pv-sandbox-example')
+    .evaluate((el) => Math.round(el.getBoundingClientRect().height));
+  assert.equal(
+    freshSandboxHeight,
+    initialSandboxHeight,
+    'Switching to Next room must not shift sandbox height',
+  );
+  await a.getByRole('button', { name: 'Inside the room', exact: true }).click();
+  assert.equal(
+    await a.locator('.sandbox-dialogue li[data-waiting]').count(),
+    0,
+    'Manual click on Inside the room must show all four dialogue replies immediately',
+  );
 
   // Check 390px and 320px phone landing layouts for zero horizontal overflow & >= 13px text
   await b.goto(stack.origin);
   await b.getByRole('heading', { name: /Privacy is essential/ }).waitFor();
+  await b.locator('pv-sandbox-example[data-step="2"]').waitFor({ timeout: 5000 });
+  await b.getByRole('button', { name: 'Inside the room', exact: true }).click();
   await assertDesignInvariants(b, 'landing-390');
   if (process.env.PV_CAPTURE_SCREENSHOT_DIR) {
     await b.screenshot({
@@ -181,6 +227,18 @@ test('landing walkthrough, two owners, native connector pairing, commands, deleg
     });
   }
   await b.setViewportSize({ width: 390, height: 844 });
+
+  // Verify prefers-reduced-motion: reduce shows all 4 dialogue lines at rest without auto-switching
+  const reducedCtx = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
+    reducedMotion: 'reduce',
+  });
+  const reducedPage = await reducedCtx.newPage();
+  await reducedPage.goto(stack.origin);
+  await reducedPage.getByRole('heading', { name: /Privacy is essential/ }).waitFor();
+  assert.equal(await reducedPage.locator('.sandbox-dialogue li[data-waiting]').count(), 0);
+  assert.equal(await reducedPage.locator('pv-sandbox-example').getAttribute('data-step'), '0');
+  await reducedCtx.close();
 
   // Verify Signup preserves single unchecked Terms & Privacy checkbox + visible .entry-aside on mobile
   await b.locator('.landing-primary').click();

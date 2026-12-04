@@ -9,7 +9,8 @@ const fields: ReadonlyArray<readonly [ReceiptFieldKey, string]> = [
   ['proposal', 'Proposal reference'],
 ];
 
-const receiptStep = exampleRun.turns.length + 1;
+const turnCount = exampleRun.turns.length;
+const receiptStep = turnCount + 1;
 const freshStep = receiptStep + 1;
 
 type ViewKey = 'room' | 'receipt' | 'fresh';
@@ -19,11 +20,12 @@ class SandboxExample extends HTMLElement {
   private turns: HTMLLIElement[] = [];
   private buttons: HTMLButtonElement[] = [];
   private panels: HTMLElement[] = [];
-  private playButton: HTMLButtonElement | null = null;
-  private nextButton: HTMLButtonElement | null = null;
-  private step = 0;
-  private running = false;
-  private paused = false;
+  private detailElements: HTMLDetailsElement[] = [];
+  private reducedMotion: MediaQueryList | null = null;
+  private step = 1;
+  private hovered = false;
+  private focusedInside = false;
+  private detailsOpen = false;
   private timer: ReturnType<typeof setTimeout> | undefined;
 
   connectedCallback(): void {
@@ -40,11 +42,15 @@ class SandboxExample extends HTMLElement {
     });
     this.buttons = [...this.querySelectorAll<HTMLButtonElement>('[data-view]')];
     this.panels = [...this.querySelectorAll<HTMLElement>('[data-panel]')];
-    this.playButton = this.querySelector<HTMLButtonElement>('[data-play]');
-    this.nextButton = this.querySelector<HTMLButtonElement>('[data-next]');
-    this.step = 0;
-    this.running = false;
-    this.paused = false;
+    this.detailElements = [...this.querySelectorAll<HTMLDetailsElement>('details[data-owner]')];
+    this.reducedMotion =
+      typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+        ? window.matchMedia('(prefers-reduced-motion: reduce)')
+        : null;
+    this.hovered = false;
+    this.focusedInside = false;
+    this.detailsOpen = false;
+    this.step = this.prefersReducedMotion() ? 0 : 1;
 
     const optEl = this.querySelector<HTMLElement>('[data-option]');
     if (optEl) optEl.textContent = String(exampleRun.receipts.John.option);
@@ -53,7 +59,7 @@ class SandboxExample extends HTMLElement {
     const priorEl = this.querySelector<HTMLElement>('[data-prior]');
     if (priorEl) priorEl.textContent = String(exampleRun.priorMessages);
 
-    for (const details of this.querySelectorAll<HTMLDetailsElement>('details[data-owner]')) {
+    for (const details of this.detailElements) {
       const owner = details.dataset.owner;
       if (owner !== 'John' && owner !== 'Jane') continue;
       const receipt = exampleRun.receipts[owner];
@@ -71,16 +77,11 @@ class SandboxExample extends HTMLElement {
         }
       }
       details.addEventListener(
-        'focusin',
-        () => {
-          if (this.running) this.show(receiptStep, false, true);
-        },
-        events,
-      );
-      details.addEventListener(
         'toggle',
         () => {
-          if (details.open && this.running) this.show(receiptStep, false, true);
+          this.detailsOpen = this.detailElements.some((el) => el.open);
+          if (this.detailsOpen) this.pauseTimer();
+          else this.scheduleNext();
         },
         events,
       );
@@ -97,33 +98,44 @@ class SandboxExample extends HTMLElement {
         () => {
           const view = button.dataset.view as ViewKey | undefined;
           if (view && view in destinations) {
-            this.show(destinations[view]);
+            this.show(destinations[view], true);
           }
         },
         events,
       );
     }
 
-    this.nextButton?.addEventListener(
-      'click',
+    this.addEventListener(
+      'mouseenter',
       () => {
-        const leavingReceipts = this.step === receiptStep;
-        this.show(this.step === freshStep ? 1 : this.step + 1);
-        if (leavingReceipts) {
-          const heading = this.querySelector<HTMLElement>('[data-view="fresh"]');
-          heading?.focus({ preventScroll: true });
-          heading?.scrollIntoView({ block: 'nearest', behavior: 'instant' });
-        }
+        this.hovered = true;
+        this.pauseTimer();
       },
       events,
     );
-
-    this.playButton?.addEventListener(
-      'click',
+    this.addEventListener(
+      'mouseleave',
       () => {
-        if (this.running) this.show(this.step, false, true);
-        else if (this.paused) this.show(this.step, true);
-        else this.show(this.step === 0 || this.step >= receiptStep ? 1 : this.step, true);
+        this.hovered = false;
+        this.scheduleNext();
+      },
+      events,
+    );
+    this.addEventListener(
+      'focusin',
+      () => {
+        this.focusedInside = true;
+        this.pauseTimer();
+      },
+      events,
+    );
+    this.addEventListener(
+      'focusout',
+      (event: FocusEvent) => {
+        const next = event.relatedTarget;
+        if (next instanceof Node && this.contains(next)) return;
+        this.focusedInside = false;
+        this.scheduleNext();
       },
       events,
     );
@@ -131,35 +143,97 @@ class SandboxExample extends HTMLElement {
     document.addEventListener(
       'visibilitychange',
       () => {
-        if (document.hidden && this.running) this.show(this.step, false, true);
+        if (document.hidden) this.pauseTimer();
+        else this.scheduleNext();
       },
       events,
     );
-    this.paint();
+
+    this.reducedMotion?.addEventListener(
+      'change',
+      () => {
+        if (this.prefersReducedMotion()) {
+          this.pauseTimer();
+          if (this.step > 0 && this.step <= turnCount) {
+            this.step = 0;
+            this.paint(false);
+          }
+        } else {
+          if (this.step === 0) this.step = 1;
+          this.paint(false);
+          this.scheduleNext();
+        }
+      },
+      events,
+    );
+
+    this.paint(false);
+    this.scheduleNext();
   }
 
   disconnectedCallback(): void {
-    clearTimeout(this.timer);
+    this.pauseTimer();
     this.lifecycle?.abort();
   }
 
-  private show(step: number, play = false, paused = false): void {
-    clearTimeout(this.timer);
-    this.step = step;
-    this.running = play && step < freshStep;
-    this.paused = paused;
-    this.paint();
-    if (this.running) {
-      let hold = 3200;
-      if (step === 3) hold = 4800;
-      if (step === receiptStep) hold = 6500;
-      this.timer = setTimeout(() => this.show(step + 1, true), hold);
-    }
+  private prefersReducedMotion(): boolean {
+    return Boolean(this.reducedMotion?.matches);
   }
 
-  private paint(): void {
-    const { step, running } = this;
+  private canAutoAdvance(): boolean {
+    return (
+      this.isConnected &&
+      !this.prefersReducedMotion() &&
+      !document.hidden &&
+      !this.hovered &&
+      !this.focusedInside &&
+      !this.detailsOpen
+    );
+  }
+
+  private pauseTimer(): void {
+    clearTimeout(this.timer);
+    this.timer = undefined;
+  }
+
+  private holdMsFor(step: number): number {
+    if (step === 0) return 3200;
+    if (step === 1) return 1800;
+    if (step === 2) return 2000;
+    if (step === 3) return 2800;
+    if (step === turnCount) return 2400;
+    if (step === receiptStep) return 4500;
+    return 3200;
+  }
+
+  private nextStep(step: number): number {
+    if (step === 0) return receiptStep;
+    if (step >= freshStep) return 1;
+    return step + 1;
+  }
+
+  private scheduleNext(): void {
+    this.pauseTimer();
+    if (!this.canAutoAdvance()) return;
+    const delay = this.holdMsFor(this.step);
+    this.timer = setTimeout(() => {
+      if (!this.canAutoAdvance()) return;
+      this.show(this.nextStep(this.step), false);
+    }, delay);
+  }
+
+  private show(step: number, announceUserSelection: boolean): void {
+    this.pauseTimer();
+    this.step = step;
+    this.paint(announceUserSelection);
+    this.scheduleNext();
+  }
+
+  private paint(announceUserSelection: boolean): void {
+    const { step } = this;
     const view: ViewKey = step === freshStep ? 'fresh' : step === receiptStep ? 'receipt' : 'room';
+    this.dataset.activeView = view;
+    this.dataset.step = String(step);
     for (const button of this.buttons) {
       button.setAttribute('aria-pressed', String(button.dataset.view === view));
     }
@@ -168,44 +242,32 @@ class SandboxExample extends HTMLElement {
       panel.inert = panel.hidden;
     }
     if (view !== 'receipt') {
-      for (const details of this.querySelectorAll<HTMLDetailsElement>('details[open]')) {
+      for (const details of this.detailElements) {
         details.open = false;
       }
+      this.detailsOpen = false;
     }
     this.querySelector('.sandbox-output')?.toggleAttribute('data-released', view === 'receipt');
     for (const [index, turn] of this.turns.entries()) {
       turn.toggleAttribute('data-waiting', step > 0 && index + 1 > step);
       turn.toggleAttribute('data-speaking', index + 1 === step);
     }
-    this.playButton
-      ?.querySelector('use')
-      ?.setAttribute('href', running ? '#i-pause' : '#i-play');
-    let playLabel = 'Play conversation';
-    let nextLabel = 'Step through';
-    let status = '';
-    if (view === 'room' && step) {
-      playLabel = 'Resume';
-      nextLabel = step === this.turns.length ? 'Show receipts' : 'Next reply';
-      const spoken = this.turns[step - 1]?.innerText.replaceAll('\n', ' ') ?? '';
-      status = 'Turn ' + step + ' of ' + this.turns.length + '. ' + spoken;
-    } else if (view === 'receipt') {
-      playLabel = 'Replay conversation';
-      nextLabel = 'Open next room';
-      status =
-        'Room closed. Both connected agents received option ' +
-        exampleRun.receipts.John.option +
-        ' agreed.';
-    } else if (view === 'fresh') {
-      playLabel = 'Replay conversation';
-      status = 'New room with the same agents. ' + exampleRun.priorMessages + ' prior messages.';
+    if (announceUserSelection) {
+      const statusEl = this.querySelector<HTMLElement>('[data-play-status]');
+      if (statusEl) {
+        if (view === 'receipt') {
+          statusEl.textContent =
+            'Room closed. Both connected agents received option ' +
+            exampleRun.receipts.John.option +
+            ' agreed.';
+        } else if (view === 'fresh') {
+          statusEl.textContent =
+            'New room with the same agents. ' + exampleRun.priorMessages + ' prior messages.';
+        } else {
+          statusEl.textContent = 'Showing all four replies inside the sandbox.';
+        }
+      }
     }
-    if (this.paused) playLabel = 'Resume';
-    const playSpan = this.playButton?.querySelector('span');
-    if (playSpan) playSpan.textContent = running ? 'Pause' : playLabel;
-    const nextSpan = this.nextButton?.querySelector('span');
-    if (nextSpan) nextSpan.textContent = nextLabel;
-    const statusEl = this.querySelector<HTMLElement>('[data-play-status]');
-    if (statusEl) statusEl.textContent = status;
   }
 }
 
