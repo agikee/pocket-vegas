@@ -526,9 +526,12 @@ pub async fn account(
         if let Some(sel) = selected {
             let found = db
                 .query_opt(
-                    "SELECT id FROM pv.agents WHERE id=$1 AND owner_id=$2 AND revoked_at IS NULL \
-                     AND linked_at IS NOT NULL AND host NOT IN ('remote-mcp','dots','muse') \
-                     AND ARRAY['requests','receipts'] <@ scopes FOR SHARE",
+                    "SELECT a.id FROM pv.agents a WHERE a.id=$1 AND a.owner_id=$2 AND a.revoked_at IS NULL \
+                     AND a.linked_at IS NOT NULL AND a.host <> 'muse' \
+                     AND ARRAY['requests','receipts'] <@ a.scopes \
+                     AND (a.host NOT IN ('remote-mcp','dots') \
+                          OR EXISTS (SELECT 1 FROM pv.hosted_grants g WHERE g.agent = a.id)) \
+                     FOR SHARE OF a",
                     &[&sel, &actor.owner],
                 )
                 .await

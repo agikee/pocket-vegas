@@ -149,6 +149,19 @@ pub async fn create_hosted_credential(
         .await
         .map_err(map_db_err)?
         .get("revision");
+    let scopes: Vec<String> = agent.get("scopes");
+    if host == "remote-mcp"
+        && scopes.iter().any(|s| s == "requests")
+        && scopes.iter().any(|s| s == "receipts")
+    {
+        db.execute(
+            "UPDATE pv.owners SET incoming_agent=$2,incoming_rev=incoming_rev+1 \
+             WHERE id=$1 AND incoming_agent IS NULL",
+            &[&actor.owner, &aid],
+        )
+        .await
+        .map_err(map_db_err)?;
+    }
     Ok(json!({
         "token": key,
         "agent": {
@@ -785,12 +798,29 @@ pub async fn handle_hosted_route(
             .await
             .map_err(map_db_err)?;
             if !refresh {
-                db.execute(
-                    "UPDATE pv.agents SET linked_at=clock_timestamp(),revision=revision+1 WHERE id=$1",
-                    &[&aid],
-                )
-                .await
-                .map_err(map_db_err)?;
+                let linked_row = db
+                    .query_one(
+                        "UPDATE pv.agents SET linked_at=clock_timestamp(),revision=revision+1 \
+                         WHERE id=$1 RETURNING owner_id, host, scopes",
+                        &[&aid],
+                    )
+                    .await
+                    .map_err(map_db_err)?;
+                let owner_id: uuid::Uuid = linked_row.get("owner_id");
+                let host: String = linked_row.get("host");
+                let scopes: Vec<String> = linked_row.get("scopes");
+                if matches!(host.as_str(), "remote-mcp" | "dots")
+                    && scopes.iter().any(|s| s == "requests")
+                    && scopes.iter().any(|s| s == "receipts")
+                {
+                    db.execute(
+                        "UPDATE pv.owners SET incoming_agent=$2,incoming_rev=incoming_rev+1 \
+                         WHERE id=$1 AND incoming_agent IS NULL",
+                        &[&owner_id, &aid],
+                    )
+                    .await
+                    .map_err(map_db_err)?;
+                }
             }
             Ok(())
         })

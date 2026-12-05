@@ -2473,3 +2473,392 @@ async fn universal_local_hosts_practice_and_strict_chat_isolation() {
     let _ = worker_stop_tx.send(true);
     let _ = worker_handle.await;
 }
+
+#[tokio::test]
+async fn remote_mcp_and_local_chat_mcp_bidirectional_interop() {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+
+    let env = TestEnv::start(55647).await;
+    let mut alice = OwnerHttp::new(&env.origin);
+    let mut bob = OwnerHttp::new(&env.origin);
+    alice.signup("Bridge Alice", "bridge_alice").await;
+    let bob_owner = bob.signup("Bridge Bob", "bridge_bob").await;
+
+    let fr = alice
+        .call(
+            "POST",
+            "/friends",
+            Some(json!({ "shareCode": bob_owner["shareCode"] })),
+        )
+        .await;
+    let fid = fr["id"].as_str().unwrap().to_string();
+    bob.call(
+        "PUT",
+        &format!("/friends/{fid}"),
+        Some(json!({ "decision": "accepted", "revision": 1 })),
+    )
+    .await;
+
+    // Alice links primary remote-mcp (auto-selected incomingAgentId) and a second unrelated remote-mcp
+    let ag_a1 = alice
+        .call(
+            "POST",
+            "/agents",
+            Some(json!({
+                "name": "Alice Claude Web",
+                "host": "remote-mcp",
+                "scopes": ["friends", "requests", "receipts"]
+            })),
+        )
+        .await;
+    let a1_id = ag_a1["id"].as_str().unwrap().to_string();
+    let tok_a1 = alice
+        .call(
+            "POST",
+            &format!("/agents/{a1_id}/hosted"),
+            Some(json!({ "revision": 1 })),
+        )
+        .await["token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let ag_a2 = alice
+        .call(
+            "POST",
+            "/agents",
+            Some(json!({
+                "name": "Alice Unrelated Remote",
+                "host": "remote-mcp",
+                "scopes": ["friends", "requests", "receipts"]
+            })),
+        )
+        .await;
+    let a2_id = ag_a2["id"].as_str().unwrap().to_string();
+    let tok_a2 = alice
+        .call(
+            "POST",
+            &format!("/agents/{a2_id}/hosted"),
+            Some(json!({ "revision": 1 })),
+        )
+        .await["token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // Bob pairs a local connector (auto-selected incomingAgentId)
+    let ag_bob = bob
+        .call(
+            "POST",
+            "/agents",
+            Some(json!({
+                "name": "Bob Local Cursor",
+                "host": "cursor",
+                "scopes": ["friends", "requests", "receipts"]
+            })),
+        )
+        .await;
+    let bob_file = env.dir.join("bridge-bob.json");
+    link_device(
+        &env.origin,
+        ag_bob["pairingCode"].as_str().unwrap(),
+        &bob_file,
+        Some(ag_bob["id"].as_str().unwrap()),
+        Some("cursor"),
+    )
+    .await
+    .unwrap();
+
+    // Start background decision worker
+    let dec_pool = env.settings(DbRole::Decision).build_pool().unwrap();
+    let (worker_stop_tx, worker_stop_rx) = watch::channel(false);
+    let worker_handle = tokio::spawn(async move {
+        while !*worker_stop_rx.borrow() {
+            let _ = decide_due(&dec_pool, 16).await;
+            tokio::time::sleep(Duration::from_millis(80)).await;
+        }
+    });
+
+    let http = reqwest::Client::new();
+    let mcp_http = |tok: &str, id: i32, tool: &str, args: Value| {
+        let http = http.clone();
+        let url = format!("{}/mcp", env.origin);
+        let tok = tok.to_string();
+        let tool = tool.to_string();
+        async move {
+            let r = http
+                .post(url)
+                .header("Authorization", format!("Bearer {tok}"))
+                .json(&json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "method": "tools/call",
+                    "params": { "name": tool, "arguments": args }
+                }))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(r.status().as_u16(), 200);
+            let body: Value = r.json().await.unwrap();
+            assert!(
+                body["result"].get("isError").is_none(),
+                "Remote MCP {tool} error: {body}"
+            );
+            serde_json::from_str::<Value>(body["result"]["content"][0]["text"].as_str().unwrap())
+                .unwrap()
+        }
+    };
+
+    async fn call_stdio_mcp(
+        stdin: &mut tokio::process::ChildStdin,
+        lines: &mut tokio::io::Lines<BufReader<tokio::process::ChildStdout>>,
+        id: i64,
+        method: &str,
+        params: Value,
+    ) -> Value {
+        let req = json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": method,
+            "params": params
+        });
+        let mut raw = serde_json::to_vec(&req).unwrap();
+        raw.push(b'\n');
+        stdin.write_all(&raw).await.unwrap();
+        stdin.flush().await.unwrap();
+        let line = tokio::time::timeout(Duration::from_secs(15), lines.next_line())
+            .await
+            .expect("mcp response timeout")
+            .unwrap()
+            .expect("mcp stdout closed");
+        serde_json::from_str(&line).unwrap()
+    }
+
+    let bin = env!("CARGO_BIN_EXE_pocketvegas");
+
+    // 1. Direction 1: Remote Alice (/mcp) -> Bob's local `chat-mcp --receive`
+    let created_d1 = mcp_http(
+        &tok_a1,
+        1,
+        "create_request",
+        json!({ "friend": fid, "optionCount": 3, "accepted": [1, 2] }),
+    )
+    .await;
+    let d1_id = created_d1["id"].as_str().unwrap().to_string();
+
+    let bob_api = agent_api(&bob_file).unwrap();
+    let bob_inbox = bob_api.get("/connector/conversations/inbox").await.unwrap();
+    assert_eq!(bob_inbox.as_array().unwrap().len(), 1);
+    assert_eq!(bob_inbox[0]["id"], d1_id);
+
+    let mut bob_recv = tokio::process::Command::new(bin)
+        .args(["chat-mcp", bob_file.to_str().unwrap(), "--receive", &d1_id])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut br_in = bob_recv.stdin.take().unwrap();
+    let mut br_lines = BufReader::new(bob_recv.stdout.take().unwrap()).lines();
+    let _ = call_stdio_mcp(
+        &mut br_in,
+        &mut br_lines,
+        1,
+        "initialize",
+        json!({ "protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": { "name": "bob-recv", "version": "1.0" } }),
+    )
+    .await;
+    let bob_ans = call_stdio_mcp(
+        &mut br_in,
+        &mut br_lines,
+        2,
+        "tools/call",
+        json!({
+            "name": "answer_request",
+            "arguments": { "id": d1_id, "revision": 1, "decision": "approve", "accepted": [2, 3] }
+        }),
+    )
+    .await;
+    assert!(
+        bob_ans["result"].get("isError").is_none(),
+        "bob answer: {bob_ans}"
+    );
+
+    wait_until_released(
+        &env.settings(DbRole::Admin),
+        Uuid::parse_str(&d1_id).unwrap(),
+    )
+    .await;
+
+    let d1_rcpt_bob = call_stdio_mcp(
+        &mut br_in,
+        &mut br_lines,
+        3,
+        "tools/call",
+        json!({ "name": "receipt", "arguments": { "id": d1_id } }),
+    )
+    .await;
+    let d1_bob_val: Value = serde_json::from_str(
+        d1_rcpt_bob["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(d1_bob_val["outcome"], "agreed");
+    assert_eq!(d1_bob_val["option"], 2);
+
+    let d1_alice_val = mcp_http(&tok_a1, 2, "receipt", json!({ "id": d1_id })).await;
+    assert_eq!(d1_alice_val["outcome"], "agreed");
+    assert_eq!(d1_alice_val["option"], 2);
+
+    // 2. Direction 2: Bob's local `chat-mcp` -> Remote Alice (/mcp)
+    let mut bob_send = tokio::process::Command::new(bin)
+        .args(["chat-mcp", bob_file.to_str().unwrap()])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut bs_in = bob_send.stdin.take().unwrap();
+    let mut bs_lines = BufReader::new(bob_send.stdout.take().unwrap()).lines();
+    let _ = call_stdio_mcp(
+        &mut bs_in,
+        &mut bs_lines,
+        1,
+        "initialize",
+        json!({ "protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": { "name": "bob-send", "version": "1.0" } }),
+    )
+    .await;
+    let d2_created = call_stdio_mcp(
+        &mut bs_in,
+        &mut bs_lines,
+        2,
+        "tools/call",
+        json!({
+            "name": "create_request",
+            "arguments": {
+                "key": Uuid::new_v4(),
+                "friend": fid,
+                "proposal": Uuid::new_v4(),
+                "optionCount": 3,
+                "accepted": [1, 3]
+            }
+        }),
+    )
+    .await;
+    assert!(
+        d2_created["result"].get("isError").is_none(),
+        "bob chat-mcp create_request -> remote failed: {d2_created}"
+    );
+    let d2_id =
+        serde_json::from_str::<Value>(d2_created["result"]["content"][0]["text"].as_str().unwrap())
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+    // Remote Alice approves via /mcp; unrelated remote_a2 sees ZERO
+    assert_eq!(
+        mcp_http(&tok_a2, 3, "list_requests", json!({}))
+            .await
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+    let a1_ans = mcp_http(
+        &tok_a1,
+        4,
+        "answer_request",
+        json!({ "id": d2_id, "revision": 1, "decision": "approve", "accepted": [2, 3] }),
+    )
+    .await;
+    assert_eq!(a1_ans["approved"], true);
+
+    wait_until_released(
+        &env.settings(DbRole::Admin),
+        Uuid::parse_str(&d2_id).unwrap(),
+    )
+    .await;
+
+    let d2_rcpt_bob = call_stdio_mcp(
+        &mut bs_in,
+        &mut bs_lines,
+        3,
+        "tools/call",
+        json!({ "name": "receipt", "arguments": { "id": d2_id } }),
+    )
+    .await;
+    let d2_bob_val: Value = serde_json::from_str(
+        d2_rcpt_bob["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(d2_bob_val["outcome"], "agreed");
+    assert_eq!(d2_bob_val["option"], 3);
+
+    let d2_alice_val = mcp_http(&tok_a1, 5, "receipt", json!({ "id": d2_id })).await;
+    assert_eq!(d2_alice_val["outcome"], "agreed");
+    assert_eq!(d2_alice_val["option"], 3);
+
+    // 3. Unrelated local `chat-mcp` session on Bob sees ZERO requests and ZERO receipts from either direction!
+    let mut bob_other = tokio::process::Command::new(bin)
+        .args(["chat-mcp", bob_file.to_str().unwrap()])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut bo_in = bob_other.stdin.take().unwrap();
+    let mut bo_lines = BufReader::new(bob_other.stdout.take().unwrap()).lines();
+    let _ = call_stdio_mcp(
+        &mut bo_in,
+        &mut bo_lines,
+        1,
+        "initialize",
+        json!({ "protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": { "name": "bob-other", "version": "1.0" } }),
+    )
+    .await;
+    let bo_reqs = call_stdio_mcp(
+        &mut bo_in,
+        &mut bo_lines,
+        2,
+        "tools/call",
+        json!({ "name": "list_requests", "arguments": {} }),
+    )
+    .await;
+    assert_eq!(
+        serde_json::from_str::<Value>(bo_reqs["result"]["content"][0]["text"].as_str().unwrap())
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+    let bo_rcpts = call_stdio_mcp(
+        &mut bo_in,
+        &mut bo_lines,
+        3,
+        "tools/call",
+        json!({ "name": "receipts", "arguments": {} }),
+    )
+    .await;
+    assert_eq!(
+        serde_json::from_str::<Value>(bo_rcpts["result"]["content"][0]["text"].as_str().unwrap())
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+
+    drop(br_in);
+    drop(bs_in);
+    drop(bo_in);
+    let _ = bob_recv.wait().await;
+    let _ = bob_send.wait().await;
+    let _ = bob_other.wait().await;
+    let _ = worker_stop_tx.send(true);
+    let _ = worker_handle.await;
+}

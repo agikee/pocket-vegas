@@ -100,7 +100,7 @@ async fn admit_agent(db: &Client, agent_id: Uuid) -> Result<()> {
     ensure(full.is_none(), 429, "outstanding_request_limit")
 }
 
-pub async fn create_request_inner(
+pub async fn create_request_inner_with_status(
     db: &Client,
     actor: &Actor,
     body: &Value,
@@ -108,7 +108,7 @@ pub async fn create_request_inner(
     notice: &Notice,
     allow_new: bool,
     practice: bool,
-) -> Result<Uuid> {
+) -> Result<(Uuid, bool)> {
     let agent = actor
         .agent
         .as_ref()
@@ -147,8 +147,10 @@ pub async fn create_request_inner(
         let ex_friend: Uuid = ex.get("friend");
         let ex_proposal: Uuid = ex.get("proposal");
         let ex_count: i32 = ex.get("option_count");
+        let remote_same_sender =
+            matches!(agent.host.as_str(), "remote-mcp" | "dots") && ex_agent_a == agent.id;
         ensure(
-            !scoped || actor.room.as_ref().map(|r| r.id) == Some(ex_id),
+            !scoped || actor.room.as_ref().map(|r| r.id) == Some(ex_id) || remote_same_sender,
             409,
             "key_conflict",
         )?;
@@ -161,7 +163,7 @@ pub async fn create_request_inner(
             "key_conflict",
         )?;
         check_replay(db, ex_id, agent.id, &accepted).await?;
-        return Ok(ex_id);
+        return Ok((ex_id, false));
     }
 
     ensure(allow_new, 409, "connector_update_required")?;
@@ -207,7 +209,33 @@ pub async fn create_request_inner(
     )
     .await
     .map_err(map_db_err)?;
-    Ok(req_id)
+    Ok((req_id, true))
+}
+
+pub async fn create_request_inner(
+    db: &Client,
+    actor: &Actor,
+    body: &Value,
+    timing: ReleaseTiming,
+    notice: &Notice,
+    allow_new: bool,
+    practice: bool,
+) -> Result<Uuid> {
+    let (id, _) =
+        create_request_inner_with_status(db, actor, body, timing, notice, allow_new, practice)
+            .await?;
+    Ok(id)
+}
+
+pub async fn start_request_with_status(
+    db: &Client,
+    actor: &Actor,
+    body: &Value,
+    timing: ReleaseTiming,
+    notice: &Notice,
+    practice: bool,
+) -> Result<(Uuid, bool)> {
+    create_request_inner_with_status(db, actor, body, timing, notice, true, practice).await
 }
 
 pub async fn start_request(
@@ -265,12 +293,40 @@ pub async fn approve_request(
     let withdrawn_by: Option<Uuid> = r.get("withdrawn_by");
     let withdrawing_agent: Option<Uuid> = r.get("withdrawing_agent");
 
-    if actor.agent.is_some() {
-        ensure(
-            !scoped || actor.room.as_ref().map(|rm| rm.id) == Some(id),
-            404,
-            "not_found",
-        )?;
+    if let Some(ref ag) = actor.agent {
+        let is_remote = matches!(ag.host.as_str(), "remote-mcp" | "dots");
+        if scoped {
+            if let Some(ref rm) = actor.room {
+                ensure(rm.id == id, 404, "not_found")?;
+            } else if is_remote {
+                let allowed_participant = if decision == "withdraw" {
+                    (sender == actor.owner && ag.id == agent_a)
+                        || (recipient == actor.owner && agent_b == Some(ag.id))
+                } else {
+                    recipient == actor.owner && agent_b == Some(ag.id)
+                };
+                ensure(allowed_participant, 404, "not_found")?;
+                let room_ok: bool = db
+                    .query_one(
+                        "SELECT EXISTS ( \
+                           SELECT 1 FROM pv.conversation_rooms c \
+                           WHERE c.request_id = $1 AND c.kind = 'request' \
+                             AND NOT EXISTS (SELECT 1 FROM pv.shared_shortlists s WHERE s.request_id = $1) \
+                         ) AS ok",
+                        &[&id],
+                    )
+                    .await
+                    .map_err(map_db_err)?
+                    .get("ok");
+                ensure(room_ok, 404, "not_found")?;
+            } else {
+                // Local connector without a room bearer MUST NEVER touch scoped rooms.
+                return Err(Problem::not_found("not_found"));
+            }
+        } else if actor.owner == recipient && agent_b.is_some() && decision != "withdraw" {
+            // Unscoped request pinned to a specific remote incoming agent: reject other agents.
+            ensure(agent_b == Some(ag.id), 404, "not_found")?;
+        }
     }
 
     if let Some(ref ag) = actor.agent
@@ -374,6 +430,17 @@ pub async fn approve_request(
         403,
         "conversation_unavailable",
     )?;
+    if scoped && actor.room.is_none() {
+        let auth_ok: bool = db
+            .query_one(
+                "SELECT EXISTS (SELECT 1 FROM pv.conversation_authority($1, $2)) AS ok",
+                &[&id, &notice.version],
+            )
+            .await
+            .map_err(map_db_err)?
+            .get("ok");
+        ensure(auth_ok, 403, "conversation_unavailable")?;
+    }
     let ag = actor.agent.as_ref().unwrap();
     check_invitation_grant(db, friend, recipient).await?;
     let sender_rev = check_seat(db, sender, agent_a, notice).await?;

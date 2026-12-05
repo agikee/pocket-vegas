@@ -2779,3 +2779,783 @@ async fn sse_revocation_connection_cap_and_listen_reconnect_resync() {
         "owner suspension must close active SSE streams via DB trigger"
     );
 }
+
+#[tokio::test]
+async fn remote_local_bidirectional_interop_isolation_and_revocation() {
+    let env = TestEnv::start(55646, AppMode::Full, false, false).await;
+    let http = Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+
+    let mut alice = ApiClient::new(&env.origin, None);
+    let mut bob = ApiClient::new(&env.origin, None);
+    alice.signup("Interop Alice", "interop_alice").await;
+    let bob_owner = bob.signup("Interop Bob", "interop_bob").await;
+
+    let fr = alice
+        .ok(
+            "POST",
+            "/friends",
+            Some(json!({ "shareCode": bob_owner["shareCode"] })),
+        )
+        .await;
+    let fid = fr["id"].as_str().unwrap().to_string();
+    bob.ok(
+        "PUT",
+        &format!("/friends/{fid}"),
+        Some(json!({ "decision": "accepted", "revision": 1 })),
+    )
+    .await;
+
+    // Alice links remote_a1 (auto-selected as incomingAgentId), remote_a2 (unrelated), and muse_a (ineligible)
+    let ag_a1 = alice
+        .ok(
+            "POST",
+            "/agents",
+            Some(json!({
+                "name": "Alice Remote 1",
+                "host": "remote-mcp",
+                "scopes": ["friends", "requests", "receipts"]
+            })),
+        )
+        .await;
+    let a1_id = ag_a1["id"].as_str().unwrap().to_string();
+    let tok_a1 = alice
+        .ok(
+            "POST",
+            &format!("/agents/{a1_id}/hosted"),
+            Some(json!({ "revision": 1 })),
+        )
+        .await["token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let alice_me = alice.ok("GET", "/me", None).await;
+    assert_eq!(
+        alice_me["incomingAgentId"], a1_id,
+        "remote-mcp agent with requests+receipts must auto-select as incomingAgentId when unset"
+    );
+
+    let ag_a2 = alice
+        .ok(
+            "POST",
+            "/agents",
+            Some(json!({
+                "name": "Alice Remote 2",
+                "host": "remote-mcp",
+                "scopes": ["friends", "requests", "receipts"]
+            })),
+        )
+        .await;
+    let a2_id = ag_a2["id"].as_str().unwrap().to_string();
+    let tok_a2 = alice
+        .ok(
+            "POST",
+            &format!("/agents/{a2_id}/hosted"),
+            Some(json!({ "revision": 1 })),
+        )
+        .await["token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let ag_muse = alice
+        .ok(
+            "POST",
+            "/agents",
+            Some(json!({
+                "name": "Alice Muse",
+                "host": "muse",
+                "scopes": ["friends"]
+            })),
+        )
+        .await;
+    let muse_id = ag_muse["id"].as_str().unwrap().to_string();
+    let _ = alice
+        .ok(
+            "POST",
+            &format!("/agents/{muse_id}/hosted"),
+            Some(json!({ "revision": 1 })),
+        )
+        .await;
+    let (muse_inc_st, muse_inc_body) = alice
+        .raw(
+            "PUT",
+            "/me/incoming-agent",
+            Some(json!({ "agentId": muse_id })),
+        )
+        .await;
+    assert_eq!(muse_inc_st, 409);
+    assert_eq!(muse_inc_body["error"], "incoming_agent_unavailable");
+
+    // Bob pairs local_b (auto-selected as incomingAgentId) + links remote_b1
+    let ag_lb = bob
+        .ok(
+            "POST",
+            "/agents",
+            Some(json!({
+                "name": "Bob Local Codex",
+                "host": "codex",
+                "scopes": ["friends", "requests", "receipts"]
+            })),
+        )
+        .await;
+    let lb_id = ag_lb["id"].as_str().unwrap().to_string();
+    let mut anon = ApiClient::new(&env.origin, None);
+    let pair_lb = anon
+        .ok(
+            "POST",
+            "/pair",
+            Some(json!({ "code": ag_lb["pairingCode"], "agentId": lb_id, "host": "codex" })),
+        )
+        .await;
+    let mut local_b = ApiClient::new(&env.origin, Some(pair_lb["token"].as_str().unwrap().into()));
+
+    let ag_rb1 = bob
+        .ok(
+            "POST",
+            "/agents",
+            Some(json!({
+                "name": "Bob Remote 1",
+                "host": "remote-mcp",
+                "scopes": ["friends", "requests", "receipts"]
+            })),
+        )
+        .await;
+    let rb1_id = ag_rb1["id"].as_str().unwrap().to_string();
+    let tok_rb1 = bob
+        .ok(
+            "POST",
+            &format!("/agents/{rb1_id}/hosted"),
+            Some(json!({ "revision": 1 })),
+        )
+        .await["token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // Verify PUT /me/incoming-agent can switch between remote_b1 and local_b cleanly
+    let bob_sw1 = bob
+        .ok(
+            "PUT",
+            "/me/incoming-agent",
+            Some(json!({ "agentId": rb1_id })),
+        )
+        .await;
+    assert_eq!(bob_sw1["incomingAgentId"], rb1_id);
+    let bob_sw2 = bob
+        .ok(
+            "PUT",
+            "/me/incoming-agent",
+            Some(json!({ "agentId": lb_id })),
+        )
+        .await;
+    assert_eq!(bob_sw2["incomingAgentId"], lb_id);
+
+    let mcp_raw = |tok: &str, id: i32, tool: &str, args: Value| {
+        let http = http.clone();
+        let url = format!("{}/mcp", env.origin);
+        let tok = tok.to_string();
+        let tool = tool.to_string();
+        async move {
+            let r = http
+                .post(url)
+                .header("Authorization", format!("Bearer {tok}"))
+                .json(&json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "method": "tools/call",
+                    "params": { "name": tool, "arguments": args }
+                }))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(r.status().as_u16(), 200);
+            r.json::<Value>().await.unwrap()
+        }
+    };
+    let mcp_ok = |tok: &str, id: i32, tool: &str, args: Value| {
+        let fut = mcp_raw(tok, id, tool, args);
+        async move {
+            let body = fut.await;
+            assert!(
+                body["result"].get("isError").is_none(),
+                "MCP tool error: {body}"
+            );
+            serde_json::from_str::<Value>(body["result"]["content"][0]["text"].as_str().unwrap())
+                .unwrap()
+        }
+    };
+
+    // =========================================================================
+    // DIRECTION 1: Remote (/mcp remote_a1) -> Local (Bob's incoming_agent = local_b)
+    // =========================================================================
+    let key1 = Uuid::new_v4().to_string();
+    let prop1 = Uuid::new_v4().to_string();
+    let r1 = mcp_ok(
+        &tok_a1,
+        1,
+        "create_request",
+        json!({ "key": key1, "proposal": prop1, "friend": fid, "optionCount": 3, "accepted": [1, 2] }),
+    )
+    .await;
+    let r1_id = r1["id"].as_str().unwrap().to_string();
+
+    // Idempotent replay with same key succeeds
+    let r1_replay = mcp_ok(
+        &tok_a1,
+        2,
+        "create_request",
+        json!({ "key": key1, "proposal": prop1, "friend": fid, "optionCount": 3, "accepted": [1, 2] }),
+    )
+    .await;
+    assert_eq!(r1_replay["id"], r1_id);
+
+    // Unrelated remote agent on Alice sees ZERO requests; local_b paired bearer (room=NULL) sees ZERO
+    assert_eq!(
+        mcp_ok(&tok_a2, 3, "list_requests", json!({}))
+            .await
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+    assert_eq!(
+        local_b
+            .ok("GET", "/requests", None)
+            .await
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+
+    // local_b discovers it via /connector/conversations/inbox and claims a scoped pvr_ room bearer
+    let inbox = local_b
+        .ok("GET", "/connector/conversations/inbox", None)
+        .await;
+    let inbox_arr = inbox.as_array().unwrap();
+    assert_eq!(inbox_arr.len(), 1);
+    assert_eq!(inbox_arr[0]["id"], r1_id);
+    assert_eq!(inbox_arr[0]["kind"], "request");
+
+    let recv1 = local_b
+        .ok(
+            "POST",
+            "/connector/conversations/receive",
+            Some(json!({ "id": r1_id, "binding": random_token(), "kind": "request" })),
+        )
+        .await;
+    let mut room_b1 = ApiClient::new(&env.origin, Some(recv1["token"].as_str().unwrap().into()));
+    room_b1
+        .ok(
+            "PUT",
+            &format!("/requests/{r1_id}/approval"),
+            Some(json!({ "decision": "approve", "revision": 1, "accepted": [2, 3] })),
+        )
+        .await;
+
+    let decided = wait_for_decisions(&env.settings(DbRole::Decision), 1).await;
+    assert_eq!(decided.len(), 1);
+    let dl = Instant::now() + Duration::from_secs(5);
+    loop {
+        let rcpts_a = mcp_ok(&tok_a1, 4, "receipts", json!({})).await;
+        if rcpts_a.as_array().unwrap().len() == 1 {
+            assert_eq!(rcpts_a[0]["id"], r1_id);
+            assert_eq!(rcpts_a[0]["outcome"], "agreed");
+            assert_eq!(rcpts_a[0]["option"], 2);
+            let rcpt_b = room_b1.ok("GET", &format!("/receipts/{r1_id}"), None).await;
+            assert_eq!(rcpt_b["id"], r1_id);
+            assert_eq!(rcpt_b["outcome"], "agreed");
+            assert_eq!(rcpt_b["option"], 2);
+            break;
+        }
+        assert!(
+            Instant::now() < dl,
+            "timed out waiting for Direction 1 receipt"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    // Isolation check: unrelated remote_a2 sees ZERO receipts; local_b paired bearer sees ZERO receipts/deliveries
+    assert_eq!(
+        mcp_ok(&tok_a2, 5, "receipts", json!({}))
+            .await
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+    assert_eq!(
+        local_b
+            .ok("GET", "/receipts", None)
+            .await
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+    assert_eq!(
+        local_b
+            .ok("GET", "/connector/deliveries", None)
+            .await
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+
+    // Direction 1: disjoint no_agreement
+    let r1_dis = mcp_ok(
+        &tok_a1,
+        6,
+        "create_request",
+        json!({ "friend": fid, "optionCount": 3, "accepted": [1] }),
+    )
+    .await;
+    let r1_dis_id = r1_dis["id"].as_str().unwrap().to_string();
+    let recv_dis = local_b
+        .ok(
+            "POST",
+            "/connector/conversations/receive",
+            Some(json!({ "id": r1_dis_id, "binding": random_token(), "kind": "request" })),
+        )
+        .await;
+    let mut room_b_dis = ApiClient::new(
+        &env.origin,
+        Some(recv_dis["token"].as_str().unwrap().into()),
+    );
+    room_b_dis
+        .ok(
+            "PUT",
+            &format!("/requests/{r1_dis_id}/approval"),
+            Some(json!({ "decision": "approve", "revision": 1, "accepted": [2, 3] })),
+        )
+        .await;
+    assert_eq!(
+        wait_for_decisions(&env.settings(DbRole::Decision), 1)
+            .await
+            .len(),
+        1
+    );
+    let dl = Instant::now() + Duration::from_secs(5);
+    loop {
+        let rcpt_raw = mcp_raw(&tok_a1, 7, "receipt", json!({ "id": r1_dis_id })).await;
+        if rcpt_raw["result"].get("isError").is_none() {
+            let v: Value =
+                serde_json::from_str(rcpt_raw["result"]["content"][0]["text"].as_str().unwrap())
+                    .unwrap();
+            assert_eq!(v["outcome"], "no_agreement");
+            assert!(v["option"].is_null());
+            let rb = room_b_dis
+                .ok("GET", &format!("/receipts/{r1_dis_id}"), None)
+                .await;
+            assert_eq!(rb["outcome"], "no_agreement");
+            assert!(rb["option"].is_null());
+            // Unrelated local room_b1 CANNOT read r1_dis_id!
+            let (st_leak, _) = room_b1
+                .raw("GET", &format!("/receipts/{r1_dis_id}"), None)
+                .await;
+            assert_eq!(st_leak, 404);
+            break;
+        }
+        assert!(
+            Instant::now() < dl,
+            "timed out waiting for Direction 1 no_agreement"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    // Direction 1: local decline
+    let r1_dec = mcp_ok(
+        &tok_a1,
+        8,
+        "create_request",
+        json!({ "friend": fid, "optionCount": 2, "accepted": [1] }),
+    )
+    .await;
+    let r1_dec_id = r1_dec["id"].as_str().unwrap().to_string();
+    let recv_dec = local_b
+        .ok(
+            "POST",
+            "/connector/conversations/receive",
+            Some(json!({ "id": r1_dec_id, "binding": random_token(), "kind": "request" })),
+        )
+        .await;
+    let mut room_b_dec = ApiClient::new(
+        &env.origin,
+        Some(recv_dec["token"].as_str().unwrap().into()),
+    );
+    room_b_dec
+        .ok(
+            "PUT",
+            &format!("/requests/{r1_dec_id}/approval"),
+            Some(json!({ "decision": "decline", "revision": 1 })),
+        )
+        .await;
+    let a1_reqs = mcp_ok(&tok_a1, 9, "list_requests", json!({})).await;
+    let dec_row = a1_reqs
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["id"] == r1_dec_id)
+        .unwrap();
+    assert_eq!(dec_row["status"], "declined");
+
+    // Direction 1: remote withdraw_request
+    let r1_wd = mcp_ok(
+        &tok_a1,
+        10,
+        "create_request",
+        json!({ "friend": fid, "optionCount": 2, "accepted": [1] }),
+    )
+    .await;
+    let r1_wd_id = r1_wd["id"].as_str().unwrap().to_string();
+    // Unrelated remote_a2 cannot withdraw r1_wd_id
+    let a2_wd = mcp_raw(
+        &tok_a2,
+        11,
+        "withdraw_request",
+        json!({ "id": r1_wd_id, "revision": 1 }),
+    )
+    .await;
+    assert_eq!(a2_wd["result"]["isError"], true);
+    let a1_wd = mcp_ok(
+        &tok_a1,
+        12,
+        "withdraw_request",
+        json!({ "id": r1_wd_id, "revision": 1 }),
+    )
+    .await;
+    assert_eq!(a1_wd["withdrawn"], true);
+    assert_eq!(
+        local_b
+            .ok("GET", "/connector/conversations/inbox", None)
+            .await
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+
+    // =========================================================================
+    // DIRECTION 2: Local (local_b) -> Remote (/mcp, Alice's incoming_agent = remote_a1)
+    // =========================================================================
+    // 2a. Meeting route targeting remote receiver MUST fail cleanly with 409 meeting_route_unavailable
+    let (route_st, route_body) = local_b
+        .raw("GET", &format!("/meetings/route/{fid}"), None)
+        .await;
+    assert_eq!(route_st, 409);
+    assert_eq!(route_body["error"], "meeting_route_unavailable");
+
+    // 2b. Numbered request agreement + isolation
+    let d2_start = local_b
+        .ok(
+            "POST",
+            "/connector/conversations/start",
+            Some(json!({
+                "kind": "request",
+                "binding": random_token(),
+                "input": {
+                    "key": Uuid::new_v4(),
+                    "friend": fid,
+                    "proposal": Uuid::new_v4(),
+                    "optionCount": 3,
+                    "accepted": [2, 3]
+                }
+            })),
+        )
+        .await;
+    let d2_id = d2_start["id"].as_str().unwrap().to_string();
+    let mut room_b2 = ApiClient::new(
+        &env.origin,
+        Some(d2_start["token"].as_str().unwrap().into()),
+    );
+
+    // Designated remote_a1 sees it; unrelated remote_a2 sees ZERO and cannot answer!
+    let a1_list = mcp_ok(&tok_a1, 13, "list_requests", json!({})).await;
+    assert!(
+        a1_list
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|x| x["id"] == d2_id && x["direction"] == "received")
+    );
+    assert_eq!(
+        mcp_ok(&tok_a2, 14, "list_requests", json!({}))
+            .await
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+    let a2_hijack = mcp_raw(
+        &tok_a2,
+        15,
+        "answer_request",
+        json!({ "id": d2_id, "revision": 1, "decision": "approve", "accepted": [1, 2] }),
+    )
+    .await;
+    assert_eq!(a2_hijack["result"]["isError"], true);
+    assert_eq!(
+        local_b
+            .ok("GET", "/requests", None)
+            .await
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+
+    let a1_ans = mcp_ok(
+        &tok_a1,
+        16,
+        "answer_request",
+        json!({ "id": d2_id, "revision": 1, "decision": "approve", "accepted": [1, 2] }),
+    )
+    .await;
+    assert_eq!(a1_ans["approved"], true);
+
+    assert_eq!(
+        wait_for_decisions(&env.settings(DbRole::Decision), 1)
+            .await
+            .len(),
+        1
+    );
+    let dl = Instant::now() + Duration::from_secs(5);
+    loop {
+        let rcpt_raw = mcp_raw(&tok_a1, 17, "receipt", json!({ "id": d2_id })).await;
+        if rcpt_raw["result"].get("isError").is_none() {
+            let ra: Value =
+                serde_json::from_str(rcpt_raw["result"]["content"][0]["text"].as_str().unwrap())
+                    .unwrap();
+            assert_eq!(ra["id"], d2_id);
+            assert_eq!(ra["outcome"], "agreed");
+            assert_eq!(ra["option"], 2);
+            let rb = room_b2.ok("GET", &format!("/receipts/{d2_id}"), None).await;
+            assert_eq!(rb["id"], d2_id);
+            assert_eq!(rb["outcome"], "agreed");
+            assert_eq!(rb["option"], 2);
+            // Unrelated local room_b1 & unrelated remote_a2 see ZERO!
+            let (st_l, _) = room_b1
+                .raw("GET", &format!("/receipts/{d2_id}"), None)
+                .await;
+            assert_eq!(st_l, 404);
+            let a2_rcpt = mcp_raw(&tok_a2, 18, "receipt", json!({ "id": d2_id })).await;
+            assert_eq!(a2_rcpt["result"]["isError"], true);
+            break;
+        }
+        assert!(
+            Instant::now() < dl,
+            "timed out waiting for Direction 2 receipt"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    // 2c. Disjoint no_agreement
+    let d2_dis = local_b
+        .ok(
+            "POST",
+            "/connector/conversations/start",
+            Some(json!({
+                "kind": "request",
+                "binding": random_token(),
+                "input": {
+                    "key": Uuid::new_v4(),
+                    "friend": fid,
+                    "proposal": Uuid::new_v4(),
+                    "optionCount": 3,
+                    "accepted": [1]
+                }
+            })),
+        )
+        .await;
+    let d2_dis_id = d2_dis["id"].as_str().unwrap().to_string();
+    let mut room_b_d2dis =
+        ApiClient::new(&env.origin, Some(d2_dis["token"].as_str().unwrap().into()));
+    mcp_ok(
+        &tok_a1,
+        19,
+        "answer_request",
+        json!({ "id": d2_dis_id, "revision": 1, "decision": "approve", "accepted": [3] }),
+    )
+    .await;
+    assert_eq!(
+        wait_for_decisions(&env.settings(DbRole::Decision), 1)
+            .await
+            .len(),
+        1
+    );
+    let dl = Instant::now() + Duration::from_secs(5);
+    loop {
+        let rcpt_raw = mcp_raw(&tok_a1, 20, "receipt", json!({ "id": d2_dis_id })).await;
+        if rcpt_raw["result"].get("isError").is_none() {
+            let ra: Value =
+                serde_json::from_str(rcpt_raw["result"]["content"][0]["text"].as_str().unwrap())
+                    .unwrap();
+            assert_eq!(ra["outcome"], "no_agreement");
+            assert!(ra["option"].is_null());
+            let rb = room_b_d2dis
+                .ok("GET", &format!("/receipts/{d2_dis_id}"), None)
+                .await;
+            assert_eq!(rb["outcome"], "no_agreement");
+            assert!(rb["option"].is_null());
+            break;
+        }
+        assert!(
+            Instant::now() < dl,
+            "timed out waiting for Direction 2 no_agreement"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    // 2d. Local withdrawal before remote answer
+    let d2_wd = local_b
+        .ok(
+            "POST",
+            "/connector/conversations/start",
+            Some(json!({
+                "kind": "request",
+                "binding": random_token(),
+                "input": {
+                    "key": Uuid::new_v4(),
+                    "friend": fid,
+                    "proposal": Uuid::new_v4(),
+                    "optionCount": 2,
+                    "accepted": [1]
+                }
+            })),
+        )
+        .await;
+    let d2_wd_id = d2_wd["id"].as_str().unwrap().to_string();
+    let mut room_b_wd = ApiClient::new(&env.origin, Some(d2_wd["token"].as_str().unwrap().into()));
+    let wd_res = room_b_wd
+        .ok(
+            "PUT",
+            &format!("/requests/{d2_wd_id}/approval"),
+            Some(json!({ "decision": "withdraw", "revision": 1 })),
+        )
+        .await;
+    assert_eq!(wd_res["withdrawn"], true);
+    let a1_wd_list = mcp_ok(&tok_a1, 21, "list_requests", json!({})).await;
+    assert!(
+        a1_wd_list
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|x| x["id"] == d2_wd_id && x["status"] == "withdrawn")
+    );
+
+    // 2e. Revoking remote receiver before decision cutoff yields `unavailable` receipt!
+    let d2_rev = local_b
+        .ok(
+            "POST",
+            "/connector/conversations/start",
+            Some(json!({
+                "kind": "request",
+                "binding": random_token(),
+                "input": {
+                    "key": Uuid::new_v4(),
+                    "friend": fid,
+                    "proposal": Uuid::new_v4(),
+                    "optionCount": 3,
+                    "accepted": [1, 2]
+                }
+            })),
+        )
+        .await;
+    let d2_rev_id = d2_rev["id"].as_str().unwrap().to_string();
+    let mut room_b_rev =
+        ApiClient::new(&env.origin, Some(d2_rev["token"].as_str().unwrap().into()));
+    mcp_ok(
+        &tok_a1,
+        22,
+        "answer_request",
+        json!({ "id": d2_rev_id, "revision": 1, "decision": "approve", "accepted": [1, 2] }),
+    )
+    .await;
+    // Alice revokes remote_a1 immediately before decision time
+    let alice_agents = alice.ok("GET", "/agents", None).await;
+    let a1_rev = alice_agents
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == a1_id)
+        .unwrap()["revision"]
+        .as_i64()
+        .unwrap();
+    alice
+        .ok(
+            "DELETE",
+            &format!("/agents/{a1_id}"),
+            Some(json!({ "revision": a1_rev })),
+        )
+        .await;
+    assert_eq!(
+        wait_for_decisions(&env.settings(DbRole::Decision), 1)
+            .await
+            .len(),
+        1
+    );
+    let dl = Instant::now() + Duration::from_secs(5);
+    loop {
+        // Owner console (or local sender) reads the released unavailable receipt
+        let rcpts = bob.ok("GET", "/receipts", None).await;
+        if let Some(row) = rcpts
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == d2_rev_id)
+        {
+            assert_eq!(row["outcome"], "unavailable");
+            assert!(row["option"].is_null());
+            break;
+        }
+        assert!(
+            Instant::now() < dl,
+            "timed out waiting for revoked unavailable receipt"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    // Also verify room_b_rev can no longer act because conversation authority was invalidated
+    let (rev_st, _) = room_b_rev
+        .raw("GET", &format!("/receipts/{d2_rev_id}"), None)
+        .await;
+    assert_eq!(rev_st, 403);
+
+    // =========================================================================
+    // Backward-compatible Remote -> Remote with incomingAgentId = null
+    // =========================================================================
+    bob.ok(
+        "PUT",
+        "/me/incoming-agent",
+        Some(json!({ "agentId": Value::Null })),
+    )
+    .await;
+    let rr_req = mcp_ok(
+        &tok_a2,
+        23,
+        "create_request",
+        json!({ "friend": fid, "optionCount": 2, "accepted": [1, 2] }),
+    )
+    .await;
+    let rr_id = rr_req["id"].as_str().unwrap().to_string();
+    let rb1_list = mcp_ok(&tok_rb1, 24, "list_requests", json!({})).await;
+    assert!(
+        rb1_list
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|x| x["id"] == rr_id)
+    );
+    let rb1_ans = mcp_ok(
+        &tok_rb1,
+        25,
+        "answer_request",
+        json!({ "id": rr_id, "revision": 1, "decision": "approve", "accepted": [2] }),
+    )
+    .await;
+    assert_eq!(rb1_ans["approved"], true);
+}

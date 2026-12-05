@@ -6,7 +6,7 @@ use tokio_postgres::Client;
 
 use crate::agent_routes::agent_route;
 use crate::practice::hosted_practice_decision;
-use crate::requests::{approve_request, start_request};
+use crate::requests::{approve_request, start_request_with_status};
 
 fn hosted_tools_list() -> Value {
     json!([
@@ -311,11 +311,16 @@ async fn call_hosted_tool(
         }
         "create_request" => {
             actor.require_scope("requests")?;
+            let agent = actor
+                .agent
+                .as_ref()
+                .ok_or_else(|| pv_core::Problem::forbidden("agent_required"))?;
             let m = pv_core::input::fields(
                 args,
                 &["friend", "optionCount", "accepted"],
                 &["proposal", "key"],
             )?;
+            let friend_id = pv_core::input::uuid_str(m.get("friend"))?;
             let proposal = match m.get("proposal") {
                 Some(v) => pv_core::input::uuid_str(Some(v))?,
                 None => uuid::Uuid::new_v4(),
@@ -326,12 +331,107 @@ async fn call_hosted_tool(
             };
             let body = json!({
                 "key": key,
-                "friend": m.get("friend").unwrap(),
+                "friend": friend_id,
                 "proposal": proposal,
                 "optionCount": m.get("optionCount").unwrap(),
                 "accepted": m.get("accepted").unwrap(),
             });
-            let id = start_request(db, actor, &body, timing, notice, false).await?;
+            let (id, created) =
+                start_request_with_status(db, actor, &body, timing, notice, false).await?;
+            if created {
+                let incoming_row = db
+                    .query_opt(
+                        "SELECT ab.id AS incoming_id, ab.host AS incoming_host, \
+                                ab.revoked_at IS NULL AS not_revoked, \
+                                ab.linked_at IS NOT NULL AS is_linked, \
+                                ab.token_hash IS NOT NULL AS has_token, \
+                                ab.scopes @> ARRAY['requests','receipts'] AS has_scopes, \
+                                EXISTS (SELECT 1 FROM pv.hosted_grants hg WHERE hg.agent = ab.id) AS has_grant \
+                         FROM pv.friendships f \
+                         JOIN pv.owners ob ON ob.id = CASE WHEN f.sender = $1 THEN f.recipient ELSE f.sender END \
+                         JOIN pv.agents ab ON ab.id = ob.incoming_agent AND ab.owner_id = ob.id \
+                         WHERE f.id = $2",
+                        &[&actor.owner, &friend_id],
+                    )
+                    .await
+                    .map_err(pv_db::map_db_err)?;
+                if let Some(inc) = incoming_row {
+                    let inc_id: uuid::Uuid = inc.get("incoming_id");
+                    let inc_host: String = inc.get("incoming_host");
+                    let not_revoked: bool = inc.get("not_revoked");
+                    let is_linked: bool = inc.get("is_linked");
+                    let has_token: bool = inc.get("has_token");
+                    let has_scopes: bool = inc.get("has_scopes");
+                    let has_grant: bool = inc.get("has_grant");
+                    let is_active_local =
+                        !matches!(inc_host.as_str(), "remote-mcp" | "dots" | "muse")
+                            && not_revoked
+                            && has_token
+                            && has_scopes;
+                    let is_active_remote = matches!(inc_host.as_str(), "remote-mcp" | "dots")
+                        && not_revoked
+                        && is_linked
+                        && has_grant
+                        && has_scopes;
+                    if is_active_local {
+                        let dest = db
+                            .query_opt(
+                                "SELECT agent_b, notice, consent_b, incoming_rev, grant_rev, sender_rev, receiver_rev \
+                                 FROM pv.conversation_destination($1, $2, $3)",
+                                &[&agent.id, &friend_id, &notice.version],
+                            )
+                            .await
+                            .map_err(pv_db::map_db_err)?
+                            .ok_or_else(|| {
+                                pv_core::Problem::conflict("conversation_route_unavailable")
+                            })?;
+                        let agent_b: uuid::Uuid = dest.get("agent_b");
+                        let d_notice: String = dest.get("notice");
+                        let d_consent_b: i32 = dest.get("consent_b");
+                        let d_incoming_rev: i32 = dest.get("incoming_rev");
+                        let d_grant_rev: i32 = dest.get("grant_rev");
+                        let d_sender_rev: i32 = dest.get("sender_rev");
+                        let d_receiver_rev: i32 = dest.get("receiver_rev");
+                        db.execute(
+                            "UPDATE pv.requests SET conversation_scoped=true,agent_b=$2 WHERE id=$1",
+                            &[&id, &agent_b],
+                        )
+                        .await
+                        .map_err(pv_db::map_db_err)?;
+                        db.execute(
+                            "INSERT INTO pv.conversation_rooms(request_id,kind,notice,consent_b,incoming_rev,grant_rev,sender_rev,receiver_rev) \
+                             VALUES($1,'request',$2,$3,$4,$5,$6,$7)",
+                            &[
+                                &id,
+                                &d_notice,
+                                &d_consent_b,
+                                &d_incoming_rev,
+                                &d_grant_rev,
+                                &d_sender_rev,
+                                &d_receiver_rev,
+                            ],
+                        )
+                        .await
+                        .map_err(pv_db::map_db_err)?;
+                        let auth_ok: bool = db
+                            .query_one(
+                                "SELECT EXISTS (SELECT 1 FROM pv.conversation_authority($1, $2)) AS ok",
+                                &[&id, &notice.version],
+                            )
+                            .await
+                            .map_err(pv_db::map_db_err)?
+                            .get("ok");
+                        pv_core::error::ensure(auth_ok, 403, "conversation_unavailable")?;
+                    } else if is_active_remote {
+                        db.execute(
+                            "UPDATE pv.requests SET agent_b=$2 WHERE id=$1",
+                            &[&id, &inc_id],
+                        )
+                        .await
+                        .map_err(pv_db::map_db_err)?;
+                    }
+                }
+            }
             Ok(json!({ "id": id, "proposal": proposal, "key": key }))
         }
         "answer_request" => {
