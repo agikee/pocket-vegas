@@ -116,8 +116,12 @@ let sseConnected = false;
 let countdownTimer: ReturnType<typeof setInterval> | undefined;
 const copyResetTimers = new WeakMap<HTMLElement, ReturnType<typeof setTimeout>>();
 
+function currentAuthDestination(fallback = 'desk'): string {
+  return pendingPostAuthRoute || (openDotsAfterLogin ? 'agents/link/dots' : fallback);
+}
+
 function postAuthRoute(fallback = 'desk'): string {
-  const dest = pendingPostAuthRoute || (openDotsAfterLogin ? 'agents/link/dots' : fallback);
+  const dest = currentAuthDestination(fallback);
   pendingPostAuthRoute = null;
   openDotsAfterLogin = false;
   return dest;
@@ -125,8 +129,14 @@ function postAuthRoute(fallback = 'desk'): string {
 
 function parseInviteHandle(section: string | undefined, rawHandle: string | undefined): string | null {
   if (section !== 'add' || !rawHandle) return null;
-  const cleaned = decodeURIComponent(rawHandle).trim().replace(/^@+/, '');
-  return /^[a-z][a-z0-9_]{2,39}$/i.test(cleaned) ? cleaned : null;
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(rawHandle);
+  } catch {
+    return null;
+  }
+  const cleaned = decoded.trim().replace(/^@+/, '').toLowerCase();
+  return /^[a-z][a-z0-9_]{2,39}$/.test(cleaned) ? cleaned : null;
 }
 
 function syncCountdowns(): void {
@@ -452,7 +462,7 @@ async function render(focus = false): Promise<void> {
       if (view === 'agents' && id === 'link') {
         const linkHost = host || routeQuery().get('host') || undefined;
         if (linkHost === 'dots') openDotsAfterLogin = true;
-        if (isHostSlug(linkHost)) pendingPostAuthRoute = 'agents/link/' + linkHost;
+        pendingPostAuthRoute = isHostSlug(linkHost) ? 'agents/link/' + linkHost : 'agents/link';
       }
       const inviteHandle = view === 'friends' ? parseInviteHandle(id, host) : null;
       if (inviteHandle) pendingPostAuthRoute = 'friends/add/@' + inviteHandle;
@@ -1199,7 +1209,7 @@ document.addEventListener('submit', async (event) => {
           ? emailRequest?.body
           : {
               email: val('email').trim(),
-              destination: openDotsAfterLogin ? 'agents/link/dots' : 'desk',
+              destination: currentAuthDestination('desk'),
               ...(inviteInput ? { inviteCode: val('inviteCode').trim() } : {}),
             };
       if (!body) return;
@@ -1270,7 +1280,8 @@ document.addEventListener('submit', async (event) => {
         throw error;
       }
       forgetSignup();
-      go(completed.destination || postAuthRoute('desk'));
+      const fallbackRoute = postAuthRoute('desk');
+      go(completed.destination || fallbackRoute);
       return;
     }
     if (op === 'google-link') {
@@ -1278,7 +1289,8 @@ document.addEventListener('submit', async (event) => {
         password: val('password'),
         draftId: form.dataset.googleDraft,
       });
-      go(completed.destination || postAuthRoute('desk'));
+      const fallbackRoute = postAuthRoute('desk');
+      go(completed.destination || fallbackRoute);
       return;
     }
     if (op === 'login') {
@@ -1524,7 +1536,9 @@ document.addEventListener('click', async (event) => {
       try {
         const entry = route()[0] === 'login' ? 'login' : 'signup';
         const destination =
-          state.google?.destination || (openDotsAfterLogin ? 'agents/link/dots' : 'desk');
+          state.google?.destination ||
+          state.verifiedEmail?.destination ||
+          currentAuthDestination('desk');
         const start = await api<{ url: string }>('/auth/google/start', 'POST', {
           entry,
           destination,

@@ -6,7 +6,7 @@ use http::HeaderMap;
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header, jwk::JwkSet};
 use pv_core::crypto::{digest_hex, random_token, sha256_b64url};
 use pv_core::error::{Problem, Result, ensure};
-use pv_core::input::{choice, fields, is_token43, is_valid_email};
+use pv_core::input::{choice, fields, is_token43, is_valid_email, validate_auth_destination};
 use pv_db::{map_db_err, pg_constraint, transaction};
 use reqwest::Client;
 use serde::Deserialize;
@@ -368,15 +368,7 @@ pub async fn google_entry(
     if path == "/auth/google/start" && method == "POST" {
         let obj = fields(body, &["entry", "destination"], &[])?;
         let entry_mode = choice(obj.get("entry"), &["login", "signup"])?;
-        let dest = choice(
-            obj.get("destination"),
-            &[
-                "desk",
-                "agents/link",
-                "agents/link/dots",
-                "agents/link/remote-mcp",
-            ],
-        )?;
+        let dest = validate_auth_destination(obj.get("destination"))?;
         let k = format!("google-start:{remote}");
         throttle_pool(&state.pool, &[(&k, 120)]).await?;
         let db = state
@@ -391,7 +383,7 @@ pub async fn google_entry(
         )
         .await
         .map_err(map_db_err)?;
-        let (secret, cookie) = insert_flow(&db, &state.origin, entry_mode, dest, None).await?;
+        let (secret, cookie) = insert_flow(&db, &state.origin, entry_mode, &dest, None).await?;
         return Ok((
             json!({ "url": provider.authorize_url(&state.origin, &secret) }),
             vec![cookie],

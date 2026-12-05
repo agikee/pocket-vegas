@@ -153,6 +153,7 @@ export interface GooglePending {
 export interface EmailPending {
   draftId: string;
   email: string;
+  destination?: string;
 }
 
 export interface DecisionTags {

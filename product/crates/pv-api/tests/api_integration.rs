@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use pv_api::dots::DotsClientRegistry;
 use pv_api::email_verification::EmailVerificationConfig;
+use pv_api::google_login::GoogleProvider;
 use pv_api::resend::{MailFuture, MailMessage, MailOutcome, Mailer};
 use pv_api::server::{router_tcp, router_tunnel};
 use pv_api::state::{AppMode, AppState};
@@ -169,6 +170,16 @@ struct TestEnv {
 
 impl TestEnv {
     async fn start(pg_port: u16, mode: AppMode, with_email: bool, require_invite: bool) -> Self {
+        Self::start_with_google(pg_port, mode, with_email, require_invite, false).await
+    }
+
+    async fn start_with_google(
+        pg_port: u16,
+        mode: AppMode,
+        with_email: bool,
+        require_invite: bool,
+        with_google: bool,
+    ) -> Self {
         let root = product_root();
         let short = &Uuid::new_v4().simple().to_string()[..8];
         let dir = PathBuf::from(format!("/tmp/pv-api-{short}"));
@@ -234,7 +245,17 @@ impl TestEnv {
             },
             dots_plugin_url: None,
             dots_registry: Arc::new(DotsClientRegistry::default()),
-            google: None,
+            google: if with_google {
+                GoogleProvider::new(
+                    Some("test-google-client-id"),
+                    Some("test-google-client-secret"),
+                    None,
+                    None,
+                )
+                .map(Arc::new)
+            } else {
+                None
+            },
             email,
             operator_token: Some("0123456789abcdef0123456789abcdef".to_string()),
             hash_semaphore: Arc::new(Semaphore::new(2)),
@@ -3558,4 +3579,208 @@ async fn remote_local_bidirectional_interop_isolation_and_revocation() {
     )
     .await;
     assert_eq!(rb1_ans["approved"], true);
+}
+
+#[tokio::test]
+async fn auth_deeplink_destinations_preserved_and_validated() {
+    let env = TestEnv::start_with_google(55647, AppMode::Full, true, false, true).await;
+    let http = Client::builder().build().unwrap();
+    let notice: Value = http
+        .get(format!("{}/api/v1/notice", env.origin))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+
+    // 1. Email verification end-to-end preserves agents/link/cursor, friends/add/@<handle>,
+    //    and canonical 35-char default pv_<hex> handles.
+    for (idx, (email, handle, dest)) in [
+        (
+            "cursor-link@example.invalid",
+            "cursor_dest_user",
+            "agents/link/cursor",
+        ),
+        (
+            "friend-invite@example.invalid",
+            "invite_dest_user",
+            "friends/add/@alice_42",
+        ),
+        (
+            "default-handle@example.invalid",
+            "default_dest_user",
+            "friends/add/@pv_0123456789abcdef0123456789abcdef",
+        ),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let start_resp = http
+            .post(format!("{}/api/v1/auth/email/start", env.origin))
+            .header("Origin", &env.origin)
+            .json(&json!({ "email": email, "destination": dest }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            start_resp.status().as_u16(),
+            202,
+            "email start failed for case {idx} ({dest})"
+        );
+        let tok = env.mailer.last_token();
+        let open_resp = http
+            .post(format!("{}/api/v1/auth/email/open", env.origin))
+            .header("Origin", &env.origin)
+            .json(&json!({ "token": tok }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(open_resp.status().as_u16(), 200);
+        let email_cookie = open_resp
+            .headers()
+            .get("set-cookie")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string();
+        let pending: Value = http
+            .get(format!("{}/api/v1/auth/email/pending", env.origin))
+            .header("Cookie", &email_cookie)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(pending["destination"], *dest);
+        let created: Value = http
+            .post(format!("{}/api/v1/signup", env.origin))
+            .header("Origin", &env.origin)
+            .header("Cookie", &email_cookie)
+            .json(&json!({
+                "name": format!("Dest Owner {idx}"),
+                "draftId": pending["draftId"],
+                "password": "deep-link-passphrase-1234",
+                "handle": handle,
+                "termsVersion": notice["termsVersion"],
+                "privacyVersion": notice["privacyVersion"],
+                "agreementAccepted": true,
+                "consentVersion": notice["version"],
+                "consentAllowed": true,
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(created["handle"], *handle);
+        assert_eq!(created["destination"], *dest);
+    }
+
+    // 2. Google auth start accepts desk, agents/link, all 12 host slugs, and canonical friend invites,
+    //    and persists the exact destination in pv.google_auth_flows.
+    let admin_pool = env.settings(DbRole::Admin).build_pool().unwrap();
+    let admin = admin_pool.get().await.unwrap();
+    let mut google_dests = vec![
+        "desk".to_string(),
+        "agents/link".to_string(),
+        "friends/add/@alice_42".to_string(),
+        "friends/add/@pv_0123456789abcdef0123456789abcdef".to_string(),
+    ];
+    for host in pv_core::input::SUPPORTED_HOSTS {
+        google_dests.push(format!("agents/link/{host}"));
+    }
+    for dest in &google_dests {
+        let resp = http
+            .post(format!("{}/api/v1/auth/google/start", env.origin))
+            .header("Origin", &env.origin)
+            .json(&json!({ "entry": "signup", "destination": dest }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.status().as_u16(),
+            200,
+            "google start should accept {dest}"
+        );
+        let cookie_hdr = resp
+            .headers()
+            .get("set-cookie")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
+        let secret = cookie_hdr
+            .split(';')
+            .next()
+            .unwrap()
+            .split_once('=')
+            .unwrap()
+            .1;
+        let digest = pv_core::crypto::digest_hex(secret);
+        let body: Value = resp.json().await.unwrap();
+        assert!(
+            body["url"]
+                .as_str()
+                .unwrap()
+                .starts_with("https://accounts.google.com/o/oauth2/v2/auth")
+        );
+        let stored: String = admin
+            .query_one(
+                "SELECT destination FROM pv.google_auth_flows WHERE digest=$1",
+                &[&digest],
+            )
+            .await
+            .unwrap()
+            .get("destination");
+        assert_eq!(&stored, dest);
+    }
+
+    // 3. Both /auth/email/start and /auth/google/start reject invalid/unsafe destinations with 400 invalid_input.
+    for bad in [
+        "https://evil.example",
+        "//evil.example",
+        "agents/link/unknown",
+        "agents/link/Cursor",
+        "friends/add/@Alice",
+        "friends/add/@ab",
+        "friends/add/alice",
+        "../settings",
+        "desk?x=1",
+    ] {
+        let email_bad = http
+            .post(format!("{}/api/v1/auth/email/start", env.origin))
+            .header("Origin", &env.origin)
+            .json(&json!({ "email": "bad-dest@example.invalid", "destination": bad }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            email_bad.status().as_u16(),
+            400,
+            "email start should reject {bad}"
+        );
+        let email_err: Value = email_bad.json().await.unwrap();
+        assert_eq!(email_err["error"], "invalid_input");
+
+        let google_bad = http
+            .post(format!("{}/api/v1/auth/google/start", env.origin))
+            .header("Origin", &env.origin)
+            .json(&json!({ "entry": "login", "destination": bad }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            google_bad.status().as_u16(),
+            400,
+            "google start should reject {bad}"
+        );
+        let google_err: Value = google_bad.json().await.unwrap();
+        assert_eq!(google_err["error"], "invalid_input");
+    }
 }

@@ -1344,3 +1344,80 @@ test('segmented local vs. remote host picker on #agents/link: segments, capabili
 
   assert.equal(pageErrors.length, 0, `Unexpected page errors: ${pageErrors.join('; ')}`);
 });
+
+test('signed-out deep links (#agents/link/cursor and #friends/add/@handle) survive email-verification signup', async (t) => {
+  const stack = await startStack(t, { withEmail: true });
+  const browser = await chromium.launch({
+    channel: process.env.PV_CHROME_CHANNEL || 'chrome',
+    headless: true,
+  });
+  t.after(() => browser.close());
+
+  async function completeEmailSignupFromDeepLink(
+    deepLinkHash: string,
+    name: string,
+    handle: string,
+  ): Promise<{ page: Page; pageErrors: string[] }> {
+    const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    const startPage = await ctx.newPage();
+    startPage.setDefaultTimeout(10000);
+    const pageErrors: string[] = [];
+    startPage.on('pageerror', (err) => pageErrors.push(err.message));
+
+    await startPage.goto(`${stack.origin}/#${deepLinkHash}`);
+    await startPage.getByRole('heading', { name: 'Create your account' }).waitFor();
+    const email = `${handle}@example.invalid`;
+    await startPage.getByLabel('Email', { exact: true }).fill(email);
+    await startPage.getByRole('button', { name: 'Email me a verification link' }).click();
+    await startPage.getByRole('heading', { name: 'Check your email' }).waitFor();
+
+    const mail = stack.emails.at(-1);
+    assert.ok(mail, `expected verification email for ${email}`);
+    assert.equal(mail.to, email);
+
+    // Open the emailed link in a brand-new tab (without in-memory pendingPostAuthRoute)
+    // to verify server-side destination preservation end-to-end.
+    const verifyPage = await ctx.newPage();
+    verifyPage.setDefaultTimeout(10000);
+    verifyPage.on('pageerror', (err) => pageErrors.push(err.message));
+    await verifyPage.goto(mail.url.toString());
+    await verifyPage.getByRole('button', { name: 'Verify and continue' }).click();
+    await verifyPage.getByRole('heading', { name: 'Finish creating your account' }).waitFor();
+    await verifyPage.getByLabel('Your name', { exact: true }).fill(name);
+    await verifyPage.getByLabel('Public handle', { exact: true }).fill(handle);
+    await verifyPage.getByLabel('Password', { exact: true }).fill('deep-link-passphrase-1234');
+    await verifyPage.getByRole('checkbox', { name: /I agree to the Terms of Service/ }).check();
+    await verifyPage.getByRole('button', { name: 'Create account' }).click();
+    return { page: verifyPage, pageErrors };
+  }
+
+  // 1. Signed-out #agents/link/cursor -> email verification signup -> lands on #agents/link/cursor
+  const cursorOwner = await completeEmailSignupFromDeepLink(
+    'agents/link/cursor',
+    'Casey Rivera',
+    'casey_cursor',
+  );
+  await cursorOwner.page.getByRole('heading', { name: 'Link an agent' }).waitFor();
+  assert.equal(cursorOwner.page.url(), `${stack.origin}/#agents/link/cursor`);
+  assert.equal(
+    await cursorOwner.page.locator('[data-host-segment="local"]').getAttribute('aria-pressed'),
+    'true',
+  );
+  assert.equal(await cursorOwner.page.locator('select[name="host"]').inputValue(), 'cursor');
+  assert.deepEqual(cursorOwner.pageErrors, []);
+
+  // 2. Signed-out #friends/add/@Casey_Cursor (mixed case) -> canonicalized -> survives email signup -> lands on #friends/add/@casey_cursor
+  const invitedOwner = await completeEmailSignupFromDeepLink(
+    'friends/add/@Casey_Cursor',
+    'Devon Park',
+    'devon_invite',
+  );
+  await invitedOwner.page.getByRole('heading', { name: 'Friends', exact: true }).waitFor();
+  assert.equal(invitedOwner.page.url(), `${stack.origin}/#friends/add/@casey_cursor`);
+  assert.equal(
+    await invitedOwner.page.locator('form[data-op="find-friend"] input[name="query"]').inputValue(),
+    '@casey_cursor',
+  );
+  await invitedOwner.page.getByText('Casey Rivera').waitFor();
+  assert.deepEqual(invitedOwner.pageErrors, []);
+});

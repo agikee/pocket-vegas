@@ -4,7 +4,9 @@ use deadpool_postgres::Pool;
 use http::HeaderMap;
 use pv_core::crypto::{digest_hex, hmac_sha256_b64url};
 use pv_core::error::{Problem, Result, ensure};
-use pv_core::input::{choice, fields, is_token43, is_valid_strict_email, string_val};
+use pv_core::input::{
+    fields, is_token43, is_valid_strict_email, string_val, validate_auth_destination,
+};
 use pv_db::{map_db_err, transaction};
 use serde_json::{Value, json};
 use tokio_postgres::Client;
@@ -235,16 +237,7 @@ pub async fn email_route(
         let obj = fields(body, &["email", "destination"], &[])?;
         let email = string_val(obj.get("email"), 3, 254)?.to_ascii_lowercase();
         ensure(is_valid_strict_email(&email), 400, "invalid_input")?;
-        let dest = choice(
-            obj.get("destination"),
-            &[
-                "desk",
-                "agents/link",
-                "agents/link/dots",
-                "agents/link/remote-mcp",
-            ],
-        )?
-        .to_string();
+        let dest = validate_auth_destination(obj.get("destination"))?;
 
         let ip_k = format!("email-start-ip:{remote}");
         let em_k = format!("email-start-address:{email}");

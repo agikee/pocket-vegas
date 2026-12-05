@@ -145,6 +145,43 @@ pub fn is_valid_handle_raw(raw: &str) -> bool {
             .all(|&b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
+pub fn is_canonical_handle(raw: &str) -> bool {
+    is_valid_handle_raw(raw) && !raw.bytes().any(|b| b.is_ascii_uppercase())
+}
+
+pub const SUPPORTED_HOSTS: [&str; 12] = [
+    "generic",
+    "codex",
+    "claude-desktop",
+    "claude-code",
+    "antigravity",
+    "cursor",
+    "windsurf",
+    "vscode",
+    "gemini-cli",
+    "remote-mcp",
+    "dots",
+    "muse",
+];
+
+pub fn validate_auth_destination(raw: Option<&Value>) -> Result<String> {
+    let s = raw
+        .and_then(Value::as_str)
+        .ok_or_else(Problem::invalid_input)?;
+    if s == "desk" || s == "agents/link" {
+        return Ok(s.to_string());
+    }
+    if let Some(slug) = s.strip_prefix("agents/link/") {
+        ensure(SUPPORTED_HOSTS.contains(&slug), 400, "invalid_input")?;
+        return Ok(s.to_string());
+    }
+    if let Some(handle) = s.strip_prefix("friends/add/@") {
+        ensure(is_canonical_handle(handle), 400, "invalid_input")?;
+        return Ok(s.to_string());
+    }
+    Err(Problem::invalid_input())
+}
+
 pub fn is_valid_email(email: &str) -> bool {
     if email.len() < 3 || email.len() > 254 {
         return false;
@@ -183,4 +220,82 @@ pub fn is_profile_key(s: &str) -> bool {
         && bytes[1..]
             .iter()
             .all(|&b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::{SUPPORTED_HOSTS, validate_auth_destination};
+
+    #[test]
+    fn auth_destination_accepts_desk_agents_link_all_hosts_and_canonical_handles() {
+        assert_eq!(
+            validate_auth_destination(Some(&json!("desk"))).unwrap(),
+            "desk"
+        );
+        assert_eq!(
+            validate_auth_destination(Some(&json!("agents/link"))).unwrap(),
+            "agents/link"
+        );
+        for host in SUPPORTED_HOSTS {
+            let dest = format!("agents/link/{host}");
+            assert_eq!(validate_auth_destination(Some(&json!(dest))).unwrap(), dest);
+        }
+        for handle in [
+            "abc",
+            "alice_42",
+            "pv_0123456789abcdef0123456789abcdef",
+            "a123456789012345678901234567890123456789",
+        ] {
+            let dest = format!("friends/add/@{handle}");
+            assert_eq!(validate_auth_destination(Some(&json!(dest))).unwrap(), dest);
+        }
+    }
+
+    #[test]
+    fn auth_destination_rejects_invalid_and_unsafe_values() {
+        let invalid = [
+            json!(""),
+            json!(" "),
+            json!("desk "),
+            json!(" desk"),
+            json!("login"),
+            json!("signup"),
+            json!("agents/link/"),
+            json!("agents/link/unknown"),
+            json!("agents/link/Cursor"),
+            json!("agents/link/cursor?x=1"),
+            json!("agents/link/cursor#frag"),
+            json!("agents/link/cursor/extra"),
+            json!("friends/add/alice"),
+            json!("friends/add/@"),
+            json!("friends/add/@ab"),
+            json!("friends/add/@1abc"),
+            json!("friends/add/@_abc"),
+            json!("friends/add/@Alice"),
+            json!("friends/add/@alice-bob"),
+            json!("friends/add/@alice/extra"),
+            json!("friends/add/@alice?x=1"),
+            json!("friends/add/@a1234567890123456789012345678901234567890"),
+            json!("https://evil.example"),
+            json!("//evil.example"),
+            json!("javascript:alert(1)"),
+            json!("../settings"),
+            json!("desk\n"),
+            json!(null),
+            json!(123),
+        ];
+        for bad in invalid {
+            let err = validate_auth_destination(Some(&bad)).unwrap_err();
+            assert_eq!(err.status, 400, "expected 400 for {bad}");
+            assert_eq!(
+                err.code, "invalid_input",
+                "expected invalid_input for {bad}"
+            );
+        }
+        let missing = validate_auth_destination(None).unwrap_err();
+        assert_eq!(missing.status, 400);
+        assert_eq!(missing.code, "invalid_input");
+    }
 }

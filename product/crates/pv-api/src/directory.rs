@@ -21,20 +21,7 @@ use uuid::Uuid;
 use crate::admission::charge_owner;
 
 pub const SCOPES: [&str; 4] = ["friends", "access", "requests", "receipts"];
-pub const HOSTS: [&str; 12] = [
-    "generic",
-    "codex",
-    "claude-desktop",
-    "claude-code",
-    "antigravity",
-    "cursor",
-    "windsurf",
-    "vscode",
-    "gemini-cli",
-    "remote-mcp",
-    "dots",
-    "muse",
-];
+pub const HOSTS: [&str; 12] = pv_core::input::SUPPORTED_HOSTS;
 pub const GRANT_FIELDS: [&str; 1] = ["invite"];
 
 const READINESS_COLUMNS: &str = "c.verified_at, \
