@@ -46,12 +46,14 @@ import {
 import {
   cloudUnavailable,
   connectionPanel,
-  dotsPreview,
-  remoteMcpPreview,
+  hostGroup,
+  hostGuideMarkup,
   hostName,
   hostNote,
   hostSubmitLabel,
+  isHostSlug,
   pairingBody,
+  segmentSummary,
   setConnectorPlatforms,
   stateLabel,
   supportsAction,
@@ -201,7 +203,13 @@ window.addEventListener('pageshow', (event) => {
 
 const pilot = (): boolean => state.notice?.mode === 'onboarding';
 let updatesStarted = false;
-const route = (): string[] => location.hash.slice(1).split('/');
+const route = (): string[] => (location.hash.slice(1).split('?')[0] ?? '').split('/');
+const routeQuery = (): URLSearchParams =>
+  new URLSearchParams(location.hash.slice(1).split('?')[1] ?? '');
+const resolveLinkHost = (pathHost: string | undefined): string => {
+  const candidate = pathHost || routeQuery().get('host') || undefined;
+  return isHostSlug(candidate) ? candidate! : 'codex';
+};
 const go = (path: string): void => {
   if (location.hash === '#' + path) void render();
   else location.hash = path;
@@ -441,7 +449,11 @@ async function render(focus = false): Promise<void> {
       if (section === 'service') restoredFocus = $opt('policy-terms');
       if (section === 'privacy') restoredFocus = $opt('policy-privacy');
     } else if (!me) {
-      if (view === 'agents' && id === 'link' && host === 'dots') openDotsAfterLogin = true;
+      if (view === 'agents' && id === 'link') {
+        const linkHost = host || routeQuery().get('host') || undefined;
+        if (linkHost === 'dots') openDotsAfterLogin = true;
+        if (isHostSlug(linkHost)) pendingPostAuthRoute = 'agents/link/' + linkHost;
+      }
       const inviteHandle = view === 'friends' ? parseInviteHandle(id, host) : null;
       if (inviteHandle) pendingPostAuthRoute = 'friends/add/@' + inviteHandle;
       view = view === 'login' ? 'login' : 'signup';
@@ -545,7 +557,7 @@ async function render(focus = false): Promise<void> {
           signed,
           view === 'agent' ? (id ?? null) : null,
           linking,
-          host === 'dots' || host === 'remote-mcp' ? host : 'codex',
+          linking ? resolveLinkHost(host) : 'codex',
         );
         const agentForm = main.querySelector<HTMLFormElement>('[data-op="agent"]');
         if (linking && agentForm) updateHostForm(agentForm);
@@ -774,16 +786,19 @@ function updateHostForm(form: HTMLFormElement): void {
   const hostSelectEl = formSelect(form, 'host');
   if (!hostSelectEl) return;
   const host = hostSelectEl.value;
+  const group = hostGroup(host);
+  if (group === 'remote') form.dataset.lastRemoteHost = host;
+  else form.dataset.lastLocalHost = host;
+  for (const btn of form.querySelectorAll<HTMLButtonElement>('[data-host-segment]')) {
+    btn.setAttribute('aria-pressed', String(btn.dataset.hostSegment === group));
+  }
+  const summaryEl = form.querySelector<HTMLElement>('[data-segment-summary]');
+  if (summaryEl) summaryEl.textContent = segmentSummary(group);
   const noteEl = form.querySelector<HTMLElement>('.host-note');
   if (noteEl) noteEl.textContent = hostNote(host);
   const guideEl = form.querySelector<HTMLElement>('[data-host-guide]');
   if (guideEl) {
-    guideEl.innerHTML =
-      host === 'dots' && cloudUnavailable(host)
-        ? dotsPreview(pilot())
-        : host === 'remote-mcp' && cloudUnavailable(host)
-          ? remoteMcpPreview(pilot())
-          : '';
+    guideEl.innerHTML = hostGuideMarkup(host, pilot());
   }
   for (const key of Object.keys(permissions)) {
     const input = formInput(form, key);
@@ -805,6 +820,26 @@ function updateHostForm(form: HTMLFormElement): void {
     button.disabled = cloudUnavailable(host);
   }
   syncAccessLimits(form, false);
+}
+
+function selectHostSegment(form: HTMLFormElement, group: 'local' | 'remote'): void {
+  const hostSelectEl = formSelect(form, 'host');
+  if (!hostSelectEl) return;
+  if (hostGroup(hostSelectEl.value) === group) {
+    updateHostForm(form);
+    return;
+  }
+  const nextHost =
+    group === 'remote'
+      ? form.dataset.lastRemoteHost || 'remote-mcp'
+      : form.dataset.lastLocalHost || 'codex';
+  const name = formInput(form, 'name');
+  hostSelectEl.value = nextHost;
+  if (name && (!name.value.trim() || name.value === name.defaultValue)) {
+    name.defaultValue = hostName(nextHost);
+    name.value = name.defaultValue;
+  }
+  updateHostForm(form);
 }
 
 function confirmation(
@@ -1404,6 +1439,31 @@ document.addEventListener('submit', async (event) => {
   }
 });
 
+document.addEventListener('keydown', (event) => {
+  const target = event.target;
+  if (!(target instanceof HTMLButtonElement) || !target.dataset.hostSegment) return;
+  if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+  const group = target.closest<HTMLElement>('[data-host-segments]');
+  const form = target.closest<HTMLFormElement>('form[data-op="agent"]');
+  if (!group || !form) return;
+  const buttons = [...group.querySelectorAll<HTMLButtonElement>('[data-host-segment]')];
+  if (buttons.length < 2) return;
+  event.preventDefault();
+  const idx = buttons.indexOf(target);
+  const nextIdx =
+    event.key === 'Home'
+      ? 0
+      : event.key === 'End'
+        ? buttons.length - 1
+        : (idx + (event.key === 'ArrowRight' ? 1 : -1) + buttons.length) % buttons.length;
+  const nextBtn = buttons[nextIdx];
+  const seg = nextBtn?.dataset.hostSegment;
+  if (nextBtn && (seg === 'local' || seg === 'remote')) {
+    nextBtn.focus();
+    selectHostSegment(form, seg);
+  }
+});
+
 document.addEventListener('click', async (event) => {
   const target = event.target;
   if (!(target instanceof Element)) return;
@@ -1428,6 +1488,14 @@ document.addEventListener('click', async (event) => {
     return;
   }
   try {
+    if (el instanceof HTMLButtonElement && el.dataset.hostSegment) {
+      const form = el.closest<HTMLFormElement>('form[data-op="agent"]');
+      const seg = el.dataset.hostSegment;
+      if (form && (seg === 'local' || seg === 'remote')) {
+        selectHostSegment(form, seg);
+      }
+      return;
+    }
     if (el instanceof HTMLButtonElement && el.hasAttribute('data-add-field') && el.form) {
       addProfileField(el.form);
       return;

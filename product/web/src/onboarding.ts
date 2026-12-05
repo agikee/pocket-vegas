@@ -64,7 +64,7 @@ const hosts: Record<string, HostEntry> = {
   dots: {
     name: 'OpenAI Dots',
     setup:
-      'Connect OpenAI Dots in ChatGPT over HTTPS via OAuth. Supports identity checks, practice decisions, and permitted friend tools.',
+      'Connect OpenAI Dots in ChatGPT over HTTPS via OAuth. Supports identity checks, practice decisions, numbered friend decisions, and permitted friend tools. Local calendar free/busy meetings and encrypted shortlists require a local connector.',
     group: 'remote',
   },
   muse: {
@@ -74,11 +74,25 @@ const hosts: Record<string, HostEntry> = {
   },
 };
 
+export type HostGroup = 'local' | 'remote';
+
+export const isHostSlug = (host: string | undefined): boolean => Boolean(host && host in hosts);
+
+export const hostGroup = (host: string | undefined): HostGroup =>
+  (host ? hosts[host]?.group : undefined) ?? 'local';
+
 export const hostName = (host: string | undefined): string =>
   (host ? hosts[host]?.name : undefined) ?? 'Your agent';
 
 export const hosted = (host: string | undefined): boolean => agentHostCapabilities(host).hosted;
 export const supportsAction = supportsAgentAction;
+
+export function segmentSummary(group: HostGroup): string {
+  if (group === 'remote') {
+    return 'Zero-install HTTPS connection (/mcp) via OAuth 2.1 or Bearer token. Handles numbered friend decisions and receipts over HTTPS. Local calendar free/busy meetings and encrypted shortlists require a local connector.';
+  }
+  return 'Single-binary local connector. Handles numbered friend decisions, one-sentence private meetings, encrypted shortlists, and local calendars or profiles.';
+}
 
 export function nextActionPanel(state: AppState): string {
   const step = ownerNextAction(state);
@@ -121,7 +135,9 @@ export function stateLabel(a: Agent): string {
 }
 
 export function hostSelect(selected = 'codex'): string {
-  const renderGroup = (label: string, group: 'local' | 'remote'): string =>
+  const activeHost = isHostSlug(selected) ? selected : 'codex';
+  const activeGroup = hostGroup(activeHost);
+  const renderGroup = (label: string, group: HostGroup): string =>
     '<optgroup label="' +
     h(label) +
     '">' +
@@ -132,7 +148,7 @@ export function hostSelect(selected = 'codex'): string {
           '<option value="' +
           slug +
           '" ' +
-          (slug === selected ? 'selected' : '') +
+          (slug === activeHost ? 'selected' : '') +
           '>' +
           h(host.name) +
           '</option>',
@@ -140,10 +156,22 @@ export function hostSelect(selected = 'codex'): string {
       .join('') +
     '</optgroup>';
   return (
+    '<div class="host-picker">' +
+    '<div class="host-segments" role="group" aria-label="Connection type" data-host-segments>' +
+    '<button type="button" class="host-segment" data-host-segment="local" aria-pressed="' +
+    String(activeGroup === 'local') +
+    '"><strong>Local CLI &amp; IDE</strong><span>Single-binary connector</span></button>' +
+    '<button type="button" class="host-segment" data-host-segment="remote" aria-pressed="' +
+    String(activeGroup === 'remote') +
+    '"><strong>Remote web &amp; mobile MCP</strong><span>HTTPS OAuth 2.1 or Bearer</span></button>' +
+    '</div>' +
+    '<p class="note segment-summary" data-segment-summary>' +
+    h(segmentSummary(activeGroup)) +
+    '</p>' +
     '<label class="field">Agent app<select name="host">' +
-    renderGroup('Local desktop & IDE agents', 'local') +
-    renderGroup('Cloud & remote MCP agents', 'remote') +
-    '</select></label>'
+    renderGroup('Local CLI & IDE', 'local') +
+    renderGroup('Remote web & mobile MCP', 'remote') +
+    '</select></label></div>'
   );
 }
 
@@ -189,14 +217,20 @@ export function remoteMcpPreview(pilot = false): string {
   );
 }
 
+export function hostGuideMarkup(host: string, pilot = false): string {
+  if (host === 'dots' && cloudUnavailable(host)) return dotsPreview(pilot);
+  if (host === 'remote-mcp' && cloudUnavailable(host)) return remoteMcpPreview(pilot);
+  return '';
+}
+
 export function dotsPreview(pilot = false): string {
   return (
     '<details class="request-details dots-guide"><summary>View Dots setup</summary><ol>' +
     '<li>In ChatGPT Plugins, install PocketVegas if your workspace has shared it with you. Otherwise, choose <strong>+ → Add custom MCP server</strong> to create a private plugin using the deployment’s server URL and OAuth.</li>' +
     '<li>Choose Connect in ChatGPT. Enter the one-time code from the PocketVegas console on the PocketVegas authorization page.</li>' +
     '<li>Enable PocketVegas for your dot and ask it for your connected agent name and ID.</li></ol>' +
-    '<p class="note">Your dot can verify its identity, run practice decisions, and manage permitted friends and settings.' +
-    (pilot ? '' : ' Private friend meetings currently require a local agent.') +
+    '<p class="note">Your dot can verify its identity, run practice decisions, send and answer numbered friend decisions over HTTPS, and manage permitted friends and settings.' +
+    (pilot ? '' : ' Local calendar free/busy meetings and encrypted shortlists require a local connector.') +
     '</p></details>'
   );
 }

@@ -5,6 +5,7 @@ import { createInterface } from 'node:readline';
 import test from 'node:test';
 import { chromium, type Page } from 'playwright';
 import { pairingBody } from '../src/onboarding.ts';
+import { agentsPage } from '../src/views.ts';
 import { binPath, issueSignupInvite, linkConnectorDevice, spawnPocketVegas, startStack } from './harness.ts';
 
 async function assertDesignInvariants(page: Page, label: string, scope = 'main'): Promise<void> {
@@ -1162,6 +1163,183 @@ test('remote-to-local receiving-agent routing: #agents eligibility, dynamic help
   await assertDesignInvariants(page, 'agent-local-routing-1440');
   if (captureDir) {
     await page.screenshot({ path: join(captureDir, 'agent-local-routing-1440.png'), fullPage: true });
+  }
+
+  assert.equal(pageErrors.length, 0, `Unexpected page errors: ${pageErrors.join('; ')}`);
+});
+
+test('segmented local vs. remote host picker on #agents/link: segments, capabilities, scopes, deep links, and mobile layout', async (t) => {
+  // First verify initial HTML render (before updateHostForm) fixes submit CTA, muse scopes, and Dots copy
+  const prevLoc = globalThis.location;
+  Object.defineProperty(globalThis, 'location', {
+    configurable: true,
+    value: { origin: 'https://pocketvegas.dev', hostname: 'pocketvegas.dev', protocol: 'https:' },
+  });
+  try {
+    const baseState = {
+      me: {
+        id: 'owner-1',
+        name: 'Aster Rhodes',
+        email: 'aster@example.invalid',
+        handle: 'aster',
+        shareCode: 'CODE123',
+        consent: { version: 'v1', allowed: true, revision: 1, effectiveAt: '2026-12-05T00:00:00Z' },
+      },
+      notice: {
+        mode: 'full' as const,
+        version: 'v1',
+        termsVersion: 't1',
+        privacyVersion: 'p1',
+        termsText: 'Terms',
+        text: 'Notice',
+        privacyParagraphs: ['Privacy'],
+      },
+      agents: [],
+      friends: [],
+      meetings: [],
+      requests: [],
+      receipts: [],
+    };
+    const museHtml = agentsPage(baseState, null, true, 'muse');
+    assert.match(museHtml, /data-host-segment="remote" aria-pressed="true"/);
+    assert.match(museHtml, />Prepare connector<\/button>/);
+    assert.match(museHtml, /name="requests"[^>]*disabled/);
+    assert.match(museHtml, /name="receipts"[^>]*disabled/);
+    assert.equal(museHtml.includes('—'), false);
+
+    const dotsHtml = agentsPage(baseState, null, true, 'dots');
+    assert.match(dotsHtml, /data-host-segment="remote" aria-pressed="true"/);
+    assert.match(dotsHtml, />Connect OpenAI Dots<\/button>/);
+    assert.match(dotsHtml, /numbered friend decisions/);
+    assert.equal(/name="requests"[^>]*disabled/.test(dotsHtml), false);
+    assert.equal(dotsHtml.includes('—'), false);
+  } finally {
+    Object.defineProperty(globalThis, 'location', { configurable: true, value: prevLoc });
+  }
+
+  const stack = await startStack(t);
+  const captureDir = process.env.PV_CAPTURE_SCREENSHOT_DIR || '';
+  const browser = await chromium.launch({
+    channel: process.env.PV_CHROME_CHANNEL || 'chrome',
+    headless: true,
+  });
+  t.after(() => browser.close());
+
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const page = await ctx.newPage();
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+
+  await register(page, stack.origin, 'Aster Rhodes');
+  await page.goto(`${stack.origin}/#agents/link`);
+  await page.getByRole('heading', { name: 'Link an agent' }).waitFor();
+
+  const localSeg = page.locator('[data-host-segment="local"]');
+  const remoteSeg = page.locator('[data-host-segment="remote"]');
+  const hostSelectEl = page.locator('select[name="host"]');
+  const summaryEl = page.locator('[data-segment-summary]');
+  const submitBtn = page.locator('form[data-op="agent"] button[type="submit"]');
+
+  // 1. Default Local CLI & IDE segment (codex)
+  assert.equal(await localSeg.getAttribute('aria-pressed'), 'true');
+  assert.equal(await remoteSeg.getAttribute('aria-pressed'), 'false');
+  assert.equal(await hostSelectEl.inputValue(), 'codex');
+  assert.match(
+    (await summaryEl.textContent()) ?? '',
+    /Single-binary local connector.*one-sentence private meetings, encrypted shortlists/i,
+  );
+  assert.equal(await submitBtn.textContent(), 'Create pairing code');
+  await assertDesignInvariants(page, 'host-picker-local-1440');
+  if (captureDir) {
+    await page.screenshot({ path: join(captureDir, 'host-picker-local-1440.png'), fullPage: true });
+  }
+
+  // 2. Click Remote web & mobile MCP segment -> switches to remote-mcp, updates summary, name, CTA & guide
+  await remoteSeg.click();
+  assert.equal(await remoteSeg.getAttribute('aria-pressed'), 'true');
+  assert.equal(await localSeg.getAttribute('aria-pressed'), 'false');
+  assert.equal(await hostSelectEl.inputValue(), 'remote-mcp');
+  assert.equal(await page.getByLabel('Agent name').inputValue(), 'Any remote MCP agent');
+  assert.match(
+    (await summaryEl.textContent()) ?? '',
+    /Zero-install HTTPS connection.*numbered friend decisions and receipts over HTTPS/i,
+  );
+  assert.equal(await submitBtn.textContent(), 'Prepare remote MCP');
+  assert.equal(await page.getByLabel('Create and answer decision requests').isVisible(), true);
+  assert.equal(await page.getByLabel('Read decision receipts').isVisible(), true);
+  await page.locator('[data-host-guide] summary').waitFor();
+  await assertDesignInvariants(page, 'host-picker-remote-1440');
+  if (captureDir) {
+    await page.screenshot({ path: join(captureDir, 'host-picker-remote-1440.png'), fullPage: true });
+  }
+
+  // 3. Select Dots -> accurate numbered friend decisions copy + CTA; select Muse -> hides decision scopes
+  await hostSelectEl.selectOption('dots');
+  assert.equal(await submitBtn.textContent(), 'Connect OpenAI Dots');
+  await page.locator('[data-host-guide] summary').click();
+  assert.match(
+    (await page.locator('[data-host-guide]').textContent()) ?? '',
+    /send and answer numbered friend decisions over HTTPS.*local connector/i,
+  );
+
+  await hostSelectEl.selectOption('muse');
+  assert.equal(await submitBtn.textContent(), 'Prepare connector');
+  assert.equal(await page.getByLabel('Create and answer decision requests').isVisible(), false);
+  assert.equal(await page.getByLabel('Read decision receipts').isVisible(), false);
+  assert.equal(await page.getByLabel('Manage friends and inspect permissions').isVisible(), true);
+
+  // 4. Keyboard ArrowLeft from Remote segment switches back to Local CLI & IDE and restores codex + scopes
+  await remoteSeg.focus();
+  await page.keyboard.press('ArrowLeft');
+  assert.equal(await localSeg.getAttribute('aria-pressed'), 'true');
+  assert.equal(await hostSelectEl.inputValue(), 'codex');
+  assert.equal(await submitBtn.textContent(), 'Create pairing code');
+  assert.equal(await page.getByLabel('Create and answer decision requests').isVisible(), true);
+  assert.equal(await page.getByLabel('Read decision receipts').isVisible(), true);
+
+  // 5. Direct deep links (#agents/link/dots, #agents/link/muse, #agents/link?host=remote-mcp, #agents/link/cursor)
+  await page.goto(`${stack.origin}/#agents/link/dots`);
+  await submitBtn.filter({ hasText: 'Connect OpenAI Dots' }).waitFor();
+  assert.equal(await remoteSeg.getAttribute('aria-pressed'), 'true');
+  assert.equal(await hostSelectEl.inputValue(), 'dots');
+  await page.locator('[data-host-guide] summary').filter({ hasText: 'View Dots setup' }).waitFor();
+
+  await page.goto(`${stack.origin}/#agents/link/muse`);
+  await submitBtn.filter({ hasText: 'Prepare connector' }).waitFor();
+  assert.equal(await remoteSeg.getAttribute('aria-pressed'), 'true');
+  assert.equal(await hostSelectEl.inputValue(), 'muse');
+  assert.equal(await page.getByLabel('Create and answer decision requests').isVisible(), false);
+
+  await page.goto(`${stack.origin}/#agents/link?host=remote-mcp`);
+  await submitBtn.filter({ hasText: 'Prepare remote MCP' }).waitFor();
+  assert.equal(await remoteSeg.getAttribute('aria-pressed'), 'true');
+  assert.equal(await hostSelectEl.inputValue(), 'remote-mcp');
+
+  await page.goto(`${stack.origin}/#agents/link/cursor`);
+  await page.locator('[data-host-segment="local"][aria-pressed="true"]').waitFor();
+  await submitBtn.filter({ hasText: 'Create pairing code' }).waitFor();
+  assert.equal(await hostSelectEl.inputValue(), 'cursor');
+
+  // 6. Mobile 390x844 and 320x680 layout & >= 44px segment tap targets (both Local and Remote segments)
+  for (const [w, h, tag] of [
+    [390, 844, '390'],
+    [320, 680, '320'],
+  ] as const) {
+    await page.setViewportSize({ width: w, height: h });
+    await localSeg.click();
+    const localH = await localSeg.evaluate((el) => Math.round(el.getBoundingClientRect().height));
+    const remoteH = await remoteSeg.evaluate((el) => Math.round(el.getBoundingClientRect().height));
+    assert.ok(localH >= 44, `Local segment height at ${tag}px must be >= 44px, got ${localH}`);
+    assert.ok(remoteH >= 44, `Remote segment height at ${tag}px must be >= 44px, got ${remoteH}`);
+    await assertDesignInvariants(page, `host-picker-local-${tag}`);
+    if (captureDir) {
+      await page.screenshot({ path: join(captureDir, `host-picker-local-${tag}.png`), fullPage: true });
+    }
+    await remoteSeg.click();
+    await assertDesignInvariants(page, `host-picker-remote-${tag}`);
+    if (captureDir) {
+      await page.screenshot({ path: join(captureDir, `host-picker-remote-${tag}.png`), fullPage: true });
+    }
   }
 
   assert.equal(pageErrors.length, 0, `Unexpected page errors: ${pageErrors.join('; ')}`);

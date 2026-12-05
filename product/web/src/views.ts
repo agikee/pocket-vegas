@@ -28,11 +28,14 @@ import {
 import {
   nextActionPanel,
   canReceiveRequests,
+  cloudUnavailable,
   connectionPanel,
   hosted,
+  hostGuideMarkup,
   hostName,
   hostSelect,
   hostNote,
+  hostSubmitLabel,
   stateLabel,
   supportsAction,
 } from './onboarding.ts';
@@ -994,7 +997,9 @@ export function agentsPage(
       : hostSelect(selectedHost) +
         '<p class="note host-note" id="host-note">' +
         h(hostNote(selectedHost)) +
-        '</p><div data-host-guide></div>') +
+        '</p><div data-host-guide>' +
+        hostGuideMarkup(selectedHost, pilot) +
+        '</div>') +
     field('Agent name', 'name', 'text', 'required maxlength="60" value="' + h(a?.name || hostName(selectedHost)) + '"') +
     '<fieldset class="block"><legend>Allowed actions</legend>' +
     (a
@@ -1004,10 +1009,23 @@ export function agentsPage(
       .filter(
         ([k]) =>
           permitted(k) &&
-          supportsAction(a?.host, k) &&
+          (!a || supportsAction(a.host, k)) &&
           (k !== 'access' || canDelegateAccess),
       )
-      .map(([k, v]) => check(k, v, a ? a.scopes.includes(k) : k !== 'access'))
+      .map(([k, v]) => {
+        const supported = supportsAction(a ? a.host : selectedHost, k);
+        const checked = a ? a.scopes.includes(k) : k !== 'access';
+        if (supported) return check(k, v, checked);
+        return (
+          '<label class="checkline" hidden><input type="checkbox" name="' +
+          h(k) +
+          '" ' +
+          (checked ? 'checked ' : '') +
+          'disabled><span>' +
+          h(v) +
+          '</span></label>'
+        );
+      })
       .join('') +
     (canDelegateAccess
       ? ''
@@ -1040,7 +1058,19 @@ export function agentsPage(
             ([key]) =>
               key !== 'profile' || (!pilot && (!a || agentHostCapabilities(a.host).nativeChat)),
           )
-          .map(([k, v]) => check('field-' + k, v, a?.accessFields.includes(k) ?? false))
+          .map(([k, v]) => {
+            const profileSupported =
+              k !== 'profile' || agentHostCapabilities(a ? a.host : selectedHost).nativeChat;
+            const checked = profileSupported && (a?.accessFields.includes(k) ?? false);
+            if (profileSupported) return check('field-' + k, v, checked);
+            return (
+              '<label class="checkline" hidden><input type="checkbox" name="field-' +
+              h(k) +
+              '" disabled><span>' +
+              h(v) +
+              '</span></label>'
+            );
+          })
           .join('') +
         '</details>'
       : '') +
@@ -1048,7 +1078,13 @@ export function agentsPage(
     (a
       ? '<button type="button" class="secondary" data-disconnect="' + a.id + '">Disconnect</button>'
       : '') +
-    submit(a ? 'Save permissions' : 'Create pairing code') +
+    (a
+      ? submit('Save permissions')
+      : '<button type="submit" class="primary"' +
+        (cloudUnavailable(selectedHost) ? ' disabled' : '') +
+        '>' +
+        h(hostSubmitLabel(selectedHost)) +
+        '</button>') +
     '</div></form>'
   );
 }
