@@ -1,6 +1,6 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
@@ -59,25 +59,41 @@ impl CheckItem {
     }
 }
 
-fn host_registration_summary() -> Vec<&'static str> {
-    let mut found = Vec::new();
-    let Ok(home) = home_dir() else {
-        return found;
-    };
-    let codex_cfg = home.join(".codex").join("config.toml");
-    if fs::read_to_string(&codex_cfg)
+fn file_mentions_pocketvegas(path: &Path) -> bool {
+    fs::read_to_string(path)
         .map(|s| s.contains("pocketvegas"))
         .unwrap_or(false)
+}
+
+pub fn host_registration_summary_for_home(home: &Path) -> Vec<&'static str> {
+    let mut found = Vec::new();
+    let codex_cfg = home.join(".codex").join("config.toml");
+    let codex_env_cfg = std::env::var("CODEX_HOME")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .map(|d| PathBuf::from(d).join("config.toml"));
+    if file_mentions_pocketvegas(&codex_cfg)
+        || codex_env_cfg
+            .as_deref()
+            .is_some_and(file_mentions_pocketvegas)
     {
         found.push("codex");
     }
-    let claude_cfg = home.join(".claude.json");
-    if fs::read_to_string(&claude_cfg)
-        .map(|s| s.contains("pocketvegas"))
-        .unwrap_or(false)
+
+    let claude_env_dir = std::env::var("CLAUDE_CONFIG_DIR")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+    if file_mentions_pocketvegas(&home.join(".claude.json"))
+        || file_mentions_pocketvegas(&home.join(".claude").join("settings.json"))
+        || claude_env_dir.as_ref().is_some_and(|d| {
+            file_mentions_pocketvegas(&d.join(".claude.json"))
+                || file_mentions_pocketvegas(&d.join("settings.json"))
+        })
     {
         found.push("claude-code");
     }
+
     let desktop_cfg = if cfg!(target_os = "macos") {
         home.join("Library")
             .join("Application Support")
@@ -88,42 +104,39 @@ fn host_registration_summary() -> Vec<&'static str> {
             .join("Claude")
             .join("claude_desktop_config.json")
     };
-    if fs::read_to_string(&desktop_cfg)
-        .map(|s| s.contains("pocketvegas"))
-        .unwrap_or(false)
-    {
+    if file_mentions_pocketvegas(&desktop_cfg) {
         found.push("claude-desktop");
     }
+
     let agy_cfg = home
         .join(".gemini")
         .join("antigravity")
         .join("mcp_config.json");
+    let agy_cli_cfg = home
+        .join(".gemini")
+        .join("antigravity-cli")
+        .join("mcp_config.json");
     let agy_alt = home.join(".gemini").join("config").join("mcp_config.json");
-    if fs::read_to_string(&agy_cfg)
-        .map(|s| s.contains("pocketvegas"))
-        .unwrap_or(false)
-        || fs::read_to_string(&agy_alt)
-            .map(|s| s.contains("pocketvegas"))
-            .unwrap_or(false)
+    if file_mentions_pocketvegas(&agy_cfg)
+        || file_mentions_pocketvegas(&agy_cli_cfg)
+        || file_mentions_pocketvegas(&agy_alt)
     {
         found.push("antigravity");
     }
-    if fs::read_to_string(home.join(".cursor").join("mcp.json"))
-        .map(|s| s.contains("pocketvegas"))
-        .unwrap_or(false)
-    {
+
+    if file_mentions_pocketvegas(&home.join(".cursor").join("mcp.json")) {
         found.push("cursor");
     }
-    if fs::read_to_string(
-        home.join(".codeium")
+
+    if file_mentions_pocketvegas(
+        &home
+            .join(".codeium")
             .join("windsurf")
             .join("mcp_config.json"),
-    )
-    .map(|s| s.contains("pocketvegas"))
-    .unwrap_or(false)
-    {
+    ) {
         found.push("windsurf");
     }
+
     let vscode_cfg = if cfg!(target_os = "macos") {
         home.join("Library")
             .join("Application Support")
@@ -136,24 +149,51 @@ fn host_registration_summary() -> Vec<&'static str> {
             .join("User")
             .join("mcp.json")
     };
-    if fs::read_to_string(&vscode_cfg)
-        .map(|s| s.contains("pocketvegas"))
-        .unwrap_or(false)
-    {
+    if file_mentions_pocketvegas(&vscode_cfg) {
         found.push("vscode");
     }
-    if fs::read_to_string(home.join(".gemini").join("settings.json"))
-        .map(|s| s.contains("pocketvegas"))
-        .unwrap_or(false)
-    {
+
+    if file_mentions_pocketvegas(&home.join(".gemini").join("settings.json")) {
         found.push("gemini-cli");
     }
     found
 }
 
+fn host_registration_summary() -> Vec<&'static str> {
+    let Ok(home) = home_dir() else {
+        return Vec::new();
+    };
+    host_registration_summary_for_home(&home)
+}
+
 pub async fn run_doctor(agent_file: &Path) -> Result<Value> {
+    run_doctor_with_discovered(agent_file, &[]).await
+}
+
+pub async fn run_doctor_with_discovered(
+    agent_file: &Path,
+    discovered: &[PathBuf],
+) -> Result<Value> {
     let mut checks: Vec<CheckItem> = Vec::new();
     let local_version = env!("CARGO_PKG_VERSION");
+
+    if discovered.len() > 1 {
+        let list = discovered
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        checks.push(CheckItem::warn(
+            "connections",
+            format!(
+                "Inspected {} (1 of {} paired connections: {list})",
+                agent_file.display(),
+                discovered.len()
+            ),
+            "Pass an explicit path to check another connection: pocketvegas doctor <AGENT_FILE>."
+                .to_string(),
+        ));
+    }
 
     // 1. Credential file existence & strict 0600 permissions
     let creds = match fs::metadata(agent_file) {
@@ -176,8 +216,10 @@ pub async fn run_doctor(agent_file: &Path) -> Result<Value> {
                         checks.push(CheckItem::ok(
                             "credentials",
                             format!(
-                                "Valid owner-only credential for agent {} ({})",
-                                c.agent_id, c.origin
+                                "Valid owner-only credential for agent {} ({}) at {}",
+                                c.agent_id,
+                                c.origin,
+                                agent_file.display()
                             ),
                         ));
                         Some(c)
@@ -185,7 +227,11 @@ pub async fn run_doctor(agent_file: &Path) -> Result<Value> {
                     Err(e) => {
                         checks.push(CheckItem::fail(
                             "credentials",
-                            format!("Invalid credential file: {}", e.message),
+                            format!(
+                                "Invalid credential file at {}: {}",
+                                agent_file.display(),
+                                e.message
+                            ),
                             "Re-pair this agent from Agents -> Link an agent.".to_string(),
                         ));
                         None
@@ -197,7 +243,7 @@ pub async fn run_doctor(agent_file: &Path) -> Result<Value> {
             checks.push(CheckItem::fail(
                 "credentials",
                 format!("No paired credential found at {}", agent_file.display()),
-                "Run `pocketvegas setup <host> <origin> <agent-id>` or set PV_AGENT_FILE."
+                "Run `pocketvegas setup <host> <origin> <agent-id>`, pass an explicit AGENT_FILE, or set PV_AGENT_FILE."
                     .to_string(),
             ));
             None
@@ -505,17 +551,38 @@ pub async fn run_doctor(agent_file: &Path) -> Result<Value> {
     }
 
     let ok_all = checks.iter().all(|c| c.status != "fail");
-    Ok(json!({
-        "ok": ok_all,
-        "version": local_version,
-        "checks": checks.iter().map(CheckItem::to_json).collect::<Vec<_>>(),
-    }))
+    let mut report = serde_json::Map::new();
+    report.insert("ok".into(), Value::Bool(ok_all));
+    report.insert("version".into(), Value::String(local_version.to_string()));
+    report.insert(
+        "agentFile".into(),
+        Value::String(agent_file.to_string_lossy().into_owned()),
+    );
+    if discovered.len() > 1 {
+        report.insert(
+            "discoveredConnections".into(),
+            Value::Array(
+                discovered
+                    .iter()
+                    .map(|p| Value::String(p.to_string_lossy().into_owned()))
+                    .collect(),
+            ),
+        );
+    }
+    report.insert(
+        "checks".into(),
+        Value::Array(checks.iter().map(CheckItem::to_json).collect()),
+    );
+    Ok(Value::Object(report))
 }
 
 pub fn format_doctor_report(report: &Value) -> String {
     let mut lines = Vec::new();
     let ver = report.get("version").and_then(Value::as_str).unwrap_or("?");
     lines.push(format!("PocketVegas Doctor (v{ver})"));
+    if let Some(af) = report.get("agentFile").and_then(Value::as_str) {
+        lines.push(format!("Agent file: {af}"));
+    }
     if let Some(arr) = report.get("checks").and_then(Value::as_array) {
         for item in arr {
             let st = item.get("status").and_then(Value::as_str).unwrap_or("?");
@@ -533,4 +600,52 @@ pub fn format_doctor_report(report: &Value) -> String {
         }
     }
     lines.join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use uuid::Uuid;
+
+    #[test]
+    fn host_registration_summary_detects_all_eight_local_hosts() {
+        let home = std::env::temp_dir().join(format!("pv-doc-hosts-{}", Uuid::new_v4()));
+        fs::create_dir_all(&home).unwrap();
+        assert!(host_registration_summary_for_home(&home).is_empty());
+
+        let write_cfg = |rel: &str| {
+            let p = home.join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, "{\"mcpServers\":{\"pocketvegas-1234567890ab\":{}}}").unwrap();
+        };
+
+        write_cfg(".codex/config.toml");
+        write_cfg(".claude/settings.json");
+        if cfg!(target_os = "macos") {
+            write_cfg("Library/Application Support/Claude/claude_desktop_config.json");
+            write_cfg("Library/Application Support/Code/User/mcp.json");
+        } else {
+            write_cfg(".config/Claude/claude_desktop_config.json");
+            write_cfg(".config/Code/User/mcp.json");
+        }
+        write_cfg(".gemini/config/mcp_config.json");
+        write_cfg(".cursor/mcp.json");
+        write_cfg(".codeium/windsurf/mcp_config.json");
+        write_cfg(".gemini/settings.json");
+
+        let found = host_registration_summary_for_home(&home);
+        for host in [
+            "codex",
+            "claude-code",
+            "claude-desktop",
+            "antigravity",
+            "cursor",
+            "windsurf",
+            "vscode",
+            "gemini-cli",
+        ] {
+            assert!(found.contains(&host), "expected host {host} in {found:?}");
+        }
+        let _ = fs::remove_dir_all(&home);
+    }
 }

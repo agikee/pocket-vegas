@@ -7,7 +7,7 @@ use pv_connector::client::{agent_api, link_device, poll_inbox, read_agent_creden
 use pv_connector::conversation::ChatBinding;
 use pv_connector::daemon::{daemon_status, install_daemon, stop_daemon, uninstall_daemon};
 use pv_connector::delivery::{ReceiptSink, deliver};
-use pv_connector::doctor::{format_doctor_report, run_doctor};
+use pv_connector::doctor::{format_doctor_report, run_doctor_with_discovered};
 use pv_connector::error::{ConnError, Result};
 use pv_connector::intents::{interpret, perform};
 use pv_connector::mcp::{run_background, serve_stdio};
@@ -16,7 +16,8 @@ use pv_connector::private_record::{check_private_mode, home_dir};
 use pv_connector::profile::configure_delegate;
 use pv_connector::protected_chat::{protected_chat, run_internal_probe, run_internal_relay};
 use pv_connector::setup::{
-    SetupOptions, build_mcpb, ensure_device, print_mcp_config, setup_with_options,
+    SetupOptions, build_mcpb, discover_default_agent_file, ensure_device,
+    multiple_connections_error, print_mcp_config, setup_with_options,
 };
 use pv_connector::updater::run_update;
 use pv_connector::wizards::{run_init_calendar, run_init_google_calendar, run_init_profile};
@@ -33,7 +34,7 @@ fn resolve_path(p: &str) -> Result<PathBuf> {
     }
 }
 
-fn default_agent_file() -> Result<PathBuf> {
+fn legacy_pair_file() -> Result<PathBuf> {
     if let Ok(env_file) = std::env::var("PV_AGENT_FILE")
         && !env_file.is_empty()
     {
@@ -43,6 +44,35 @@ fn default_agent_file() -> Result<PathBuf> {
         .join(".config")
         .join("pocketvegas")
         .join("agent.json"))
+}
+
+fn resolve_unambiguous_agent_file(explicit: Option<&str>) -> Result<PathBuf> {
+    if let Some(p) = explicit {
+        return resolve_path(p);
+    }
+    if let Ok(env_file) = std::env::var("PV_AGENT_FILE")
+        && !env_file.is_empty()
+    {
+        return resolve_path(&env_file);
+    }
+    let discovered = discover_default_agent_file()?;
+    if discovered.all_connections.len() > 1 {
+        return Err(multiple_connections_error(&discovered.all_connections));
+    }
+    Ok(discovered.selected)
+}
+
+fn resolve_doctor_agent_file(explicit: Option<&str>) -> Result<(PathBuf, Vec<PathBuf>)> {
+    if let Some(p) = explicit {
+        return Ok((resolve_path(p)?, Vec::new()));
+    }
+    if let Ok(env_file) = std::env::var("PV_AGENT_FILE")
+        && !env_file.is_empty()
+    {
+        return Ok((resolve_path(&env_file)?, Vec::new()));
+    }
+    let discovered = discover_default_agent_file()?;
+    Ok((discovered.selected, discovered.all_connections))
 }
 
 async fn read_code_from_stdin() -> Result<String> {
@@ -236,10 +266,7 @@ async fn run() -> Result<()> {
         }
         "daemon" => {
             let sub = args.first().map(String::as_str).unwrap_or("");
-            let file = match args.get(1) {
-                Some(p) => resolve_path(p)?,
-                None => default_agent_file()?,
-            };
+            let file = resolve_unambiguous_agent_file(args.get(1).map(String::as_str))?;
             let out = match sub {
                 "install" => {
                     let exe = std::env::current_exe()?;
@@ -269,11 +296,8 @@ async fn run() -> Result<()> {
                     return Err(ConnError::new("Use doctor [--json] [AGENT_FILE]"));
                 }
             }
-            let file = match file_arg {
-                Some(p) => resolve_path(p)?,
-                None => default_agent_file()?,
-            };
-            let report = run_doctor(&file).await?;
+            let (file, discovered) = resolve_doctor_agent_file(file_arg)?;
+            let report = run_doctor_with_discovered(&file, &discovered).await?;
             if as_json {
                 println!("{}", serde_json::to_string_pretty(&report)?);
             } else {
@@ -295,18 +319,12 @@ async fn run() -> Result<()> {
             return Ok(());
         }
         "init-profile" => {
-            let file = match args.first() {
-                Some(p) => resolve_path(p)?,
-                None => default_agent_file()?,
-            };
+            let file = resolve_unambiguous_agent_file(args.first().map(String::as_str))?;
             let _ = run_init_profile(&file)?;
             return Ok(());
         }
         "init-calendar" => {
-            let file = match args.first() {
-                Some(p) => resolve_path(p)?,
-                None => default_agent_file()?,
-            };
+            let file = resolve_unambiguous_agent_file(args.first().map(String::as_str))?;
             let exe = std::env::current_exe()?;
             let _ = run_init_calendar(&file, &exe).await?;
             return Ok(());
@@ -365,7 +383,7 @@ async fn run() -> Result<()> {
             }
             let file = match file_arg {
                 Some(p) => p,
-                None => default_agent_file()?,
+                None => resolve_unambiguous_agent_file(None)?,
             };
             let _ = run_init_google_calendar(
                 &file,
@@ -417,7 +435,7 @@ async fn run() -> Result<()> {
             }
             let file = match file_arg {
                 Some(p) => p,
-                None => default_agent_file()?,
+                None => resolve_unambiguous_agent_file(None)?,
             };
             let chosen = mode.as_deref().unwrap_or("agent");
             match chosen {
@@ -488,7 +506,25 @@ async fn run() -> Result<()> {
             };
             let agent_file = match file_arg {
                 Some(p) => Some(p),
-                None => default_agent_file().ok().filter(|p| p.exists()),
+                None => {
+                    if let Ok(env_file) = std::env::var("PV_AGENT_FILE")
+                        && !env_file.is_empty()
+                    {
+                        Some(resolve_path(&env_file)?).filter(|p| p.exists())
+                    } else {
+                        let disc = discover_default_agent_file()?;
+                        if disc.all_connections.len() > 1 {
+                            if explicit_origin.is_none() {
+                                return Err(multiple_connections_error(&disc.all_connections));
+                            }
+                            None
+                        } else if disc.selected.exists() {
+                            Some(disc.selected)
+                        } else {
+                            None
+                        }
+                    }
+                }
             };
             let out = run_update(
                 agent_file.as_deref(),
@@ -504,7 +540,7 @@ async fn run() -> Result<()> {
             let origin = args
                 .first()
                 .ok_or_else(|| ConnError::new("Use pair ORIGIN"))?;
-            let file = default_agent_file()?;
+            let file = legacy_pair_file()?;
             let code = read_code_from_stdin().await?;
             let linked = link_device(origin, &code, &file, None, None).await?;
             println!("Linked {}", linked.name);
@@ -513,8 +549,7 @@ async fn run() -> Result<()> {
         _ => {}
     }
 
-    let mut file = default_agent_file()?;
-    if matches!(
+    let mut file = if matches!(
         cmd,
         "host-mcp"
             | "chat-mcp"
@@ -527,8 +562,12 @@ async fn run() -> Result<()> {
         let p = args
             .first()
             .ok_or_else(|| ConnError::new("Provide the path to this connection’s agent.json"))?;
-        file = resolve_path(p)?;
-    }
+        resolve_path(p)?
+    } else if cmd == "desktop-extension" {
+        PathBuf::new()
+    } else {
+        resolve_unambiguous_agent_file(None)?
+    };
 
     if cmd == "desktop-extension" {
         let origin =

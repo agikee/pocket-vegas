@@ -2862,3 +2862,390 @@ async fn remote_mcp_and_local_chat_mcp_bidirectional_interop() {
     let _ = worker_stop_tx.send(true);
     let _ = worker_handle.await;
 }
+
+#[tokio::test]
+async fn doctor_and_daemon_autodiscovery_multi_connection_and_permissions() {
+    let env = TestEnv::start(55648).await;
+    let mut owner = OwnerHttp::new(&env.origin);
+    owner.signup("Doctor Owner", "doctor_owner").await;
+
+    // Beat decision worker so /api/v1/health reports 200 OK
+    let dec_pool = env.settings(DbRole::Decision).build_pool().unwrap();
+    let dec_db = dec_pool.get().await.unwrap();
+    dec_db.execute("SELECT pv.beat()", &[]).await.unwrap();
+    drop(dec_db);
+
+    let bin = env!("CARGO_BIN_EXE_pocketvegas");
+
+    // Create a fake `codex` CLI in a private bin dir so `setup --defaults --no-daemon codex`
+    // exercises the real setup path and writes ~/.codex/config.toml inside our temp HOME.
+    let fake_bin = env.dir.join("fake-bin");
+    fs::create_dir_all(&fake_bin).unwrap();
+    let fake_codex = fake_bin.join("codex");
+    fs::write(
+        &fake_codex,
+        "#!/bin/sh\nmkdir -p \"$HOME/.codex\"\nprintf '[mcp_servers.%s]\\n' \"$3\" >> \"$HOME/.codex/config.toml\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&fake_codex, fs::Permissions::from_mode(0o755)).unwrap();
+
+    // 1. Fresh `setup --defaults --no-daemon codex ...` -> `doctor --json` WITHOUT explicit AGENT_FILE exits 0!
+    let ag1 = owner
+        .call(
+            "POST",
+            "/agents",
+            Some(json!({
+                "name": "Owner Codex",
+                "host": "codex",
+                "scopes": ["friends", "requests", "receipts"]
+            })),
+        )
+        .await;
+    let id1 = ag1["id"].as_str().unwrap();
+    let home1 = env.dir.join("home-autodiscover");
+    let daemon_dir1 = env.dir.join("daemons-1");
+    fs::create_dir_all(&home1).unwrap();
+
+    let mut setup1 = tokio::process::Command::new(bin)
+        .args([
+            "setup",
+            "--defaults",
+            "--no-daemon",
+            "--tz",
+            "UTC",
+            "codex",
+            &env.origin,
+            id1,
+        ])
+        .env("HOME", &home1)
+        .env("PATH", format!("{}:/usr/bin:/bin", fake_bin.display()))
+        .env_remove("PV_AGENT_FILE")
+        .env_remove("CODEX_HOME")
+        .env_remove("CLAUDE_CONFIG_DIR")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        let mut s_in = setup1.stdin.take().unwrap();
+        s_in.write_all(format!("{}\n", ag1["pairingCode"].as_str().unwrap()).as_bytes())
+            .await
+            .unwrap();
+    }
+    let s1_out = setup1.wait_with_output().await.unwrap();
+    assert!(
+        s1_out.status.success(),
+        "setup codex failed: {}",
+        String::from_utf8_lossy(&s1_out.stderr)
+    );
+    let expected_conn1 = home1
+        .join(".config/pocketvegas/connections")
+        .join(id1)
+        .join("agent.json");
+    assert!(expected_conn1.is_file());
+
+    let doc1 = tokio::process::Command::new(bin)
+        .args(["doctor", "--json"])
+        .env("HOME", &home1)
+        .env("PV_DAEMON_DIR", &daemon_dir1)
+        .env("PV_DAEMON_NO_SERVICE_MGR", "1")
+        .env_remove("PV_AGENT_FILE")
+        .env_remove("CODEX_HOME")
+        .env_remove("CLAUDE_CONFIG_DIR")
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        doc1.status.success(),
+        "doctor without explicit AGENT_FILE must exit 0: stdout={} stderr={}",
+        String::from_utf8_lossy(&doc1.stdout),
+        String::from_utf8_lossy(&doc1.stderr)
+    );
+    let doc1_json: Value = serde_json::from_slice(&doc1.stdout).unwrap();
+    assert_eq!(doc1_json["ok"], true);
+    assert_eq!(
+        doc1_json["agentFile"],
+        expected_conn1.to_string_lossy().as_ref()
+    );
+    let checks1 = doc1_json["checks"].as_array().unwrap();
+    assert_eq!(
+        checks1.iter().find(|c| c["name"] == "credentials").unwrap()["status"],
+        "ok"
+    );
+    assert!(
+        checks1.iter().find(|c| c["name"] == "mcp_hosts").unwrap()["detail"]
+            .as_str()
+            .unwrap()
+            .contains("codex")
+    );
+
+    // `daemon install` and `daemon status` WITHOUT explicit AGENT_FILE also auto-discover conn1!
+    let d_inst = tokio::process::Command::new(bin)
+        .args(["daemon", "install"])
+        .env("HOME", &home1)
+        .env("PV_DAEMON_DIR", &daemon_dir1)
+        .env("PV_DAEMON_NO_SERVICE_MGR", "1")
+        .env_remove("PV_AGENT_FILE")
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        d_inst.status.success(),
+        "daemon install auto-discover failed: {}",
+        String::from_utf8_lossy(&d_inst.stderr)
+    );
+    let d_st = tokio::process::Command::new(bin)
+        .args(["daemon", "status"])
+        .env("HOME", &home1)
+        .env("PV_DAEMON_DIR", &daemon_dir1)
+        .env("PV_DAEMON_NO_SERVICE_MGR", "1")
+        .env_remove("PV_AGENT_FILE")
+        .output()
+        .await
+        .unwrap();
+    assert!(d_st.status.success());
+    let d_st_json: Value = serde_json::from_slice(&d_st.stdout).unwrap();
+    assert_eq!(d_st_json["installed"], true);
+
+    // 2. Explicit AGENT_FILE override takes precedence over auto-discovery
+    let missing_explicit = env.dir.join("nonexistent-agent.json");
+    let doc_override = tokio::process::Command::new(bin)
+        .args(["doctor", "--json", &missing_explicit.to_string_lossy()])
+        .env("HOME", &home1)
+        .env_remove("PV_AGENT_FILE")
+        .output()
+        .await
+        .unwrap();
+    assert!(!doc_override.status.success());
+    let doc_override_json: Value = serde_json::from_slice(&doc_override.stdout).unwrap();
+    assert_eq!(doc_override_json["ok"], false);
+    assert_eq!(
+        doc_override_json["agentFile"],
+        missing_explicit.to_string_lossy().as_ref()
+    );
+    assert_eq!(
+        doc_override_json["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["name"] == "credentials")
+            .unwrap()["status"],
+        "fail"
+    );
+
+    // 3. Multiple connections under connections/*/agent.json:
+    //    - `doctor --json` inspects deterministically, reports `discoveredConnections` + `connections` warn, exits 0
+    //    - `daemon install` without explicit path fails cleanly listing both paths
+    let ag2 = owner
+        .call(
+            "POST",
+            "/agents",
+            Some(json!({
+                "name": "Owner Cursor",
+                "host": "cursor",
+                "scopes": ["friends", "requests", "receipts"]
+            })),
+        )
+        .await;
+    let id2 = ag2["id"].as_str().unwrap();
+    let mut setup2 = tokio::process::Command::new(bin)
+        .args([
+            "setup",
+            "--defaults",
+            "--no-daemon",
+            "--tz",
+            "UTC",
+            "cursor",
+            &env.origin,
+            id2,
+        ])
+        .env("HOME", &home1)
+        .env("PATH", "")
+        .env_remove("PV_AGENT_FILE")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        let mut s_in = setup2.stdin.take().unwrap();
+        s_in.write_all(format!("{}\n", ag2["pairingCode"].as_str().unwrap()).as_bytes())
+            .await
+            .unwrap();
+    }
+    assert!(setup2.wait_with_output().await.unwrap().status.success());
+    let expected_conn2 = home1
+        .join(".config/pocketvegas/connections")
+        .join(id2)
+        .join("agent.json");
+
+    let doc_multi = tokio::process::Command::new(bin)
+        .args(["doctor", "--json"])
+        .env("HOME", &home1)
+        .env("PV_DAEMON_DIR", &daemon_dir1)
+        .env("PV_DAEMON_NO_SERVICE_MGR", "1")
+        .env_remove("PV_AGENT_FILE")
+        .env_remove("CODEX_HOME")
+        .env_remove("CLAUDE_CONFIG_DIR")
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        doc_multi.status.success(),
+        "doctor with multiple valid connections should exit 0: stdout={} stderr={}",
+        String::from_utf8_lossy(&doc_multi.stdout),
+        String::from_utf8_lossy(&doc_multi.stderr)
+    );
+    let doc_multi_json: Value = serde_json::from_slice(&doc_multi.stdout).unwrap();
+    assert_eq!(doc_multi_json["ok"], true);
+    let disc = doc_multi_json["discoveredConnections"].as_array().unwrap();
+    assert_eq!(disc.len(), 2);
+    let disc_strs: Vec<&str> = disc.iter().filter_map(Value::as_str).collect();
+    assert!(disc_strs.contains(&expected_conn1.to_string_lossy().as_ref()));
+    assert!(disc_strs.contains(&expected_conn2.to_string_lossy().as_ref()));
+    let multi_checks = doc_multi_json["checks"].as_array().unwrap();
+    assert_eq!(
+        multi_checks
+            .iter()
+            .find(|c| c["name"] == "connections")
+            .unwrap()["status"],
+        "warn"
+    );
+    let hosts_detail = multi_checks
+        .iter()
+        .find(|c| c["name"] == "mcp_hosts")
+        .unwrap()["detail"]
+        .as_str()
+        .unwrap();
+    assert!(hosts_detail.contains("codex"));
+    assert!(hosts_detail.contains("cursor"));
+
+    let daemon_multi = tokio::process::Command::new(bin)
+        .args(["daemon", "install"])
+        .env("HOME", &home1)
+        .env("PV_DAEMON_DIR", &daemon_dir1)
+        .env("PV_DAEMON_NO_SERVICE_MGR", "1")
+        .env_remove("PV_AGENT_FILE")
+        .output()
+        .await
+        .unwrap();
+    assert!(!daemon_multi.status.success());
+    let daemon_multi_err = String::from_utf8_lossy(&daemon_multi.stderr);
+    assert!(daemon_multi_err.contains("Multiple paired connections found"));
+    assert!(daemon_multi_err.contains(&expected_conn1.to_string_lossy().to_string()));
+    assert!(daemon_multi_err.contains(&expected_conn2.to_string_lossy().to_string()));
+
+    // 4. Legacy `~/.config/pocketvegas/agent.json` fallback when `connections/` is empty
+    let home_legacy = env.dir.join("home-legacy");
+    fs::create_dir_all(&home_legacy).unwrap();
+    let ag3 = owner
+        .call(
+            "POST",
+            "/agents",
+            Some(json!({
+                "name": "Owner Legacy",
+                "host": "generic",
+                "scopes": ["friends", "requests", "receipts"]
+            })),
+        )
+        .await;
+    let legacy_file = home_legacy.join(".config/pocketvegas/agent.json");
+    link_device(
+        &env.origin,
+        ag3["pairingCode"].as_str().unwrap(),
+        &legacy_file,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    let doc_legacy = tokio::process::Command::new(bin)
+        .args(["doctor", "--json"])
+        .env("HOME", &home_legacy)
+        .env("PV_DAEMON_DIR", env.dir.join("daemons-legacy"))
+        .env("PV_DAEMON_NO_SERVICE_MGR", "1")
+        .env_remove("PV_AGENT_FILE")
+        .output()
+        .await
+        .unwrap();
+    assert!(doc_legacy.status.success());
+    let doc_legacy_json: Value = serde_json::from_slice(&doc_legacy.stdout).unwrap();
+    assert_eq!(doc_legacy_json["ok"], true);
+    assert_eq!(
+        doc_legacy_json["agentFile"],
+        legacy_file.to_string_lossy().as_ref()
+    );
+
+    // 5. Bad permissions (0644) on an auto-discovered `connections/<id>/agent.json` still fail `credentials`
+    let home_badperm = env.dir.join("home-badperm");
+    fs::create_dir_all(&home_badperm).unwrap();
+    let ag4 = owner
+        .call(
+            "POST",
+            "/agents",
+            Some(json!({
+                "name": "Owner BadPerm",
+                "host": "windsurf",
+                "scopes": ["friends", "requests", "receipts"]
+            })),
+        )
+        .await;
+    let id4 = ag4["id"].as_str().unwrap();
+    let mut setup4 = tokio::process::Command::new(bin)
+        .args([
+            "setup",
+            "--defaults",
+            "--no-daemon",
+            "--tz",
+            "UTC",
+            "windsurf",
+            &env.origin,
+            id4,
+        ])
+        .env("HOME", &home_badperm)
+        .env("PATH", "")
+        .env_remove("PV_AGENT_FILE")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        let mut s_in = setup4.stdin.take().unwrap();
+        s_in.write_all(format!("{}\n", ag4["pairingCode"].as_str().unwrap()).as_bytes())
+            .await
+            .unwrap();
+    }
+    assert!(setup4.wait_with_output().await.unwrap().status.success());
+    let bad_conn = home_badperm
+        .join(".config/pocketvegas/connections")
+        .join(id4)
+        .join("agent.json");
+    fs::set_permissions(&bad_conn, fs::Permissions::from_mode(0o644)).unwrap();
+
+    let doc_bad = tokio::process::Command::new(bin)
+        .args(["doctor", "--json"])
+        .env("HOME", &home_badperm)
+        .env("PV_DAEMON_DIR", env.dir.join("daemons-bad"))
+        .env("PV_DAEMON_NO_SERVICE_MGR", "1")
+        .env_remove("PV_AGENT_FILE")
+        .output()
+        .await
+        .unwrap();
+    assert!(!doc_bad.status.success());
+    let doc_bad_json: Value = serde_json::from_slice(&doc_bad.stdout).unwrap();
+    assert_eq!(doc_bad_json["ok"], false);
+    assert_eq!(
+        doc_bad_json["agentFile"],
+        bad_conn.to_string_lossy().as_ref()
+    );
+    let bad_cred = doc_bad_json["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "credentials")
+        .unwrap();
+    assert_eq!(bad_cred["status"], "fail");
+    assert!(bad_cred["detail"].as_str().unwrap().contains("0644"));
+}

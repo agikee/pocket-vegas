@@ -3,6 +3,7 @@ use std::io::{self, BufRead, IsTerminal, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::UNIX_EPOCH;
 
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
@@ -10,7 +11,7 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, DateTime as ZipDateTime, ZipWriter};
 
 use crate::chat_identity::CONVERSATION_TOOLS;
-use crate::client::{ApiClient, agent_api, link_device, validate_origin};
+use crate::client::{ApiClient, agent_api, link_device, read_agent_credentials, validate_origin};
 use crate::daemon::install_daemon;
 use crate::error::{ConnError, Result};
 use crate::meetings::{MeetingHost, detect_local_timezone};
@@ -54,6 +55,87 @@ pub fn connection_paths(id: &str) -> Result<ConnectionPaths> {
         program: dir.join("pocketvegas"),
         dir,
     })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiscoveredAgentFile {
+    pub selected: PathBuf,
+    pub all_connections: Vec<PathBuf>,
+}
+
+pub fn legacy_agent_file_in(home: &Path) -> PathBuf {
+    home.join(".config").join("pocketvegas").join("agent.json")
+}
+
+/// Deterministically scan `<home>/.config/pocketvegas/connections/*/agent.json`.
+/// Valid readable credentials rank ahead of unreadable/corrupt ones, then most
+/// recently modified first, then lexicographical path order as a stable tie-breaker.
+pub fn discover_connection_files_in(home: &Path) -> Vec<PathBuf> {
+    let connections_dir = home.join(".config").join("pocketvegas").join("connections");
+    let Ok(entries) = fs::read_dir(&connections_dir) else {
+        return Vec::new();
+    };
+    let mut ranked: Vec<(bool, u128, PathBuf)> = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path().join("agent.json");
+        if !path.is_file() {
+            continue;
+        }
+        let valid_readable = fs::metadata(&path)
+            .ok()
+            .is_some_and(|m| (m.permissions().mode() & 0o077) == 0)
+            && read_agent_credentials(&path).is_ok();
+        let mtime_ns = fs::metadata(&path)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_nanos());
+        ranked.push((valid_readable, mtime_ns, path));
+    }
+    ranked.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then_with(|| b.1.cmp(&a.1))
+            .then_with(|| a.2.cmp(&b.2))
+    });
+    ranked.into_iter().map(|(_, _, p)| p).collect()
+}
+
+/// Auto-discover paired agent credential files under `home`.
+/// Checks `~/.config/pocketvegas/connections/*/agent.json` first and falls back to
+/// legacy `~/.config/pocketvegas/agent.json`.
+pub fn discover_default_agent_file_in(home: &Path) -> DiscoveredAgentFile {
+    let connections = discover_connection_files_in(home);
+    if let Some(first) = connections.first() {
+        return DiscoveredAgentFile {
+            selected: first.clone(),
+            all_connections: connections,
+        };
+    }
+    let legacy = legacy_agent_file_in(home);
+    let all = if legacy.is_file() {
+        vec![legacy.clone()]
+    } else {
+        Vec::new()
+    };
+    DiscoveredAgentFile {
+        selected: legacy,
+        all_connections: all,
+    }
+}
+
+pub fn discover_default_agent_file() -> Result<DiscoveredAgentFile> {
+    let home = home_dir()?;
+    Ok(discover_default_agent_file_in(&home))
+}
+
+pub fn multiple_connections_error(paths: &[PathBuf]) -> ConnError {
+    let mut msg = String::from(
+        "Multiple paired connections found; specify an explicit AGENT_FILE path (or set PV_AGENT_FILE):",
+    );
+    for p in paths {
+        msg.push_str(&format!("\n  - {}", p.display()));
+    }
+    ConnError::new(msg)
 }
 
 fn read_existing(path: &Path) -> Result<Option<String>> {
@@ -927,4 +1009,62 @@ pub fn build_mcpb(binary_path: &Path, output_dir: &Path) -> Result<()> {
 
     zip.finish().map_err(|e| ConnError::new(e.to_string()))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write_cred(path: &Path, agent_id: &str, mode: u32) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let body = json!({
+            "origin": "http://127.0.0.1:4410",
+            "agentId": agent_id,
+            "token": "0123456789abcdef0123456789abcdef0123456789a"
+        });
+        fs::write(path, serde_json::to_vec(&body).unwrap()).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    #[test]
+    fn discover_default_agent_file_prefers_connections_and_falls_back_to_legacy() {
+        let home = std::env::temp_dir().join(format!("pv-disc-{}", Uuid::new_v4()));
+        fs::create_dir_all(&home).unwrap();
+
+        // 1. Empty home -> points to legacy path, all_connections empty
+        let empty = discover_default_agent_file_in(&home);
+        assert_eq!(empty.selected, legacy_agent_file_in(&home));
+        assert!(empty.all_connections.is_empty());
+
+        // 2. Legacy agent.json only -> falls back cleanly
+        let legacy = legacy_agent_file_in(&home);
+        write_cred(&legacy, "00000000-0000-4000-8000-000000000001", 0o600);
+        let leg = discover_default_agent_file_in(&home);
+        assert_eq!(leg.selected, legacy);
+        assert_eq!(leg.all_connections, vec![legacy.clone()]);
+
+        // 3. Single connection under connections/<id>/agent.json takes precedence over legacy
+        let id1 = "11111111-1111-4111-8111-111111111111";
+        let conn1 = home
+            .join(".config/pocketvegas/connections")
+            .join(id1)
+            .join("agent.json");
+        write_cred(&conn1, id1, 0o600);
+        let one = discover_default_agent_file_in(&home);
+        assert_eq!(one.selected, conn1);
+        assert_eq!(one.all_connections, vec![conn1.clone()]);
+
+        // 4. Second connection with bad permissions ranks behind valid 0600 connection
+        let id2 = "22222222-2222-4222-8222-222222222222";
+        let conn2 = home
+            .join(".config/pocketvegas/connections")
+            .join(id2)
+            .join("agent.json");
+        write_cred(&conn2, id2, 0o644);
+        let two = discover_default_agent_file_in(&home);
+        assert_eq!(two.selected, conn1);
+        assert_eq!(two.all_connections, vec![conn1, conn2]);
+
+        let _ = fs::remove_dir_all(&home);
+    }
 }
