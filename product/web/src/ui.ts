@@ -157,7 +157,7 @@ export function message(e: unknown): string {
     stale_handle:
       'Your handle changed in another session. Review your current handle above, then save again.',
     incoming_agent_unavailable:
-      'Choose an agent running on your own machine with permission to answer requests and read receipts.',
+      'Choose a linked local or remote MCP agent with permission to create and answer decision requests and read receipts.',
   };
   if (identityErrors[code]) return identityErrors[code];
   const messages: Record<string, string> = {

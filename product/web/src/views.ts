@@ -29,6 +29,7 @@ import {
   nextActionPanel,
   canReceiveRequests,
   connectionPanel,
+  hosted,
   hostName,
   hostSelect,
   hostNote,
@@ -818,29 +819,96 @@ function agentScopes(agent: Agent, permitted: (key: string) => boolean): string 
   return '<details class="agent-scopes"><summary>Allowed actions</summary>' + content + '</details>';
 }
 
+export function receivingHelpText(kind: 'local' | 'remote' | 'none'): string {
+  if (kind === 'local') {
+    return 'Local connector. Handles numbered friend decisions, shared shortlists, and local calendar free/busy meetings while the connector is running on your machine.';
+  }
+  if (kind === 'remote') {
+    return 'Remote MCP connection. Handles numbered friend decisions over HTTPS. Local calendar free/busy meetings and encrypted shortlists require a local connector.';
+  }
+  return 'Choose a local connector for all friend requests (including shortlists and local calendar meetings), or a remote MCP agent for numbered friend decisions over HTTPS.';
+}
+
+function incomingOptionLabel(a: Agent): string {
+  if (a.host === 'remote-mcp') return a.name + ' (remote MCP)';
+  if (hosted(a.host)) return a.name + ' (' + hostName(a.host) + ', remote)';
+  if (a.host && a.host !== 'generic') return a.name + ' (' + hostName(a.host) + ', local)';
+  return a.name + ' (local)';
+}
+
 function incomingControl(s: SignedInState): string {
   const eligible = s.agents.filter(canReceiveRequests);
   if (!eligible.length) {
-    return '<section><h2 class="panel-title">Incoming requests</h2><p class="note">Link an agent running on your own machine and give it permission to answer requests and read receipts.</p></section>';
+    return '<section><h2 class="panel-title">Incoming requests</h2><p class="note">Link a local or remote MCP agent and give it permission to create and answer decision requests and read receipts.</p></section>';
   }
+  const selected = eligible.find((a) => a.id === s.me.incomingAgentId);
+  const selectedKind: 'local' | 'remote' | 'none' = !selected
+    ? 'none'
+    : hosted(selected.host)
+      ? 'remote'
+      : 'local';
   return (
     '<form data-op="incoming-agent"><h2 class="panel-title">Incoming requests</h2><label class="field">Receiving agent<select name="agent" aria-describedby="receiving-help">' +
-    '<option value="">No agent selected</option>' +
+    '<option value="" data-host-kind="none">No agent selected</option>' +
     eligible
       .map(
         (a) =>
           '<option value="' +
           h(a.id) +
+          '" data-host-kind="' +
+          (hosted(a.host) ? 'remote' : 'local') +
           '" ' +
           (s.me.incomingAgentId === a.id ? 'selected' : '') +
           '>' +
-          h(a.name) +
+          h(incomingOptionLabel(a)) +
           '</option>',
       )
       .join('') +
-    '</select></label><p class="note field-help" id="receiving-help">On this agent’s machine, connect your private availability source and keep the PocketVegas connector running to receive requests from friends you allow.</p><div class="form-foot">' +
+    '</select></label><p class="note field-help" id="receiving-help">' +
+    h(receivingHelpText(selectedKind)) +
+    '</p><div class="form-foot">' +
     submit('Save receiving agent') +
     '</div></form>'
+  );
+}
+
+function connectionRoutingSection(s: SignedInState, a: Agent): string {
+  if (s.notice.mode === 'onboarding') return '';
+  const caps = agentHostCapabilities(a.host);
+  if (!caps.receivesDecisions) return '';
+  if (!canReceiveRequests(a)) {
+    if (a.state !== 'linked') return '';
+    return (
+      '<section class="connection-routing"><h2 class="small-title">Incoming requests</h2>' +
+      '<p class="note">Allow this agent to create and answer decision requests and read receipts below to receive friends’ incoming decisions.</p></section>'
+    );
+  }
+  const active = s.me.incomingAgentId === a.id;
+  const isRemote = caps.hosted;
+  const eligibleCount = s.agents.filter(canReceiveRequests).length;
+  const note = active
+    ? isRemote
+      ? 'Friends’ incoming numbered decisions go to this remote MCP connection over HTTPS. Local calendar free/busy meetings and encrypted shortlists require a local connector.'
+      : 'Friends’ incoming requests go to this local connector, including numbered decisions, shared shortlists, and local calendar free/busy meetings.'
+    : isRemote
+      ? 'Set this remote MCP connection as your receiving agent to answer numbered friend decisions over HTTPS. Local calendar free/busy meetings and encrypted shortlists require a local connector.'
+      : 'Set this local connector as your receiving agent to handle numbered friend decisions, shared shortlists, and local calendar free/busy meetings.';
+  return (
+    '<section class="connection-routing" data-routing-state="' +
+    (active ? 'active' : 'inactive') +
+    '"><div class="panel-head"><h2 class="small-title">Incoming requests</h2><span class="state-label' +
+    (active ? ' on' : '') +
+    '">' +
+    (active ? 'Active receiver' : 'Not receiving') +
+    '</span></div><p class="note">' +
+    h(note) +
+    '</p><form class="inline-actions routing-actions" data-op="incoming-agent"><input type="hidden" name="agent" value="' +
+    (active ? '' : h(a.id)) +
+    '"><button type="submit" class="secondary">' +
+    (active ? 'Stop receiving here' : 'Set as receiving agent') +
+    '</button>' +
+    (active && eligibleCount > 1 ? link('Choose another agent', 'agents') : '') +
+    '</form></section>'
   );
 }
 
@@ -864,15 +932,23 @@ export function agentsPage(
         ? s.agents
             .map(
               (a) =>
-                '<article class="agent-entry"><div class="agent-entry-top">' +
+                '<article class="agent-entry" data-agent-row="' +
+                h(a.id) +
+                '"><div class="agent-entry-top">' +
                 bot +
                 '<div class="grow"><h3>' +
                 h(a.name) +
-                '</h3><span class="dot-label ' +
+                '</h3><div class="agent-status-row"><span class="dot-label ' +
                 (a.verifiedAt ? '' : 'pending-link') +
                 '">' +
                 h((a.host && a.host !== 'generic' ? hostName(a.host) + ' · ' : '') + stateLabel(a)) +
-                '</span></div>' +
+                '</span>' +
+                (!pilot && s.me.incomingAgentId === a.id
+                  ? '<span class="state-label on">' +
+                    (hosted(a.host) ? 'Receiving numbered decisions' : 'Receiving requests') +
+                    '</span>'
+                  : '') +
+                '</div></div>' +
                 link('Manage', 'agent/' + a.id) +
                 '</div>' +
                 agentScopes(a, permitted) +
@@ -907,15 +983,7 @@ export function agentsPage(
       link('All agents', 'agents'),
     ) +
     (a ? connectionPanel(a, pilot, s.me.incomingAgentId) : '') +
-    (!pilot && a && canReceiveRequests(a)
-      ? '<section class="connection-routing"><h2 class="small-title">Incoming requests</h2><p class="note">' +
-        (s.me.incomingAgentId === a.id
-          ? 'Friends’ requests go to this connection.'
-          : 'You can choose one eligible agent to receive friends’ requests.') +
-        '</p>' +
-        link('Choose receiving agent', 'agents') +
-        '</section>'
-      : '') +
+    (a ? connectionRoutingSection(s, a) : '') +
     '<form class="paper-panel set-up" data-op="agent" data-id="' +
     (a?.id ?? '') +
     '" data-revision="' +

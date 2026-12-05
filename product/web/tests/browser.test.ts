@@ -938,3 +938,231 @@ test('remoteMcpPairSteps keeps only Step 1 active initially and contains zero em
     Object.defineProperty(globalThis, 'location', { configurable: true, value: prevLocation });
   }
 });
+
+test('remote-to-local receiving-agent routing: #agents eligibility, dynamic help, #agent/:id set/clear, and mobile ergonomics', async (t) => {
+  const stack = await startStack(t);
+  const captureDir = process.env.PV_CAPTURE_SCREENSHOT_DIR || '';
+  const browser = await chromium.launch({
+    channel: process.env.PV_CHROME_CHANNEL || 'chrome',
+    headless: true,
+  });
+  t.after(() => browser.close());
+
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const page = await ctx.newPage();
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+
+  await register(page, stack.origin, 'Aster Rhodes');
+
+  // 1. Create & link a remote-mcp agent first (Slice 1 auto-selects it as incomingAgentId), verify via real POST /mcp
+  const remoteAgent = await page.evaluate(async () => {
+    const createRes = await fetch('/api/v1/agents', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Claude Web',
+        host: 'remote-mcp',
+        scopes: ['friends', 'requests', 'receipts'],
+      }),
+    });
+    if (!createRes.ok) throw new Error('create remote-mcp failed');
+    const created = (await createRes.json()) as { id: string; revision: number };
+    const mintRes = await fetch(`/api/v1/agents/${created.id}/hosted`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ revision: created.revision }),
+    });
+    if (!mintRes.ok) throw new Error('mint remote-mcp failed');
+    const minted = (await mintRes.json()) as { token: string };
+    return { id: created.id, token: minted.token };
+  });
+  const mcpCheck = await fetch(`${stack.origin}/mcp`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${remoteAgent.token}`,
+    },
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name: 'connection_status', arguments: {} },
+    }),
+  });
+  assert.equal(mcpCheck.status, 200);
+
+  // 2. Create & link a local Codex connector + verify via MCP
+  const localAgent = await page.evaluate(async () => {
+    const createRes = await fetch('/api/v1/agents', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Cedar',
+        host: 'codex',
+        scopes: ['friends', 'requests', 'receipts'],
+      }),
+    });
+    if (!createRes.ok) throw new Error('create codex failed');
+    return (await createRes.json()) as { id: string; pairingCode: string };
+  });
+  const agentFile = join(stack.dir, 'connector', 'cedar-routing.json');
+  await linkConnectorDevice(stack.origin, localAgent.pairingCode, agentFile);
+  const localMcp = new SimpleMcpStdio(agentFile, true);
+  t.after(() => localMcp.close());
+  await localMcp.request('initialize', {
+    protocolVersion: '2025-03-26',
+    capabilities: {},
+    clientInfo: { name: 'playwright-routing', version: '1.0' },
+  });
+  await localMcp.callTool('connection_status');
+
+  // 3. Create & link a Meta Muse agent (must be excluded from incoming-agent eligibility)
+  await page.evaluate(async () => {
+    const createRes = await fetch('/api/v1/agents', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'My Muse', host: 'muse', scopes: ['friends'] }),
+    });
+    if (!createRes.ok) throw new Error('create muse failed');
+    const created = (await createRes.json()) as { id: string; revision: number };
+    const mintRes = await fetch(`/api/v1/agents/${created.id}/hosted`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ revision: created.revision }),
+    });
+    if (!mintRes.ok) throw new Error('mint muse failed');
+  });
+
+  // 4. Inspect #agents: eligibility, auto-selected remote receiver, unboxed row status, dynamic #receiving-help
+  await page.goto(`${stack.origin}/#agents`);
+  await page.getByRole('heading', { name: 'Agents' }).waitFor();
+  const options = await page
+    .locator('form[data-op="incoming-agent"] select[name="agent"] option')
+    .allTextContents();
+  assert.ok(options.some((t) => t.includes('Claude Web') && t.includes('remote')));
+  assert.ok(options.some((t) => t.includes('Cedar') && t.includes('local')));
+  assert.equal(options.some((t) => t.includes('My Muse')), false, 'Meta Muse must be excluded');
+
+  assert.equal(
+    await page.locator('form[data-op="incoming-agent"] select[name="agent"]').inputValue(),
+    remoteAgent.id,
+    'First linked remote-mcp agent should be auto-selected as incoming receiver',
+  );
+  assert.match(
+    (await page.locator('#receiving-help').textContent()) ?? '',
+    /numbered friend decisions over HTTPS.*local connector/i,
+  );
+  const rowBadge = page.locator(`[data-agent-row="${remoteAgent.id}"] .state-label.on`);
+  assert.equal(await rowBadge.textContent(), 'Receiving numbered decisions');
+  assert.equal(
+    await rowBadge.evaluate((el) => getComputedStyle(el).borderTopWidth),
+    '0px',
+    'Active receiver indicator on #agents must be unboxed',
+  );
+  await assertDesignInvariants(page, 'agents-list-remote-receiver-1440');
+  if (captureDir) {
+    await page.screenshot({ path: join(captureDir, 'agents-list-remote-receiver-1440.png'), fullPage: true });
+  }
+
+  // Dynamic #receiving-help switches cleanly between local, none, and remote
+  await page.locator('form[data-op="incoming-agent"] select[name="agent"]').selectOption(localAgent.id);
+  assert.match(
+    (await page.locator('#receiving-help').textContent()) ?? '',
+    /numbered friend decisions, shared shortlists, and local calendar free\/busy meetings/i,
+  );
+  await page.locator('form[data-op="incoming-agent"] select[name="agent"]').selectOption('');
+  assert.match(
+    (await page.locator('#receiving-help').textContent()) ?? '',
+    /Choose a local connector.*or a remote MCP agent/i,
+  );
+  await page.locator('form[data-op="incoming-agent"] select[name="agent"]').selectOption(remoteAgent.id);
+  await page.getByRole('button', { name: 'Save receiving agent' }).click();
+  await page.getByText('Receiving agent saved.').waitFor();
+  await page.reload();
+  assert.equal(
+    await page.locator('form[data-op="incoming-agent"] select[name="agent"]').inputValue(),
+    remoteAgent.id,
+  );
+
+  // Mobile #agents capture
+  await page.setViewportSize({ width: 390, height: 844 });
+  await assertDesignInvariants(page, 'agents-list-remote-receiver-390');
+  if (captureDir) {
+    await page.screenshot({ path: join(captureDir, 'agents-list-remote-receiver-390.png'), fullPage: true });
+  }
+  await page.setViewportSize({ width: 1440, height: 900 });
+
+  // 5. Inspect #agent/:id for remote-mcp: unboxed readiness + direct Stop/Set controls
+  await page.goto(`${stack.origin}/#agent/${remoteAgent.id}`);
+  await page.getByRole('heading', { name: 'Connection verified' }).waitFor();
+  const remoteReadiness = (await page.locator('.readiness-bar').textContent()) ?? '';
+  assert.match(remoteReadiness, /MCP verified/);
+  assert.match(remoteReadiness, /Receiving requests/);
+  assert.match(remoteReadiness, /Numbered decisions over HTTPS/);
+  assert.equal(/Availability|Standard chat/.test(remoteReadiness), false);
+  assert.equal(
+    await page.locator('.readiness-bar .readiness-chip').first().evaluate((el) => getComputedStyle(el).borderTopWidth),
+    '0px',
+  );
+  assert.equal(
+    await page.locator('.connection-routing').getAttribute('data-routing-state'),
+    'active',
+  );
+  assert.equal(await page.locator('.connection-routing .state-label.on').textContent(), 'Active receiver');
+  assert.equal(
+    await page.locator('.connection-routing .state-label.on').evaluate((el) => getComputedStyle(el).borderTopWidth),
+    '0px',
+  );
+  await assertDesignInvariants(page, 'agent-remote-routing-active-1440');
+  if (captureDir) {
+    await page.screenshot({ path: join(captureDir, 'agent-remote-routing-active-1440.png'), fullPage: true });
+  }
+
+  // Mobile 390x844 capture + >= 44px tap target + direct Stop -> Set round-trip
+  await page.setViewportSize({ width: 390, height: 844 });
+  await assertDesignInvariants(page, 'agent-remote-routing-active-390');
+  const stopBtn = page.getByRole('button', { name: 'Stop receiving here' });
+  const stopH = await stopBtn.evaluate((el) => Math.round(el.getBoundingClientRect().height));
+  assert.ok(stopH >= 44, `Stop receiving button height must be >= 44px on mobile, got ${stopH}`);
+  if (captureDir) {
+    await page.screenshot({ path: join(captureDir, 'agent-remote-routing-active-390.png'), fullPage: true });
+  }
+
+  await stopBtn.click();
+  await page.getByText('Receiving agent cleared.').waitFor();
+  await page.locator('.connection-routing[data-routing-state="inactive"]').waitFor();
+  assert.equal(await page.locator('.connection-routing .state-label').textContent(), 'Not receiving');
+  assert.match((await page.locator('.readiness-bar').textContent()) ?? '', /Not receiving requests/);
+  const setBtn = page.getByRole('button', { name: 'Set as receiving agent' });
+  const setH = await setBtn.evaluate((el) => Math.round(el.getBoundingClientRect().height));
+  assert.ok(setH >= 44, `Set as receiving agent button height must be >= 44px on mobile, got ${setH}`);
+  await assertDesignInvariants(page, 'agent-remote-routing-inactive-390');
+  if (captureDir) {
+    await page.screenshot({ path: join(captureDir, 'agent-remote-routing-inactive-390.png'), fullPage: true });
+  }
+
+  await setBtn.click();
+  await page.getByText('Receiving agent saved.').waitFor();
+  await page.locator('.connection-routing[data-routing-state="active"]').waitFor();
+
+  // 6. Switch directly to local connector on #agent/:localId
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(`${stack.origin}/#agent/${localAgent.id}`);
+  await page.getByRole('heading', { name: 'Cedar' }).waitFor();
+  await page.getByRole('heading', { name: 'Connection verified' }).waitFor();
+  await page.locator('.connection-routing[data-routing-state="inactive"]').waitFor();
+  await page.getByRole('button', { name: 'Set as receiving agent' }).click();
+  await page.getByText('Receiving agent saved.').waitFor();
+  await page.locator('.connection-routing[data-routing-state="active"]').waitFor();
+  assert.match(
+    (await page.locator('.connection-routing').textContent()) ?? '',
+    /numbered decisions, shared shortlists, and local calendar free\/busy meetings/i,
+  );
+  await assertDesignInvariants(page, 'agent-local-routing-1440');
+  if (captureDir) {
+    await page.screenshot({ path: join(captureDir, 'agent-local-routing-1440.png'), fullPage: true });
+  }
+
+  assert.equal(pageErrors.length, 0, `Unexpected page errors: ${pageErrors.join('; ')}`);
+});

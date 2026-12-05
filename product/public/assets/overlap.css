@@ -1539,13 +1539,34 @@ td {
   overflow-wrap: anywhere;
 }
 
-.your-handle,
-.connection-routing {
+.your-handle {
   margin-block: 24px;
 }
 
-.your-handle .small-title,
+.connection-routing {
+  margin-block: 22px;
+  padding-top: 18px;
+  border-top: 1px solid var(--rule);
+  max-width: 680px;
+}
+
+.connection-routing .panel-head {
+  margin-bottom: 6px;
+}
+
 .connection-routing .small-title {
+  margin: 0;
+}
+
+.connection-routing .note {
+  max-width: 60ch;
+}
+
+.routing-actions {
+  margin-top: 12px;
+}
+
+.your-handle .small-title {
   margin-bottom: 7px;
 }
 
@@ -1876,8 +1897,16 @@ td {
   min-width: 0;
 }
 
-.agent-entry .dot-label {
+.agent-entry .agent-status-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 14px;
   margin-top: 4px;
+}
+
+.agent-entry .dot-label {
+  margin-top: 0;
 }
 
 .agent-scopes {

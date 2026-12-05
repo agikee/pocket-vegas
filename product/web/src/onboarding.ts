@@ -237,7 +237,7 @@ const fieldValue = (label: string, text: string): string =>
 export function canReceiveRequests(agent: Agent | null | undefined): boolean {
   return (
     agent?.state === 'linked' &&
-    !hosted(agent.host) &&
+    agentHostCapabilities(agent.host).receivesDecisions &&
     agent.scopes.includes('requests') &&
     agent.scopes.includes('receipts')
   );
@@ -245,7 +245,17 @@ export function canReceiveRequests(agent: Agent | null | undefined): boolean {
 
 function chatAccessNote(agent: Agent, limited: boolean): string {
   const { host, scopes } = agent;
-  if (limited || hosted(host) || !scopes.includes('requests') || !scopes.includes('receipts')) {
+  const caps = agentHostCapabilities(host);
+  if (
+    !limited &&
+    caps.hosted &&
+    caps.receivesDecisions &&
+    scopes.includes('requests') &&
+    scopes.includes('receipts')
+  ) {
+    return '<p class="note">This remote connection can send and answer numbered friend decisions and read decision receipts over HTTPS. Local calendar free/busy meetings and encrypted shortlists require a local connector on your computer.</p>';
+  }
+  if (limited || caps.hosted || !scopes.includes('requests') || !scopes.includes('receipts')) {
     const actions = ['check its identity'];
     if (scopes.includes('friends')) actions.push('manage friends');
     if (scopes.includes('access') && agent.accessFields.includes('invite')) {
@@ -254,7 +264,7 @@ function chatAccessNote(agent: Agent, limited: boolean): string {
     if (
       scopes.includes('access') &&
       agent.accessFields.includes('profile') &&
-      agentHostCapabilities(host).nativeChat
+      caps.nativeChat
     ) {
       actions.push('review and change delegate details for your selected friend when you confirm');
     }
@@ -857,12 +867,13 @@ function readinessBar(a: Agent, pilot: boolean, incomingAgentId?: string | null)
     h(label) +
     '</li>';
   const items = [chip(true, 'MCP verified')];
-  if (!hosted(a.host)) {
+  const caps = agentHostCapabilities(a.host);
+  if (!caps.hosted) {
     items.push(chip(Boolean(a.sourceReady), a.sourceReady ? 'Availability ready' : 'Availability not set'));
     if (!pilot) {
       const receiving = incomingAgentId === a.id;
       items.push(chip(receiving, receiving ? 'Receiving requests' : 'Not receiving requests'));
-      if (agentHostCapabilities(a.host).nativeChat) {
+      if (caps.nativeChat) {
         items.push(
           chip(
             Boolean(a.isolationVerified),
@@ -870,6 +881,12 @@ function readinessBar(a: Agent, pilot: boolean, incomingAgentId?: string | null)
           ),
         );
       }
+    }
+  } else if (!pilot && caps.receivesDecisions) {
+    const receiving = incomingAgentId === a.id;
+    items.push(chip(receiving, receiving ? 'Receiving requests' : 'Not receiving requests'));
+    if (canReceiveRequests(a)) {
+      items.push(chip(true, 'Numbered decisions over HTTPS'));
     }
   }
   return '<ul class="readiness-bar" aria-label="Connection readiness">' + items.join('') + '</ul>';

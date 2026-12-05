@@ -5,13 +5,22 @@ export interface HostCapabilities {
   nativeChat: boolean;
   practice: boolean;
   privateDecisions: boolean;
+  receivesDecisions: boolean;
+  receivesLocalMeetings: boolean;
 }
 
 export function agentHostCapabilities(host: string | undefined): HostCapabilities {
   const hosted = host === 'remote-mcp' || host === 'dots' || host === 'muse';
   const nativeChat = host === 'codex' || host === 'claude-code';
   const practice = Boolean(host) && host !== 'muse';
-  return { hosted, nativeChat, practice, privateDecisions: !hosted };
+  return {
+    hosted,
+    nativeChat,
+    practice,
+    privateDecisions: !hosted,
+    receivesDecisions: practice,
+    receivesLocalMeetings: Boolean(host) && !hosted,
+  };
 }
 
 export function supportsAgentAction(host: string | undefined, key: string): boolean {
@@ -143,17 +152,8 @@ export function ownerNextAction(state: AppState, intent: 'auto' | 'friend' = 'au
   }
   const hasResult = Boolean(state.receipts?.length || state.meetings?.length);
   if (intent === 'friend' || (intent === 'auto' && hasResult)) {
-    if (agentHostCapabilities(agent.host).hosted) {
-      return action(
-        'Link a local agent for private meetings',
-        agent.name +
-          ' can manage friends and run practice decisions. Link a local agent on your computer to coordinate private friend requests.',
-        'Link an agent',
-        'agents/link',
-        agent,
-      );
-    }
-    if (native(agent) && !agent.isolationVerified) {
+    const caps = agentHostCapabilities(agent.host);
+    if (!caps.hosted && native(agent) && !agent.isolationVerified) {
       return action(
         'Finish protected setup',
         'Verify credential isolation on ' + agent.name + ' before using personal records.',
@@ -190,6 +190,20 @@ export function ownerNextAction(state: AppState, intent: 'auto' | 'friend' = 'au
         agent,
       );
     }
+    const name = allowed.peer.handle ? '@' + allowed.peer.handle : allowed.peer.name;
+    if (caps.hosted) {
+      return action(
+        'Ask ' + agent.name,
+        'Ask ' +
+          agent.name +
+          ' to start a numbered friend decision with ' +
+          name +
+          ' over HTTPS. Link a local connector anytime for shared shortlists and local calendar meetings.',
+        'Open Friends',
+        'friends',
+        agent,
+      );
+    }
     if (!agent.sourceReady) {
       return action(
         'Set up your private source',
@@ -199,7 +213,6 @@ export function ownerNextAction(state: AppState, intent: 'auto' | 'friend' = 'au
         agent,
       );
     }
-    const name = allowed.peer.handle ? '@' + allowed.peer.handle : allowed.peer.name;
     if (allowed.canRouteMeeting === true) {
       return {
         title: 'Ask ' + agent.name,
@@ -211,7 +224,7 @@ export function ownerNextAction(state: AppState, intent: 'auto' | 'friend' = 'au
     if (allowed.canRouteMeeting === false) {
       return action(
         'Receiving connection unavailable',
-        'Ask ' + name + ' to check their receiving agent.',
+        'Ask ' + name + ' to check their receiving agent. Local calendar meetings require a local connector.',
         'Review permissions',
         'friend/' + allowed.id,
         agent,

@@ -41,6 +41,7 @@ import {
   profileKeyPattern,
   profileField,
   profileSummary,
+  receivingHelpText,
 } from './views.ts';
 import {
   cloudUnavailable,
@@ -1089,6 +1090,16 @@ document.addEventListener('change', (event) => {
         if (container) container.innerHTML = commandFields(signed, input.value);
       }
       syncFriends(form, signed);
+    }
+  }
+  if (form?.dataset.op === 'incoming-agent' && input instanceof HTMLSelectElement && input.name === 'agent') {
+    const help = form.querySelector<HTMLElement>('#receiving-help');
+    const selected = input.selectedOptions[0];
+    const kind = selected?.dataset.hostKind;
+    if (help) {
+      help.textContent = receivingHelpText(
+        kind === 'local' || kind === 'remote' ? kind : 'none',
+      );
     }
   }
   if (input.name === 'host' && form?.dataset.op === 'agent') {

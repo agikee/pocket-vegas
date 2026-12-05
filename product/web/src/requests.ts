@@ -148,7 +148,7 @@ function requestCard(r: RequestRow): string {
       '<p class="note">Review and answer in your agent’s own app.</p>' +
       '<details class="request-details"><summary data-chat-choice="' +
       h(r.id) +
-      '">Receive in a dedicated chat</summary><p>Use this request ID when starting the connector for the receiving chat. That chat can then review this invitation.</p>' +
+      '">Receive in a dedicated chat</summary><p>Using a local connector in a dedicated chat? Use this request ID when starting chat-mcp. If your receiving agent is a remote MCP app (such as Claude.ai or ChatGPT), ask it directly to check pending requests.</p>' +
       '<div class="share-code-row"><code id="' +
       h(reqIdEl) +
       '">' +

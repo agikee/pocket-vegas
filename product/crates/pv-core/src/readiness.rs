@@ -231,7 +231,7 @@ pub fn owner_next_action(state: &ReadinessState, intent: &str) -> NextAction {
         return action(
             "Connect a practice chat",
             format!(
-                "{}{} Connect Claude Code, Claude Desktop, Codex, Antigravity, or OpenAI Dots to try a practice decision.",
+                "{}{} Connect any local MCP agent (Codex, Claude Code, Claude Desktop, Cursor, Windsurf, VS Code, Gemini CLI, Antigravity) or a remote MCP agent to try a practice decision.",
                 agent.name, available
             ),
             "Link an agent",
@@ -264,19 +264,8 @@ pub fn owner_next_action(state: &ReadinessState, intent: &str) -> NextAction {
     }
 
     if intent == "friend" || (intent == "auto" && state.has_results) {
-        if agent_host_capabilities(&agent.host).hosted {
-            return action(
-                "Link a local agent for private meetings",
-                format!(
-                    "{} can manage friends and run practice decisions. Link a local agent on your computer to coordinate private friend requests.",
-                    agent.name
-                ),
-                "Link an agent",
-                "agents/link",
-                Some(agent),
-            );
-        }
-        if is_native(agent) && !agent.isolation_verified {
+        let caps = agent_host_capabilities(&agent.host);
+        if !caps.hosted && is_native(agent) && !agent.isolation_verified {
             return action(
                 "Finish protected setup",
                 format!(
@@ -323,6 +312,22 @@ pub fn owner_next_action(state: &ReadinessState, intent: &str) -> NextAction {
                 Some(agent),
             );
         };
+        let name = match &allowed.peer.handle {
+            Some(h) if !h.is_empty() => format!("@{h}"),
+            _ => allowed.peer.name.clone(),
+        };
+        if caps.hosted {
+            return action(
+                format!("Ask {}", agent.name),
+                format!(
+                    "Ask {} to start a numbered friend decision with {name} over HTTPS. Link a local connector anytime for shared shortlists and local calendar meetings.",
+                    agent.name
+                ),
+                "Open Friends",
+                "friends",
+                Some(agent),
+            );
+        }
         if !agent.source_ready {
             return action(
                 "Set up your private source",
@@ -335,10 +340,6 @@ pub fn owner_next_action(state: &ReadinessState, intent: &str) -> NextAction {
                 Some(agent),
             );
         }
-        let name = match &allowed.peer.handle {
-            Some(h) if !h.is_empty() => format!("@{h}"),
-            _ => allowed.peer.name.clone(),
-        };
         if allowed.can_route_meeting == Some(true) {
             return NextAction {
                 title: format!("Ask {}", agent.name),
@@ -353,7 +354,9 @@ pub fn owner_next_action(state: &ReadinessState, intent: &str) -> NextAction {
         if allowed.can_route_meeting == Some(false) {
             return action(
                 "Receiving connection unavailable",
-                format!("Ask {name} to check their receiving agent."),
+                format!(
+                    "Ask {name} to check their receiving agent. Local calendar meetings require a local connector."
+                ),
                 "Review permissions",
                 format!("friend/{}", allowed.id),
                 Some(agent),
