@@ -3784,3 +3784,338 @@ async fn auth_deeplink_destinations_preserved_and_validated() {
         assert_eq!(google_err["error"], "invalid_input");
     }
 }
+
+#[tokio::test]
+async fn hosted_mcp_next_action_readiness_for_remote_mcp_and_muse() {
+    let env = TestEnv::start(55648, AppMode::Full, false, false).await;
+    let http = Client::builder().build().unwrap();
+
+    let mut alice = ApiClient::new(&env.origin, None);
+    let mut bob = ApiClient::new(&env.origin, None);
+    alice.signup("Next Alice", "next_alice").await;
+    let bob_owner = bob.signup("Next Bob", "next_bob").await;
+
+    let mcp_raw = |token: String, id: i64, method: String, params: Value| {
+        let http = http.clone();
+        let origin = env.origin.clone();
+        async move {
+            let resp = http
+                .post(format!("{origin}/mcp"))
+                .header("Authorization", format!("Bearer {token}"))
+                .header("Accept", "application/json")
+                .json(&json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "method": method,
+                    "params": params,
+                }))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(resp.status().as_u16(), 200);
+            resp.json::<Value>().await.unwrap()
+        }
+    };
+    let mcp_call_ok = |token: String, id: i64, name: &str, args: Value| {
+        let fut = mcp_raw(
+            token,
+            id,
+            "tools/call".into(),
+            json!({ "name": name, "arguments": args }),
+        );
+        async move {
+            let v = fut.await;
+            assert_ne!(v["result"]["isError"], true, "unexpected MCP error: {v}");
+            serde_json::from_str::<Value>(v["result"]["content"][0]["text"].as_str().unwrap())
+                .unwrap()
+        }
+    };
+
+    // Link Alice remote-mcp and Alice muse via direct hosted Bearer tokens
+    let ag_remote = alice
+        .ok(
+            "POST",
+            "/agents",
+            Some(json!({
+                "name": "Alice Remote",
+                "host": "remote-mcp",
+                "scopes": ["friends", "requests", "receipts"]
+            })),
+        )
+        .await;
+    let remote_id = ag_remote["id"].as_str().unwrap().to_string();
+    let remote_tok = alice
+        .ok(
+            "POST",
+            &format!("/agents/{remote_id}/hosted"),
+            Some(json!({ "revision": 1 })),
+        )
+        .await["token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let ag_muse = alice
+        .ok(
+            "POST",
+            "/agents",
+            Some(json!({
+                "name": "Alice Muse",
+                "host": "muse",
+                "scopes": ["friends"]
+            })),
+        )
+        .await;
+    let muse_id = ag_muse["id"].as_str().unwrap().to_string();
+    let muse_tok = alice
+        .ok(
+            "POST",
+            &format!("/agents/{muse_id}/hosted"),
+            Some(json!({ "revision": 1 })),
+        )
+        .await["token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // 1. tools/list advertises next_action with readOnlyHint: true
+    let listed = mcp_raw(remote_tok.clone(), 1, "tools/list".into(), json!({})).await;
+    let next_tool = listed["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "next_action")
+        .expect("next_action tool must be in hosted tools/list");
+    assert_eq!(next_tool["annotations"]["readOnlyHint"], true);
+    assert_eq!(
+        next_tool["inputSchema"]["properties"]["goal"]["enum"],
+        json!(["practice", "friend"])
+    );
+
+    // 2. Consent OFF -> next_action returns consent guidance
+    let notice = alice.ok("GET", "/notice", None).await;
+    let me0 = alice.ok("GET", "/me", None).await;
+    alice
+        .ok(
+            "PUT",
+            "/consent",
+            Some(json!({
+                "version": notice["version"],
+                "allowed": false,
+                "revision": me0["consent"]["revision"]
+            })),
+        )
+        .await;
+    let step_no_consent = mcp_call_ok(remote_tok.clone(), 2, "next_action", json!({})).await;
+    assert_eq!(step_no_consent["title"], "Review processing consent");
+    assert_eq!(step_no_consent["href"], "settings");
+    assert!(!step_no_consent["detail"].as_str().unwrap().contains('—'));
+
+    // 3. Consent ON -> practice ready (default goal omitted and explicit goal: "practice")
+    let me1 = alice.ok("GET", "/me", None).await;
+    alice
+        .ok(
+            "PUT",
+            "/consent",
+            Some(json!({
+                "version": notice["version"],
+                "allowed": true,
+                "revision": me1["consent"]["revision"]
+            })),
+        )
+        .await;
+    let step_prac = mcp_call_ok(remote_tok.clone(), 3, "next_action", json!({})).await;
+    assert_eq!(step_prac["title"], "Try a practice decision");
+    assert_eq!(
+        step_prac["prompt"],
+        "Pick a dinner spot with the practice agent."
+    );
+    let step_prac_explicit = mcp_call_ok(
+        remote_tok.clone(),
+        4,
+        "next_action",
+        json!({ "goal": "practice" }),
+    )
+    .await;
+    assert_eq!(step_prac_explicit["title"], "Try a practice decision");
+
+    // 4. Friend goal progression: no friends -> friend without invite -> friend without receiver ->
+    //    friend with local connector receiver -> friend with remote-mcp receiver!
+    let step_no_friends = mcp_call_ok(
+        remote_tok.clone(),
+        5,
+        "next_action",
+        json!({ "goal": "friend" }),
+    )
+    .await;
+    assert_eq!(step_no_friends["title"], "Connect with a friend");
+    assert_eq!(step_no_friends["href"], "friends");
+
+    // Add Bob, accept friendship, explicitly disable Bob's invite grant first
+    let fr = alice
+        .ok(
+            "POST",
+            "/friends",
+            Some(json!({ "shareCode": bob_owner["shareCode"] })),
+        )
+        .await;
+    let fid = fr["id"].as_str().unwrap().to_string();
+    bob.ok(
+        "PUT",
+        &format!("/friends/{fid}"),
+        Some(json!({ "decision": "accepted", "revision": 1 })),
+    )
+    .await;
+    let bob_friends = bob.ok("GET", "/friends", None).await;
+    let bob_grant_rev = bob_friends[0]["outgoing"]["revision"].as_i64().unwrap();
+    bob.ok(
+        "PUT",
+        &format!("/friends/{fid}/access"),
+        Some(json!({ "invite": false, "revision": bob_grant_rev })),
+    )
+    .await;
+    let step_no_grant = mcp_call_ok(
+        remote_tok.clone(),
+        6,
+        "next_action",
+        json!({ "goal": "friend" }),
+    )
+    .await;
+    assert_eq!(step_no_grant["title"], "Ask a friend to allow invitations");
+    assert_eq!(step_no_grant["href"], "friends");
+
+    // Bob enables invite grant, but has NO receiving agent yet
+    bob.ok(
+        "PUT",
+        &format!("/friends/{fid}/access"),
+        Some(json!({ "invite": true, "revision": bob_grant_rev + 1 })),
+    )
+    .await;
+    let step_no_receiver = mcp_call_ok(
+        remote_tok.clone(),
+        7,
+        "next_action",
+        json!({ "goal": "friend" }),
+    )
+    .await;
+    assert_eq!(step_no_receiver["title"], "Receiving agent unavailable");
+    assert_eq!(step_no_receiver["href"], format!("friend/{fid}"));
+    assert!(!step_no_receiver["detail"].as_str().unwrap().contains('—'));
+
+    // Bob pairs a LOCAL connector (codex, auto-selected as incomingAgentId) -> Remote -> Local routable!
+    let bob_local = bob
+        .ok(
+            "POST",
+            "/agents",
+            Some(json!({
+                "name": "Bob Codex",
+                "host": "codex",
+                "scopes": ["friends", "requests", "receipts"]
+            })),
+        )
+        .await;
+    let mut anon = ApiClient::new(&env.origin, None);
+    anon.ok(
+        "POST",
+        "/pair",
+        Some(json!({ "code": bob_local["pairingCode"] })),
+    )
+    .await;
+    let step_remote_to_local = mcp_call_ok(
+        remote_tok.clone(),
+        8,
+        "next_action",
+        json!({ "goal": "friend" }),
+    )
+    .await;
+    assert_eq!(step_remote_to_local["title"], "Ask Alice Remote");
+    assert_eq!(
+        step_remote_to_local["prompt"],
+        "Start a numbered decision with @next_bob."
+    );
+    assert!(
+        !step_remote_to_local["detail"]
+            .as_str()
+            .unwrap()
+            .contains('—')
+    );
+
+    // Bob switches incomingAgentId to a REMOTE MCP agent -> Remote -> Remote routable!
+    bob.ok(
+        "PUT",
+        "/me/incoming-agent",
+        Some(json!({ "agentId": Value::Null })),
+    )
+    .await;
+    let step_cleared = mcp_call_ok(
+        remote_tok.clone(),
+        9,
+        "next_action",
+        json!({ "goal": "friend" }),
+    )
+    .await;
+    assert_eq!(step_cleared["title"], "Receiving agent unavailable");
+
+    let bob_remote = bob
+        .ok(
+            "POST",
+            "/agents",
+            Some(json!({
+                "name": "Bob Remote",
+                "host": "remote-mcp",
+                "scopes": ["friends", "requests", "receipts"]
+            })),
+        )
+        .await;
+    let bob_remote_id = bob_remote["id"].as_str().unwrap().to_string();
+    bob.ok(
+        "POST",
+        &format!("/agents/{bob_remote_id}/hosted"),
+        Some(json!({ "revision": 1 })),
+    )
+    .await;
+    let step_remote_to_remote = mcp_call_ok(
+        remote_tok.clone(),
+        10,
+        "next_action",
+        json!({ "goal": "friend" }),
+    )
+    .await;
+    assert_eq!(step_remote_to_remote["title"], "Ask Alice Remote");
+    assert_eq!(
+        step_remote_to_remote["prompt"],
+        "Start a numbered decision with @next_bob."
+    );
+
+    // 5. Muse Bearer token calling next_action -> accurate capability guidance
+    for (req_id, goal) in [(11, "practice"), (12, "friend")] {
+        let muse_step = mcp_call_ok(
+            muse_tok.clone(),
+            req_id,
+            "next_action",
+            json!({ "goal": goal }),
+        )
+        .await;
+        assert_eq!(muse_step["title"], "Connect a decision-capable agent");
+        assert_eq!(muse_step["href"], "agents/link");
+        let detail = muse_step["detail"].as_str().unwrap();
+        assert!(detail.contains("identity checks"));
+        assert!(!detail.contains('—'));
+    }
+
+    // 6. Invalid goal and unknown fields fail cleanly with invalid_input
+    for (req_id, bad_args) in [
+        (13, json!({ "goal": "invalid" })),
+        (14, json!({ "goal": "practice", "extra": true })),
+    ] {
+        let bad = mcp_raw(
+            remote_tok.clone(),
+            req_id,
+            "tools/call".into(),
+            json!({ "name": "next_action", "arguments": bad_args }),
+        )
+        .await;
+        assert_eq!(bad["result"]["isError"], true, "expected MCP error: {bad}");
+        assert_eq!(bad["result"]["content"][0]["text"], "invalid_input");
+    }
+}

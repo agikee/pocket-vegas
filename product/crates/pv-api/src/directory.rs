@@ -587,12 +587,18 @@ pub async fn agent_next_action(
     let consent_current: bool = row.get("consent_current");
     let raw_scopes: Vec<String> = row.get("scopes");
     let directory_delegated = raw_scopes.iter().any(|s| s == "friends");
+    let caps = agent_host_capabilities(&pub_agent.host);
+    let is_hosted_decision = matches!(pub_agent.host.as_str(), "remote-mcp" | "dots");
     let protected_live = pub_agent.isolation_verified;
-    let can_coordinate = protected_live
+    let can_coordinate = (is_hosted_decision || protected_live)
         && consent_current
         && raw_scopes.iter().any(|s| s == "requests")
         && raw_scopes.iter().any(|s| s == "receipts");
-    pub_agent.isolation_verified = protected_launch && protected_live;
+    pub_agent.isolation_verified = if caps.hosted {
+        false
+    } else {
+        protected_launch && protected_live
+    };
 
     let mut readiness_friends = Vec::new();
     if intent == "friend" && directory_delegated && can_coordinate {
@@ -615,10 +621,26 @@ pub async fn agent_next_action(
                         invite: item["incoming"]["invite"].as_bool().unwrap_or(false),
                     },
                     can_route_meeting: None,
+                    can_route_conversation: None,
                 });
             }
         }
-        if pub_agent.source_ready
+        if is_hosted_decision {
+            for peer in readiness_friends
+                .iter_mut()
+                .filter(|f| f.state == "accepted" && f.incoming.invite)
+            {
+                let avail: bool = db
+                    .query_one(
+                        "SELECT EXISTS(SELECT FROM pv.conversation_destination($1,$2,$3)) AS available",
+                        &[&pub_agent.id, &peer.id, &notice.version],
+                    )
+                    .await
+                    .map_err(map_db_err)?
+                    .get("available");
+                peer.can_route_conversation = Some(avail);
+            }
+        } else if pub_agent.source_ready
             && let Some(peer) = readiness_friends
                 .iter_mut()
                 .find(|f| f.state == "accepted" && f.incoming.invite)
@@ -635,13 +657,17 @@ pub async fn agent_next_action(
         }
     }
 
+    let verified_at = pub_agent.verified_at.map(|t| t.to_rfc3339()).or_else(|| {
+        (caps.hosted && pub_agent.state == "linked").then(|| "authenticated".to_string())
+    });
+
     let state = ReadinessState {
         agents: vec![ReadinessAgent {
             id: pub_agent.id,
             name: pub_agent.name,
             host: pub_agent.host,
             state: pub_agent.state,
-            verified_at: pub_agent.verified_at.map(|t| t.to_rfc3339()),
+            verified_at,
             scopes: pub_agent.scopes,
             isolation_verified: pub_agent.isolation_verified,
             source_ready: pub_agent.source_ready,

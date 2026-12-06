@@ -76,6 +76,8 @@ pub struct ReadinessFriend {
     pub peer: ReadinessPeer,
     pub incoming: ReadinessGrant,
     pub can_route_meeting: Option<bool>,
+    #[serde(default)]
+    pub can_route_conversation: Option<bool>,
 }
 
 #[derive(Debug, Clone)]
@@ -223,6 +225,18 @@ pub fn owner_next_action(state: &ReadinessState, intent: &str) -> NextAction {
     }
 
     if !is_practice(agent) {
+        if agent.host == "muse" {
+            return action(
+                "Connect a decision-capable agent",
+                format!(
+                    "{} currently supports identity checks and the friend or permission actions you allow. Practice and friend decisions require a remote MCP agent (remote-mcp or Dots) or a local connector.",
+                    agent.name
+                ),
+                "Link an agent",
+                "agents/link",
+                Some(agent),
+            );
+        }
         let available = if agent_host_capabilities(&agent.host).hosted {
             " supports identity and the friend or settings actions you allow."
         } else {
@@ -291,6 +305,18 @@ pub fn owner_next_action(state: &ReadinessState, intent: &str) -> NextAction {
             );
         }
         if state.directory_delegated == Some(false) {
+            if caps.hosted {
+                return action(
+                    "Allow friend access",
+                    format!(
+                        "Give {} permission to inspect your friends in Agents, or check your friend's invitation permission in Friends.",
+                        agent.name
+                    ),
+                    "Review allowed actions",
+                    manage,
+                    Some(agent),
+                );
+            }
             return action(
                 "Review friendship in your console",
                 "Check the friend’s invitation permission in Friends.",
@@ -299,11 +325,30 @@ pub fn owner_next_action(state: &ReadinessState, intent: &str) -> NextAction {
                 Some(agent),
             );
         }
-        let Some(allowed) = state
+        let allowed = state
             .friends
             .iter()
-            .find(|f| f.state == "accepted" && f.incoming.invite)
-        else {
+            .find(|f| {
+                f.state == "accepted"
+                    && f.incoming.invite
+                    && (!caps.hosted || f.can_route_conversation == Some(true))
+            })
+            .or_else(|| {
+                state
+                    .friends
+                    .iter()
+                    .find(|f| f.state == "accepted" && f.incoming.invite)
+            });
+        let Some(allowed) = allowed else {
+            if caps.hosted && state.friends.iter().any(|f| f.state == "accepted") {
+                return action(
+                    "Ask a friend to allow invitations",
+                    "An accepted friend must allow incoming requests from you in Friends before you can start a numbered decision.",
+                    "Open Friends",
+                    "friends",
+                    Some(agent),
+                );
+            }
             return action(
                 "Connect with a friend",
                 "Find a friend by handle. They can allow incoming requests when they accept.",
@@ -317,6 +362,29 @@ pub fn owner_next_action(state: &ReadinessState, intent: &str) -> NextAction {
             _ => allowed.peer.name.clone(),
         };
         if caps.hosted {
+            if allowed.can_route_conversation == Some(true) {
+                return NextAction {
+                    title: format!("Ask {}", agent.name),
+                    detail: format!(
+                        "Ready to start a numbered decision with {name} over HTTPS. Link a local connector anytime for shared shortlists and local calendar meetings."
+                    ),
+                    label: None,
+                    href: None,
+                    prompt: Some(format!("Start a numbered decision with {name}.")),
+                    agent_id: Some(agent.id),
+                };
+            }
+            if allowed.can_route_conversation == Some(false) {
+                return action(
+                    "Receiving agent unavailable",
+                    format!(
+                        "Ask {name} to enable processing consent and connect an active receiving agent (remote MCP or local connector) with decision permissions before starting a numbered decision."
+                    ),
+                    "Review permissions",
+                    format!("friend/{}", allowed.id),
+                    Some(agent),
+                );
+            }
             return action(
                 format!("Ask {}", agent.name),
                 format!(

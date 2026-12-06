@@ -6,6 +6,10 @@ use pv_core::permission_catalog::{
     FREE_BUSY_FIELD, free_busy_value_json, known_category, resolve_category, source_keys,
 };
 use pv_core::profile::{project_profile, validate_profile_copy};
+use pv_core::readiness::{
+    ReadinessAgent, ReadinessFriend, ReadinessGrant, ReadinessPeer, ReadinessState,
+    owner_next_action,
+};
 use pv_core::room_policy::{
     ConversationLine, ROOM_MAX_REPLY_CHARS, ROOM_TURNS, RoomAuthorization, RoomProfiles,
     outbound_input, truncate_chars,
@@ -156,5 +160,224 @@ fn permission_catalog_and_profile_projection_enforce_privacy_bounds() {
     assert_eq!(
         resolve_category("availability", &catalog, false),
         vec![FREE_BUSY_FIELD.to_string()]
+    );
+}
+
+#[test]
+fn hosted_and_local_readiness_guidance_matches_host_capabilities() {
+    use uuid::Uuid;
+
+    let make_agent = |host: &str, scopes: &[&str], isolation: bool, source: bool| ReadinessAgent {
+        id: Uuid::new_v4(),
+        name: format!("Agent {host}"),
+        host: host.to_string(),
+        state: "linked".to_string(),
+        verified_at: Some("2026-12-06T00:00:00Z".to_string()),
+        scopes: scopes.iter().map(|s| s.to_string()).collect(),
+        isolation_verified: isolation,
+        source_ready: source,
+    };
+
+    // 1. Hosted remote-mcp & dots readiness states
+    for host in ["remote-mcp", "dots"] {
+        // Missing decision scopes -> Allow decision tools
+        let missing_scope = ReadinessState {
+            agents: vec![make_agent(host, &["friends"], false, false)],
+            friends: vec![],
+            directory_delegated: Some(true),
+            consent_allowed: true,
+            onboarding_mode: false,
+            has_results: false,
+        };
+        let step = owner_next_action(&missing_scope, "practice");
+        assert_eq!(step.title, "Allow decision tools");
+        assert!(step.href.as_deref().unwrap().starts_with("agent/"));
+        assert!(!step.detail.contains('—'));
+
+        // Consent off -> Review processing consent
+        let no_consent = ReadinessState {
+            agents: vec![make_agent(
+                host,
+                &["friends", "requests", "receipts"],
+                false,
+                false,
+            )],
+            friends: vec![],
+            directory_delegated: Some(true),
+            consent_allowed: false,
+            onboarding_mode: false,
+            has_results: false,
+        };
+        let step = owner_next_action(&no_consent, "practice");
+        assert_eq!(step.title, "Review processing consent");
+        assert_eq!(step.href.as_deref(), Some("settings"));
+        assert!(!step.detail.contains('—'));
+
+        // Practice ready (no local isolation needed!)
+        let practice_ready = ReadinessState {
+            consent_allowed: true,
+            ..no_consent.clone()
+        };
+        let step = owner_next_action(&practice_ready, "practice");
+        assert_eq!(step.title, "Try a practice decision");
+        assert_eq!(
+            step.prompt.as_deref(),
+            Some("Pick a dinner spot with the practice agent.")
+        );
+        assert!(!step.detail.contains('—'));
+
+        // Friend goal without friends scope -> Allow friend access
+        let no_friends_scope = ReadinessState {
+            directory_delegated: Some(false),
+            ..practice_ready.clone()
+        };
+        let step = owner_next_action(&no_friends_scope, "friend");
+        assert_eq!(step.title, "Allow friend access");
+        assert!(step.href.as_deref().unwrap().starts_with("agent/"));
+        assert!(!step.detail.contains('—'));
+
+        // Friend goal with no friends -> Connect with a friend
+        let step = owner_next_action(&practice_ready, "friend");
+        assert_eq!(step.title, "Connect with a friend");
+        assert_eq!(step.href.as_deref(), Some("friends"));
+
+        // Friend goal with accepted friend not allowing invitations
+        let blocked_friend = ReadinessFriend {
+            id: Uuid::new_v4(),
+            state: "accepted".to_string(),
+            direction: "sent".to_string(),
+            peer: ReadinessPeer {
+                name: "Bob".to_string(),
+                handle: Some("bob_peer".to_string()),
+            },
+            incoming: ReadinessGrant { invite: false },
+            can_route_meeting: None,
+            can_route_conversation: None,
+        };
+        let no_grant = ReadinessState {
+            friends: vec![blocked_friend],
+            ..practice_ready.clone()
+        };
+        let step = owner_next_action(&no_grant, "friend");
+        assert_eq!(step.title, "Ask a friend to allow invitations");
+        assert_eq!(step.href.as_deref(), Some("friends"));
+        assert!(!step.detail.contains('—'));
+
+        // Friend goal with grant allowed but receiver unavailable
+        let unroutable = ReadinessFriend {
+            id: Uuid::new_v4(),
+            state: "accepted".to_string(),
+            direction: "sent".to_string(),
+            peer: ReadinessPeer {
+                name: "Bob".to_string(),
+                handle: Some("bob_peer".to_string()),
+            },
+            incoming: ReadinessGrant { invite: true },
+            can_route_meeting: None,
+            can_route_conversation: Some(false),
+        };
+        let no_receiver = ReadinessState {
+            friends: vec![unroutable.clone()],
+            ..practice_ready.clone()
+        };
+        let step = owner_next_action(&no_receiver, "friend");
+        assert_eq!(step.title, "Receiving agent unavailable");
+        assert_eq!(
+            step.href.as_deref(),
+            Some(format!("friend/{}", unroutable.id).as_str())
+        );
+        assert!(!step.detail.contains('—'));
+
+        // Friend goal prefers routable friend over unroutable friend
+        let routable = ReadinessFriend {
+            id: Uuid::new_v4(),
+            state: "accepted".to_string(),
+            direction: "received".to_string(),
+            peer: ReadinessPeer {
+                name: "Carol".to_string(),
+                handle: Some("carol_ready".to_string()),
+            },
+            incoming: ReadinessGrant { invite: true },
+            can_route_meeting: None,
+            can_route_conversation: Some(true),
+        };
+        let ready = ReadinessState {
+            friends: vec![unroutable, routable],
+            ..practice_ready
+        };
+        let step = owner_next_action(&ready, "friend");
+        assert_eq!(step.title, format!("Ask Agent {host}"));
+        assert_eq!(
+            step.prompt.as_deref(),
+            Some("Start a numbered decision with @carol_ready.")
+        );
+        assert!(step.detail.contains("@carol_ready"));
+        assert!(!step.detail.contains('—'));
+    }
+
+    // 2. Hosted muse guidance
+    let muse_state = ReadinessState {
+        agents: vec![make_agent("muse", &["friends", "access"], false, false)],
+        friends: vec![],
+        directory_delegated: Some(true),
+        consent_allowed: true,
+        onboarding_mode: false,
+        has_results: false,
+    };
+    for goal in ["practice", "friend"] {
+        let step = owner_next_action(&muse_state, goal);
+        assert_eq!(step.title, "Connect a decision-capable agent");
+        assert_eq!(step.href.as_deref(), Some("agents/link"));
+        assert!(step.detail.contains("identity checks"));
+        assert!(!step.detail.contains('—'));
+    }
+
+    // 3. Local codex readiness preserved unchanged
+    let codex_unisolated = ReadinessState {
+        agents: vec![make_agent(
+            "codex",
+            &["friends", "requests", "receipts"],
+            false,
+            true,
+        )],
+        friends: vec![],
+        directory_delegated: Some(true),
+        consent_allowed: true,
+        onboarding_mode: false,
+        has_results: false,
+    };
+    assert_eq!(
+        owner_next_action(&codex_unisolated, "friend").title,
+        "Finish protected setup"
+    );
+
+    let codex_ready = ReadinessState {
+        agents: vec![make_agent(
+            "codex",
+            &["friends", "requests", "receipts"],
+            true,
+            true,
+        )],
+        friends: vec![ReadinessFriend {
+            id: Uuid::new_v4(),
+            state: "accepted".to_string(),
+            direction: "sent".to_string(),
+            peer: ReadinessPeer {
+                name: "Dave".to_string(),
+                handle: Some("dave_local".to_string()),
+            },
+            incoming: ReadinessGrant { invite: true },
+            can_route_meeting: Some(true),
+            can_route_conversation: None,
+        }],
+        directory_delegated: Some(true),
+        consent_allowed: true,
+        onboarding_mode: false,
+        has_results: false,
+    };
+    let local_step = owner_next_action(&codex_ready, "friend");
+    assert_eq!(
+        local_step.prompt.as_deref(),
+        Some("Find a time for dinner with @dave_local tomorrow.")
     );
 }

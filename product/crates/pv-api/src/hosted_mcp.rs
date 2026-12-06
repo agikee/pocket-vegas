@@ -17,6 +17,16 @@ fn hosted_tools_list() -> Value {
             "annotations": { "readOnlyHint": true }
         },
         {
+            "name": "next_action",
+            "description": "Check what this connection needs for a fictional practice decision or a numbered decision with a friend. Returns one next step without reading chat or receipt history.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "goal": { "type": "string", "enum": ["practice", "friend"] } },
+                "additionalProperties": false
+            },
+            "annotations": { "readOnlyHint": true }
+        },
+        {
             "name": "friends",
             "description": "List my friend relationships and the permissions in each direction.",
             "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
@@ -219,6 +229,23 @@ async fn call_hosted_tool(
                 actor,
                 "GET",
                 "/connector/status",
+                &empty,
+                timing,
+                notice,
+            )
+            .await
+        }
+        "next_action" => {
+            let m = pv_core::input::fields(args, &[], &["goal"])?;
+            let goal = match m.get("goal") {
+                None => "practice",
+                Some(v) => pv_core::input::choice(Some(v), &["practice", "friend"])?,
+            };
+            agent_route(
+                db,
+                actor,
+                "GET",
+                &format!("/connector/next-action/{goal}"),
                 &empty,
                 timing,
                 notice,
