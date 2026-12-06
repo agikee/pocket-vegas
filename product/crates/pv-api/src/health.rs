@@ -1,5 +1,5 @@
 use chrono::{DateTime, Utc};
-use deadpool_postgres::Pool;
+use deadpool_postgres::{Object, Pool};
 use http::HeaderMap;
 use pv_core::crypto::constant_time_eq_str;
 use pv_core::error::{Result, ensure};
@@ -33,30 +33,53 @@ pub async fn signup_health(
     let mut schema = false;
     let mut delivery = Value::Null;
 
-    if let Ok(db) = pool.get().await
-        && db.execute("SELECT 1", &[]).await.is_ok()
-    {
-        database = true;
-        if let Ok(row) = db
-            .query_one(
-                "SELECT h.current_schema, h.last_accepted, h.last_uncertain, h.last_rejected, \
-                 to_regprocedure('pv.take_auth_attempt(text[],integer[])') IS NOT NULL AS auth_limits_ready \
-                 FROM pv.signup_operator_health() h",
-                &[],
-            )
-            .await
-        {
-            let cs: bool = row.get("current_schema");
-            let al: bool = row.get("auth_limits_ready");
-            schema = cs && al;
-            let la: Option<DateTime<Utc>> = row.get("last_accepted");
-            let lu: Option<DateTime<Utc>> = row.get("last_uncertain");
-            let lr: Option<DateTime<Utc>> = row.get("last_rejected");
-            delivery = json!({
-                "lastAccepted": la,
-                "lastUncertain": lu,
-                "lastRejected": lr,
-            });
+    for attempt in 0..2 {
+        match pool.get().await {
+            Ok(db) => {
+                if let Err(err) = db.execute("SELECT 1", &[]).await {
+                    let _ = Object::take(db);
+                    if attempt == 1 {
+                        eprintln!("signup_health ping error: {err}");
+                    }
+                    continue;
+                }
+                database = true;
+                match db
+                    .query_one(
+                        "SELECT h.current_schema, h.last_accepted, h.last_uncertain, h.last_rejected, \
+                         to_regprocedure('pv.take_auth_attempt(text[],integer[])') IS NOT NULL AS auth_limits_ready \
+                         FROM pv.signup_operator_health() h",
+                        &[],
+                    )
+                    .await
+                {
+                    Ok(row) => {
+                        let cs: bool = row.get("current_schema");
+                        let al: bool = row.get("auth_limits_ready");
+                        schema = cs && al;
+                        let la: Option<DateTime<Utc>> = row.get("last_accepted");
+                        let lu: Option<DateTime<Utc>> = row.get("last_uncertain");
+                        let lr: Option<DateTime<Utc>> = row.get("last_rejected");
+                        delivery = json!({
+                            "lastAccepted": la,
+                            "lastUncertain": lu,
+                            "lastRejected": lr,
+                        });
+                        break;
+                    }
+                    Err(err) => {
+                        let _ = Object::take(db);
+                        if attempt == 1 {
+                            eprintln!("signup_health query error: {err}");
+                        }
+                    }
+                }
+            }
+            Err(err) => {
+                if attempt == 1 {
+                    eprintln!("signup_health pool error: {err}");
+                }
+            }
         }
     }
     let ready = database && schema && sender != "missing";
@@ -77,16 +100,34 @@ pub async fn room_health(
     headers: &HeaderMap,
 ) -> Result<(u16, Value)> {
     verify_operator(configured_token, headers)?;
-    let Ok(db) = pool.get().await else {
-        return Ok((
-            503,
-            json!({ "ready": false, "checks": { "database": false } }),
-        ));
-    };
-    let Ok(row) = db
-        .query_one("SELECT * FROM pv.room_operator_health()", &[])
-        .await
-    else {
+    let mut row_opt = None;
+    for attempt in 0..2 {
+        match pool.get().await {
+            Ok(db) => {
+                match db
+                    .query_one("SELECT * FROM pv.room_operator_health()", &[])
+                    .await
+                {
+                    Ok(row) => {
+                        row_opt = Some(row);
+                        break;
+                    }
+                    Err(err) => {
+                        let _ = Object::take(db);
+                        if attempt == 1 {
+                            eprintln!("room_health query error: {err}");
+                        }
+                    }
+                }
+            }
+            Err(err) => {
+                if attempt == 1 {
+                    eprintln!("room_health pool error: {err}");
+                }
+            }
+        }
+    }
+    let Some(row) = row_opt else {
         return Ok((
             503,
             json!({ "ready": false, "checks": { "database": false } }),

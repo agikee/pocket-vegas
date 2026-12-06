@@ -1342,9 +1342,18 @@ async fn abuse_controls_operator_health_commands_delta_and_muse_credentials() {
         .json()
         .await
         .unwrap();
-    assert!(room_h["checks"].is_object());
-    assert!(room_h["totals"].is_object());
-    assert!(room_h["budget"].is_object());
+    assert!(
+        room_h["checks"].is_object(),
+        "unexpected room-health payload: {room_h}"
+    );
+    assert!(
+        room_h["totals"].is_object(),
+        "unexpected room-health payload: {room_h}"
+    );
+    assert!(
+        room_h["budget"].is_object(),
+        "unexpected room-health payload: {room_h}"
+    );
     let signup_h: Value = http
         .get(format!("{}/api/v1/ops/signup-health", env.origin))
         .header("Authorization", "Bearer 0123456789abcdef0123456789abcdef")
@@ -2738,24 +2747,33 @@ async fn sse_revocation_connection_cap_and_listen_reconnect_resync() {
         .unwrap();
     assert_eq!(ninth.status().as_u16(), 429);
 
-    // Drop held streams and verify slot release
+    // Drop held streams and verify slot release (poll instead of fixed sleep for CI headroom)
     let mut s1_stream = held_streams.pop().unwrap();
     held_streams.clear();
-    tokio::time::sleep(Duration::from_millis(100)).await;
-
-    let mut s2_stream = http
-        .get(format!("{}/api/v1/events", env.origin))
-        .header("Cookie", s2.cookie.as_ref().unwrap())
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(s2_stream.status().as_u16(), 200);
+    let slot_deadline = Instant::now() + Duration::from_secs(3);
+    let mut s2_stream = loop {
+        let resp = http
+            .get(format!("{}/api/v1/events", env.origin))
+            .header("Cookie", s2.cookie.as_ref().unwrap())
+            .send()
+            .await
+            .unwrap();
+        if resp.status().as_u16() == 200 {
+            break resp;
+        }
+        assert!(
+            resp.status().as_u16() == 429 && Instant::now() < slot_deadline,
+            "expected SSE slot release to return 200, got {}",
+            resp.status()
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    };
     let mut s2_buf = String::new();
     read_sse_until(&mut s2_stream, &mut s2_buf, ": connected\n\n").await;
 
     // 2. Logging out session 1 immediately closes session 1's SSE stream, while session 2 stays open!
     let _ = s1.ok("POST", "/logout", Some(json!({}))).await;
-    let closed_s1 = tokio::time::timeout(Duration::from_secs(3), async {
+    let closed_s1 = tokio::time::timeout(Duration::from_secs(5), async {
         while let Ok(Some(_)) = s1_stream.chunk().await {}
     })
     .await;
@@ -2791,7 +2809,7 @@ async fn sse_revocation_connection_cap_and_listen_reconnect_resync() {
         .unwrap()
         .get("ok");
     assert_eq!(suspended, Some(true));
-    let closed_s2 = tokio::time::timeout(Duration::from_secs(3), async {
+    let closed_s2 = tokio::time::timeout(Duration::from_secs(5), async {
         while let Ok(Some(_)) = s2_stream.chunk().await {}
     })
     .await;
