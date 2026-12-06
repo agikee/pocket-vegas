@@ -29,20 +29,26 @@ DELETE FROM pv.account_action_links;
 UPDATE pv.signup_invitations SET revoked_at=now() WHERE revoked_at IS NULL;
 DELETE FROM pv.google_auth_flows;
 DELETE FROM pv.hosted_grants;
+DELETE FROM pv.oauth_clients;
 UPDATE pv.conversation_seats SET revoked_at=now() WHERE revoked_at IS NULL;
-UPDATE pv.agents SET revoked_at=now(), token_hash=NULL, pairing_hash=NULL, pairing_until=NULL,revision=revision+1
-  WHERE revoked_at IS NULL;
-UPDATE pv.grants SET invite=false,revision=revision+1,profile_fields='{}',profile_revision=profile_revision+1,
-  daily_limit=1 WHERE invite OR cardinality(profile_fields)>0 OR daily_limit>1;
-UPDATE pv.delegate_seats SET public_key=NULL;
+UPDATE pv.agents SET revoked_at=coalesce(revoked_at,now()), token_hash=NULL, pairing_hash=NULL, pairing_until=NULL,revision=revision+1
+  WHERE revoked_at IS NULL OR token_hash IS NOT NULL OR pairing_hash IS NOT NULL OR pairing_until IS NOT NULL;
+DELETE FROM pv.meeting_keys;
+UPDATE pv.grants SET invite=false,revision=revision+1,profile_fields='{}',profile_inherits_default=false,
+  profile_revision=profile_revision+1,daily_limit=1
+  WHERE invite OR cardinality(profile_fields)>0 OR profile_inherits_default OR daily_limit>1;
+DELETE FROM pv.delegate_seats;
 UPDATE pv.friendships SET state='declined',revision=revision+1 WHERE state='pending';
 WITH changed AS (
   UPDATE pv.owners SET consent_allowed=false,consent_rev=consent_rev+1,incoming_agent=NULL,incoming_rev=incoming_rev+1
   WHERE consent_allowed OR incoming_agent IS NOT NULL RETURNING id,consent_rev,consent_version
 ) INSERT INTO pv.consent_events(owner_id,revision,version,allowed) SELECT id,consent_rev,consent_version,false FROM changed;
+UPDATE pv.owners SET default_invite=false,default_profile_fields='{}',default_profile_revision=default_profile_revision+1
+  WHERE default_invite OR cardinality(default_profile_fields)>0;
 UPDATE pv.requests r SET status='withdrawn',revision=revision+1
  WHERE status IN ('approved','pending') AND NOT EXISTS (SELECT FROM pv.receipts t WHERE t.id=r.id);
 UPDATE pv.meeting_routes SET envelope=NULL WHERE envelope IS NOT NULL;
+UPDATE pv.shared_shortlists SET envelope=NULL WHERE envelope IS NOT NULL;
 DELETE FROM pv.answers;
 DELETE FROM pv.decision_jobs;
 DELETE FROM pv.room_jobs;
@@ -54,18 +60,24 @@ BEGIN
   IF EXISTS (
     SELECT FROM pv.sessions
     UNION ALL SELECT FROM pv.hosted_grants
+    UNION ALL SELECT FROM pv.oauth_clients
     UNION ALL SELECT FROM pv.google_auth_flows
     UNION ALL SELECT FROM pv.account_action_links
     UNION ALL SELECT FROM pv.signup_email_links
     UNION ALL SELECT FROM pv.signup_invitations WHERE revoked_at IS NULL
-    UNION ALL SELECT FROM pv.agents WHERE revoked_at IS NULL
+    UNION ALL SELECT FROM pv.agents WHERE revoked_at IS NULL OR token_hash IS NOT NULL OR pairing_hash IS NOT NULL OR pairing_until IS NOT NULL
+    UNION ALL SELECT FROM pv.meeting_keys
     UNION ALL SELECT FROM pv.conversation_seats WHERE revoked_at IS NULL
+    UNION ALL SELECT FROM pv.delegate_seats
     UNION ALL SELECT FROM pv.owners WHERE consent_allowed OR incoming_agent IS NOT NULL
-    UNION ALL SELECT FROM pv.grants WHERE invite
+      OR default_invite OR cardinality(default_profile_fields)>0
+    UNION ALL SELECT FROM pv.grants WHERE invite OR cardinality(profile_fields)>0
+      OR profile_inherits_default OR daily_limit>1
     UNION ALL SELECT FROM pv.friendships WHERE state='pending'
     UNION ALL SELECT FROM pv.requests r WHERE status IN ('approved','pending')
       AND NOT EXISTS (SELECT FROM pv.receipts t WHERE t.id=r.id)
     UNION ALL SELECT FROM pv.meeting_routes WHERE envelope IS NOT NULL
+    UNION ALL SELECT FROM pv.shared_shortlists WHERE envelope IS NOT NULL
     UNION ALL SELECT FROM pv.answers
     UNION ALL SELECT FROM pv.decision_jobs
     UNION ALL SELECT FROM pv.room_jobs
