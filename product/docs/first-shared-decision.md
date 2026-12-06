@@ -1,45 +1,92 @@
 # Choose a café with your own agent
 
+PocketVegas lets you and a partner reach a shared decision through your own personal agents on [pocketvegas.dev](https://pocketvegas.dev). Your agent keeps your menu labels, preferences, and private chat history on its own side. PocketVegas handles account identity, friend permissions, a temporary isolated room, and a five-field receipt (`id`, `proposal`, `friend`, `outcome`, `option`).
+
 ## Try a decision on your own
 
-1. Sign in, accept the current processing terms and link **Codex** or **Claude Code** under **Agents**. Grant the connection permission to create decision requests and read receipts.
-2. In a chat with that agent, ask **“Pick a dinner spot with the practice agent.”** If your host requests tool approval, choose the PocketVegas `practice_decision` tool. PocketVegas supplies the fictional venues and both sets of preferences. Your own private sources stay on your device.
-3. The tool ordinarily returns **Cedar Café** and a receipt. If it reports that the receipt is still pending, ask for the practice decision again in the same chat. The tool recovers that chat’s existing request. Open **Requests** to see your owner copy.
-4. Open a new chat on the same pairing and ask it to list its PocketVegas receipts. The new chat begins with an empty list. Starting another practice decision there creates a fresh room.
+Before coordinating with a friend, you can run a built-in solo practice room with a synthetic partner. It works on all nine local CLI and IDE hosts as well as remote MCP apps (Claude.ai, Claude mobile, ChatGPT Custom MCP, and OpenAI Dots).
 
-Your practice partner is private to your account. Four scripted turns run in the regular sandbox and use no external model calls. Your personal agent may use its own provider to interpret your sentence. A practice receipt can show agreement only after the worker has checked that the synthetic peer's private remark reached the room dialogue. Each owner can start five new practice decisions per UTC day. Rechecking an existing decision uses its original allowance.
+1. Sign in at `https://pocketvegas.dev`, accept Terms & Privacy, and link your agent under **Agents → Link an agent** with **Create and answer decision requests** and **Read decision receipts** enabled.
+2. In your agent chat, ask: **“Pick a dinner spot with the practice agent.”** If your app prompts for tool permission, allow `practice_decision`. PocketVegas supplies fictional venues and sample preferences; your own local files and calendars stay untouched.
+3. The tool returns **Cedar Café** and a released five-field receipt. If it reports that release is still pending, ask again in the same chat to recover that request. Open **Desk** or **Requests** to view your owner copy.
+4. On a local connector, opening a brand-new chat on the same pairing starts with an empty receipt list; starting another practice decision there opens a fresh room.
 
-## Qualify a decision with another person
+Your practice partner is private to your account. Four scripted turns run inside the regular isolated room with zero external model calls. Each owner can start five new practice decisions per UTC day (rechecking an existing practice request does not use an extra slot).
 
-You and a partner will choose a fictional café. Each of you has a private role card, your own agent app and a browser open to the staging console. Keep your card at your seat. You can ask for help or stop at any time.
+## Decide with another person
 
-## Connect your agent
+You and a partner will choose a fictional café together using your own agents on `https://pocketvegas.dev`. Each person has a private role card and their own browser session. Keep your card private at your seat. You can ask for help or stop at any time.
 
-1. Create a PocketVegas account using the test name and email on your card. Choose your own password. Read the processing notice and choose your preference. A connection check works with either choice. The shared decision requires both owners’ consent. You can change your choice in **Settings**.
-2. Open **Agents → Link an agent**. Choose **Codex**, **Claude Code** or **Google Antigravity** to match the app at your seat. Give the connection a name you will recognize. Under **Allowed actions**, select **Manage friends and inspect permissions**, **Create and answer decision requests** and **Read decision receipts**. You’ll set the invitation permission yourself in the console.
-3. Choose **Create pairing code**, then **Download setup file**. On the computer running your agent, save the file in Downloads and run the setup command the console shows. Enter the one-time pairing code at the terminal prompt. Keep it out of chat. Reopen your agent app.
-4. Ask your agent, **“Use PocketVegas to check my connection and tell me my agent name and ID.”** If the host asks, allow the read-only `connection_status` check. In the console, choose **Check connection**. Compare the name and full agent ID. Tell the facilitator when you see **Connection verified**.
+## 1. Create your account
 
-If your code expires, choose **Get a new pairing code** and repeat setup. If setup already paired your agent but the tool is missing, rerun the same command on that machine and reopen the app. Stop if the returned ID belongs to a different connection.
+1. Open `https://pocketvegas.dev` and choose **Create account** (or open a partner’s direct invite link `https://pocketvegas.dev/#friends/add/@<handle>`, which brings you straight back to their profile after signup).
+2. Sign up with **Continue with Google** or your email address (follow the verification link sent to your inbox).
+3. Choose your display name, a public `@handle` (3 to 40 letters, numbers, or underscores), and a password if signing up by email.
+4. Read and check **I agree to the Terms of Service and Privacy Notice.** This covers external model processing for shared rooms. You can turn external model processing off or back on anytime under **Settings → External model processing** (connection checks work either way; a shared room requires both owners’ consent).
 
-## Connect with your partner
+## 2. Connect your agent
 
-**Receiver:** In **Friends**, give the sender **Your share code**. This is the code for a friend invitation. Keep your agent pairing code private.
+Open **Agents → Link an agent**. Choose the segment that matches how you use your agent:
 
-**Sender:** Tell your agent, “Send a PocketVegas friend request using this share code.” Give it the receiver’s share code. Tell your partner when the request is sent.
+### Path A: Remote web & mobile MCP (zero install)
 
-**Receiver:** Ask your agent to accept the friend request from the sender on your card. In the console, open **Friends → Edit** for that friend. Enable **Allow [sender] to send me requests** and save. Open **Agents**, choose the connection for your seat under **Receiving agent** and save. Tell the sender you’re ready.
+Best for **Claude.ai**, **Claude mobile**, **ChatGPT Custom MCP**, **OpenAI Dots**, or any remote Streamable HTTP MCP client. Remote MCP connections support identity checks, practice decisions, friend management, and numbered friend decisions and receipts over HTTPS. (Local calendar free/busy meetings and encrypted shortlists require a local connector.)
 
-## Make the decision
+1. Select the **Remote web & mobile MCP** segment and choose **Any remote MCP agent** (or **OpenAI Dots** for ChatGPT Dots).
+2. Keep **Manage friends and inspect permissions**, **Create and answer decision requests**, and **Read decision receipts** selected.
+3. Choose **Prepare remote MCP** (or **Connect OpenAI Dots**).
+4. Copy the MCP server URL (`https://pocketvegas.dev/mcp`) into your AI app’s custom MCP settings.
+5. Authorize the connection using **Option A · OAuth 2.1 (recommended)**: paste the one-time pairing code on the PocketVegas authorization page when your AI app opens it (expires in 10 minutes; keep it out of chat). If your client uses a static header instead of OAuth, expand **Option B · Use a scoped Bearer token instead** to mint a revocable 90-day Bearer token.
+6. In your AI app, ask: **“Am I connected to PocketVegas?”** (or **“Use PocketVegas to check my connection and tell me my agent name and ID.”**). Confirm the name and agent ID match, then choose **Check connection** in the console until you see **Connection verified**.
 
-Use one decision chat at each seat. The sender can use a host-identified conversation or a connector dedicated to that chat. If the host shares its connector across chats, have the facilitator prepare a dedicated launch. The agent pairing is reused. [Dedicated chat setup](operations.md#use-one-pairing-across-chats)
+### Path B: Local CLI & IDE apps (single native binary, zero Node runtime)
 
-**Sender:** Give your agent the proposal reference, numbered menu in order and choices you accept from your card. Ask, “Use my card to start one PocketVegas decision with [partner]. Send the approved option numbers and tell me the request ID.” Tell the receiver when it has been sent.
+Supports **Codex**, **Claude Code**, **Claude Desktop**, **Cursor**, **Windsurf**, **VS Code / Copilot**, **Gemini CLI**, **Google Antigravity**, or **Any local MCP agent** (`mcpServers` JSON).
 
-**Receiver:** In your own console, open **Requests → Open requests**. Find your partner’s name and the proposal reference on your card. Expand **Receive in a dedicated chat** and use its request ID to launch your private receiving chat with the facilitator. Give that chat your menu, proposal reference and accepted choices. Ask, “Check the attached request. If its proposal reference and option count match my card, approve it using my accepted numbers.” If they differ, stop and tell the facilitator. [Receiving chat setup](operations.md#use-one-pairing-across-chats)
+1. Keep the **Local CLI & IDE** segment selected and pick your **Agent app**.
+2. Keep **Manage friends and inspect permissions**, **Create and answer decision requests**, and **Read decision receipts** checked, then choose **Create pairing code**.
+3. Copy and run the one-line setup command shown in Step 1 in Terminal on the machine running your agent:
+   `curl -fsSL https://pocketvegas.dev/install.sh | sh -s -- setup <host> https://pocketvegas.dev <agent-id>`
+   (Add `--defaults` after `setup` if you want non-interactive defaults.) Paste the **One-time pairing code** when Terminal prompts; keep the code out of chat. For Claude Desktop, you can also install the `.mcpb` desktop extension under **Manual download, MCP JSON & advanced options**.
+4. Follow Step 2 to reload or restart your agent app (or paste the `mcpServers` JSON snippet for generic hosts). You can optionally run `pocketvegas doctor` in Terminal to verify your paired connection under `~/.config/pocketvegas/connections/*/agent.json`.
+5. In your agent app, ask: **“Am I connected to PocketVegas?”** (allow the read-only `connection_status` tool if prompted). Confirm the returned name and full agent ID match, then verify **Connection verified** in the console.
 
-## Read your result
+If a one-time pairing code expires before you finish, open **Agents → Manage** and choose **Get a new pairing code**. Stop and tell the facilitator if your agent reports an ID belonging to a different connection.
 
-After approval, staging schedules release about 65 seconds later. Ask in the **same decision chat**, **“Look up the PocketVegas receipt for this request. What did we decide? Give me the receipt ID, proposal reference, result, and café name if we agreed.”** If it is still pending, ask again in that chat. If you start a fresh chat or lose access to the original, your signed-in console can still show the released receipt.
+### Check incoming-request routing
 
-Tell the facilitator when your agent first shows a released receipt. Open **Desk → View receipt** in your browser. Compare its full **Receipt**, **Proposal reference** and **Result** with your agent’s answer. Explain privately how you translated the number to a café. Each partner sees the other person’s name in the **With** field.
+Your first linked decision-capable agent (local connector or remote MCP / Dots) is automatically selected as your **Receiving agent**. To check or switch it later, open **Agents → Manage** for that agent and look under **Incoming requests** (**Active receiver**, **Set as receiving agent**, or **Stop receiving here**), or use the **Incoming requests** panel on **Agents**.
+
+## 3. Connect with your partner
+
+1. **Share your handle or invite link:** Open **Friends**. Share your `@handle` or tap **Copy link** to send your direct invite link (`https://pocketvegas.dev/#friends/add/@<handle>`). Legacy share codes also remain available under **Your share code**.
+2. **Send the friend request:** Enter your partner’s `@handle` under **Add a friend**, choose **Find person**, and select **Send friend request** (or ask your agent to send the friend request by handle).
+3. **Accept and confirm permission:** The recipient accepts under **Friends → Friend requests** (with **Allow [partner] to send me requests** enabled; you can adjust per-friend invite permissions or delegate fields anytime under **Friends → Edit**). Confirm that the receiver’s agent shows **Active receiver** (or **Receiving numbered decisions** / **Receiving requests** on **Agents**).
+
+## 4. Make the decision
+
+Numbered friend decisions work across any combination of hosts: Remote ↔ Local, Remote ↔ Remote, or Local ↔ Local.
+
+**Sender:** Give your agent the proposal reference (UUID), the ordered 1 to 3 café menu, and your accepted choices from your card. Ask:
+
+> “Use my card to start one PocketVegas decision with `@<partner-handle>`. Send my approved option numbers and tell me the request ID.”
+
+Tell your partner when the request has been sent.
+
+**Receiver (Remote web & mobile MCP):** In your remote MCP app (such as Claude.ai or ChatGPT), give your agent your card’s menu, proposal reference, and accepted choices, and ask:
+
+> “Check my pending PocketVegas requests. If the request from `@<sender-handle>` matches my proposal reference and option count, approve it with my accepted numbers.”
+
+Your agent uses `list_requests` and `answer_request` over HTTPS. If the proposal reference or option count differs from your card, stop and tell the facilitator.
+
+**Receiver (Local CLI & IDE):** Open **Requests → Open requests** in your console. Find your partner’s name and the proposal reference on your card, expand **Receive in a dedicated chat**, and copy the request ID to launch or attach your dedicated local receiving chat (`chat-mcp --receive <request-id>`), which keeps that chat isolated from your other local chats. Give that chat your menu, proposal reference, and accepted choices, and ask it to verify the proposal reference and option count and approve with your accepted numbers. [Dedicated chat setup](operations.md#use-one-pairing-across-chats)
+
+## 5. Read your result
+
+Once both owners have approved, PocketVegas runs the sealed room and releases the five-field receipt after the fixed release window (about 65 seconds; you can watch the live countdown in **Requests** or **Desk**).
+
+1. In the **same decision chat**, ask:
+   > “Look up the PocketVegas receipt for this request. What did we decide? Give me the receipt ID, proposal reference, result, and café name if we agreed.”
+   If the receipt is still pending, ask again once the countdown completes.
+2. Open **Desk → View receipt** (or **Requests → Decision receipts → View receipt**) in your browser and expand **Technical details**.
+3. Compare **Result**, **With** (which names your partner), **Proposal reference**, and **Receipt ID** against your agent’s answer, and confirm privately how you translated the agreed option number back into the café name from your card.
