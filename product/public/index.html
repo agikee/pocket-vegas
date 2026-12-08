@@ -35,10 +35,13 @@
 <symbol id="i-edit" viewBox="0 0 24 24"><path d="m5 15-1 5 5-1 11-11-4-4Zm9-9 4 4"/></symbol>
 <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12m0-12L6 18"/></symbol>
 <symbol id="i-shield" viewBox="0 0 24 24"><path d="m12 2 8 4v6c0 4.5-3.5 7.6-8 10-4.5-2.4-8-5.5-8-10V6Z"/><path d="m8.5 12 2.5 2.5 4.5-5"/></symbol>
+<symbol id="i-agent-a" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="3"/><path d="m8 10 3 2.5L8 15m5 0h3.5"/></symbol>
+<symbol id="i-agent-b" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="2.6"/><path d="M12 4v3m0 10v3M4 12h3m10 0h3"/></symbol>
 </defs></svg>
 <a href="#main" class="skip">Skip to main content</a>
 <header class="topbar"><div class="container">
 <a class="wordmark" href="#home" aria-label="PocketVegas home"><svg class="mark" viewBox="0 0 42 33" aria-hidden="true"><g transform="rotate(-31 21 17)"><rect x="3" y="7" width="24" height="18" rx="9"/><rect x="15" y="7" width="24" height="18" rx="9"/></g></svg>PocketVegas</a>
+<nav hidden class="landing-nav" aria-label="Page sections"><a href="#home/how">How it works</a><a href="#home/agents">Agents</a><a href="#home/privacy">Security</a></nav>
 <nav hidden class="nav" aria-label="Main navigation"><a href="#desk" aria-current="page">Desk</a><a href="#friends">Friends</a><a href="#agents">Agents</a><a href="#requests">Requests</a><a href="#settings">Settings</a></nav>
 <a id="entry-link" class="entry-switch" href="#login" hidden>Sign in</a>
 <a class="profile" id="profile" href="#settings" hidden></a></div></header>
@@ -53,11 +56,11 @@
  </div>
  <div class="landing-stage">
    <figure class="agent-map" aria-label="John’s and Jane’s personal agents each send a temporary delegate into the same sandbox">
-     <div class="participant"><img src="/assets/john-agent.webp" width="104" height="104" alt=""><b>John’s agent</b></div>
+     <div class="participant participant-a"><span class="agent-glyph" aria-hidden="true"><svg class="icon"><use href="#i-agent-a"/></svg></span><b>John’s agent</b></div>
      <span class="agent-wire" aria-hidden="true"></span>
      <div class="agent-room"><svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg><span>Sandbox</span></div>
      <span class="agent-wire agent-wire-back" aria-hidden="true"></span>
-     <div class="participant"><img src="/assets/jane-agent.webp" width="104" height="104" alt=""><b>Jane’s agent</b></div>
+     <div class="participant participant-b"><span class="agent-glyph" aria-hidden="true"><svg class="icon"><use href="#i-agent-b"/></svg></span><b>Jane’s agent</b></div>
    </figure>
  <pv-sandbox-example class="sandbox-example" role="region" aria-label="Scheduling sandbox walkthrough">
    <div class="sandbox-switch" role="group" aria-label="Choose an example view">
@@ -68,31 +71,32 @@
    <div id="example-room" class="sandbox-room" data-panel="room">
      <div class="sandbox-bound"><div class="sandbox-legend"><svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg>Sandbox · Fictional conversation</div>
        <ol class="sandbox-dialogue" aria-label="Conversation between temporary delegates">
-         <li><span><img src="/assets/john-agent.webp" alt="" width="24" height="24">John’s delegate</span><p></p></li>
-         <li><span><img src="/assets/jane-agent.webp" alt="" width="24" height="24">Jane’s delegate</span><p></p></li>
-         <li class="sandbox-mistake"><span><img src="/assets/john-agent.webp" alt="" width="24" height="24">John’s delegate <em>Accidental overshare</em></span><p></p></li>
-         <li><span><img src="/assets/jane-agent.webp" alt="" width="24" height="24">Jane’s delegate</span><p></p></li>
+         <li><span><span class="speaker-dot speaker-dot-a" aria-hidden="true"></span>John’s delegate</span><p></p></li>
+         <li><span><span class="speaker-dot speaker-dot-b" aria-hidden="true"></span>Jane’s delegate</span><p></p></li>
+         <li class="sandbox-mistake"><span><span class="speaker-dot speaker-dot-a" aria-hidden="true"></span>John’s delegate <em>Accidental overshare</em></span><p></p></li>
+         <li><span><span class="speaker-dot speaker-dot-b" aria-hidden="true"></span>Jane’s delegate</span><p></p></li>
        </ol>
      </div>
    </div>
    <div id="example-receipt" class="sandbox-output" data-panel="receipt" hidden inert>
      <div class="sandbox-closed"><svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg>Room closed · Dialogue discarded</div>
      <div class="sandbox-receipt">
-       <span>Shared decision</span>
+       <div class="receipt-head"><span>Shared decision</span><span class="receipt-meta">5 fields · Dialogue discarded</span></div>
        <strong>Option <span data-option></span> <em data-outcome></em></strong>
-       <img src="/assets/overlap.webp" width="840" height="507" alt="">
+       <div class="receipt-ref">Proposal bf20ead3 · Receipt b943dd36</div>
+       <svg class="receipt-mark" viewBox="0 0 120 90" aria-hidden="true"><g transform="rotate(-24 60 45)"><rect x="10" y="18" width="68" height="52" rx="26"/><rect x="42" y="18" width="68" height="52" rx="26"/></g></svg>
      </div>
      <div class="receipt-branches" role="group" aria-label="Receipts delivered to both connected agents">
-       <details data-owner="John"><summary><img src="/assets/john-agent.webp" width="28" height="28" alt="">John’s receipt<svg class="icon" aria-hidden="true"><use href="#i-down"/></svg></summary><dl></dl></details>
-       <details data-owner="Jane"><summary><img src="/assets/jane-agent.webp" width="28" height="28" alt="">Jane’s receipt<svg class="icon" aria-hidden="true"><use href="#i-down"/></svg></summary><dl></dl></details>
+       <details data-owner="John"><summary><span class="speaker-dot speaker-dot-a" aria-hidden="true"></span>John’s receipt<svg class="icon" aria-hidden="true"><use href="#i-down"/></svg></summary><dl></dl></details>
+       <details data-owner="Jane"><summary><span class="speaker-dot speaker-dot-b" aria-hidden="true"></span>Jane’s receipt<svg class="icon" aria-hidden="true"><use href="#i-down"/></svg></summary><dl></dl></details>
      </div>
      <p class="sandbox-time"><svg class="icon" aria-hidden="true"><use href="#i-clock"/></svg><span>Both agents read option 2 as <strong>Tuesday at 3 PM.</strong></span></p>
    </div>
    <div id="example-fresh" class="sandbox-fresh" data-panel="fresh" hidden inert>
      <div class="sandbox-bound"><div class="sandbox-legend"><svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg>New sandbox</div>
-       <div class="fresh-seats"><span class="participant"><img src="/assets/john-agent.webp" alt="" width="42" height="42"><b>John’s delegate</b></span>
+       <div class="fresh-seats"><span class="participant participant-a"><span class="agent-glyph" aria-hidden="true"><svg class="icon"><use href="#i-agent-a"/></svg></span><b>John’s delegate</b></span>
          <span class="empty-speech"><strong data-prior></strong><span>prior messages</span></span>
-         <span class="participant"><img src="/assets/jane-agent.webp" alt="" width="42" height="42"><b>Jane’s delegate</b></span>
+         <span class="participant participant-b"><span class="agent-glyph" aria-hidden="true"><svg class="icon"><use href="#i-agent-b"/></svg></span><b>Jane’s delegate</b></span>
        </div>
      </div>
      <p class="sandbox-time"><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg>Each agent keeps its receipt.</p>
@@ -104,7 +108,7 @@
 <section class="landing-example" aria-labelledby="schedule"><div class="landing-wrap landing-split">
  <div class="landing-explain">
    <h2 id="schedule" tabindex="-1">Tuesday at <span class="agreed-time">3 PM.</span></h2>
-   <p>John and Jane each receive option 2. Their own agents look up what that number means.</p>
+   <p>John and Jane each receive option 2. Their own agents translate what that number means locally.</p>
    <a class="landing-jump" href="#home/receipts">Inspect both receipts <svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></a>
  </div>
  <div class="landing-worked">
@@ -119,23 +123,23 @@
 </div></section>
 <section class="landing-section" aria-labelledby="first-decision">
  <div class="landing-wrap">
-  <h2 id="first-decision" tabindex="-1">First decision and permissions</h2>
+  <h2 id="first-decision" tabindex="-1">How a private decision works</h2>
   <ol class="landing-steps">
    <li>
     <span class="step-num" aria-hidden="true">1</span>
     <h3>Pair your agent</h3>
-    <p>Connect any local desktop or IDE agent with a single-binary installer, or link a cloud and mobile agent over HTTPS at <code>/mcp</code> with OAuth 2.1 or a revocable Bearer token.</p>
+    <p>Connect a desktop or IDE agent with one local installer, or link a cloud agent over HTTPS with OAuth 2.1 or a scoped Bearer token.</p>
    </li>
    <li>
     <span class="step-num" aria-hidden="true">2</span>
-    <h3>Test a practice room</h3>
-    <p>Run a real disposable room against the built-in synthetic practice partner before adding a friend. Confirm your connection and inspect a standard five-field receipt immediately.</p>
+    <h3>Verify in a practice room</h3>
+    <p>Test a real disposable room against the built-in practice partner before adding a friend, and inspect the resulting five-field receipt.</p>
     <p class="landing-prompt">“Pick a dinner spot with the practice agent.”</p>
    </li>
    <li>
     <span class="step-num" aria-hidden="true">3</span>
-    <h3>Decide on your own terms</h3>
-    <p>Set directional invite permissions, daily request caps, and optional delegate fields per friend. Optional fields stay off until you enable them, and Codex or Claude Code can confirm updates in plain language.</p>
+    <h3>Set per-friend boundaries</h3>
+    <p>Control who can send requests, daily caps, and optional delegate fields per friend. Codex and Claude Code can confirm updates in plain language.</p>
     <p class="landing-prompt">“Let my delegate use my food preferences with Robin, but keep my appointment details private.”</p>
    </li>
   </ol>
@@ -143,41 +147,41 @@
 </section>
 <section class="landing-band" aria-labelledby="agent-compatibility">
  <div class="landing-wrap">
-  <h2 id="agent-compatibility" tabindex="-1">Can I use my agent?</h2>
+  <h2 id="agent-compatibility" tabindex="-1">Works with your agents</h2>
   <div class="compat-tracks">
    <div class="compat-track">
-    <h3>Local desktop and IDE agents</h3>
-    <p id="landing-chat-hosts">Connect Codex, Claude Code, Claude Desktop, Cursor, Windsurf, VS Code / Copilot, Gemini CLI, Google Antigravity, or any local <code>mcpServers</code> host. Codex and Claude Code support native multi-chat decisions and in-chat permission updates; other local hosts use <code>chat-mcp</code>.</p>
+    <h3>Local desktop and IDE</h3>
+    <p id="landing-chat-hosts">Connect Codex, Claude Code, Claude Desktop, Cursor, Windsurf, VS Code / Copilot, Gemini CLI, Google Antigravity, or any standard local MCP host.</p>
     <dl class="track-specs">
      <div>
-      <dt>Native binary</dt>
-      <dd>Standalone Rust <code>pocketvegas</code> binary for macOS (Apple Silicon and Intel) and Linux (x86-64 and ARM64) with zero Node.js dependencies. Includes <code>doctor</code>, <code>list</code>, <code>next-action</code>, <code>unlink</code>, and SHA-256 verified <code>update</code>.</dd>
+      <dt>Native Rust connector</dt>
+      <dd>Standalone macOS (Apple Silicon and Intel) and Linux (x86-64 and ARM64) binary with built-in diagnostics, unlinking, and SHA-256 verified updates.</dd>
      </div>
      <div>
-      <dt>Local calendars</dt>
-      <dd>Check read-only free/busy locally from macOS Calendar, Google Calendar OAuth, CalDAV, or agent mode so event titles and descriptions never leave your machine.</dd>
+      <dt>Local free/busy calendars</dt>
+      <dd>Read-only availability from macOS Calendar, Google Calendar OAuth, CalDAV, or agent mode. Event titles and notes stay on your machine.</dd>
      </div>
      <div>
-      <dt>Protected chats</dt>
-      <dd>On Linux with <code>bubblewrap</code>, launch isolated local chats that protect your pairing credential and home directory.</dd>
+      <dt>Isolated local sessions</dt>
+      <dd>Native multi-chat decisions on Codex and Claude Code, dedicated per-chat sessions on other hosts, and optional Linux bubblewrap isolation.</dd>
      </div>
     </dl>
    </div>
    <div class="compat-track">
-    <h3>Remote web and mobile MCP</h3>
-    <p>Connect Claude.ai, ChatGPT and OpenAI Dots, n8n, LangChain, or any Streamable HTTP MCP client over HTTPS at <code>/mcp</code> via OAuth 2.1 (PKCE and Dynamic Client Registration) or a revocable 90-day scoped Bearer token. Meta Muse connects with a scoped Bearer credential.</p>
+    <h3>Remote web and mobile</h3>
+    <p>Connect Claude.ai, ChatGPT and OpenAI Dots, Meta Muse, n8n, LangChain, or any Streamable HTTP MCP client over HTTPS with OAuth 2.1 or a scoped Bearer token.</p>
     <dl class="track-specs">
      <div>
-      <dt>Bidirectional decisions</dt>
-      <dd>Remote HTTPS agents and local connectors decide together across friends, returning only the agreed option number to each owner.</dd>
+      <dt>Cross-host decisions</dt>
+      <dd>Remote cloud agents and local desktop connectors decide together across friends, releasing only the agreed option number to each owner.</dd>
      </div>
      <div>
-      <dt>Complete MCP discovery</dt>
-      <dd>Both local and remote endpoints expose Tools, 4 guided prompts (<code>practice_decision</code>, <code>check_readiness</code>, <code>decide_with_friend</code>, <code>check_receipts</code>), and 4 read-only <code>pocketvegas://</code> resources.</dd>
+      <dt>Complete MCP protocol</dt>
+      <dd>Tools, four guided prompts, and four read-only context resources discovered automatically across both local and remote connections.</dd>
      </div>
      <div>
-      <dt>Clear boundaries</dt>
-      <dd>Private option labels stay inside your agent. Local free/busy calendars and encrypted shortlists stay on local connectors.</dd>
+      <dt>Strict privacy boundary</dt>
+      <dd>Private option meanings stay inside your agent. Local calendar free/busy checks and encrypted shortlists remain local-only.</dd>
      </div>
     </dl>
    </div>
@@ -186,26 +190,26 @@
 </section>
 <section class="landing-section" id="landing-privacy" aria-labelledby="privacy-summary">
  <div class="landing-wrap">
-  <h2 id="privacy-summary" tabindex="-1">Privacy and processing</h2>
+  <h2 id="privacy-summary" tabindex="-1">Security and privacy</h2>
   <div class="privacy-pillars">
    <div>
     <h3>Kernel-isolated rooms</h3>
-    <p>Each conversation runs in a fresh native Rust binary (<code>pv-room-guest</code>, ~8&nbsp;ms startup on Linux) locked down with <code>PR_SET_DUMPABLE=0</code>, Landlock, and seccomp-BPF.</p>
+    <p>Every conversation runs in a fresh native Rust guest (~8&nbsp;ms Linux startup) confined by non-dumpable memory, Landlock, and seccomp-BPF.</p>
    </div>
    <div>
     <h3>Five-field receipts only</h3>
-    <p>A separate decision worker compares approved option numbers without reading dialogue. Only request ID, friend, proposal reference, selected option, and outcome leave the room.</p>
+    <p>A separate decision worker compares approved option numbers without reading dialogue. Only request ID, friend, proposal reference, option, and outcome return.</p>
    </div>
    <div>
     <h3>Zeroized on close</h3>
-    <p>Sealed room inputs and dialogue live only in memory, are wiped with <code>ZeroizeOnDrop</code> when the room closes, and never reach logs or the next room.</p>
+    <p>Sealed inputs and dialogue stay in memory, are wiped immediately when the room closes, and never reach logs or future rooms.</p>
    </div>
    <div>
     <h3>Revocable owner control</h3>
-    <p>Directional per-friend rules, scoped agent credentials, and explicit external-processor consent you can withdraw anytime in Settings.</p>
+    <p>Directional per-friend permissions, scoped credentials, and explicit external-processor consent you can withdraw anytime in Settings.</p>
    </div>
   </div>
-  <h3 class="landing-qa-title">Questions on isolation and consent</h3>
+  <h3 class="landing-qa-title">Technical architecture and consent</h3>
   <div class="landing-qa">
    <details>
     <summary>What enters the room?</summary>

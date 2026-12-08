@@ -427,6 +427,8 @@ async function render(focus = false): Promise<void> {
     }
     const home = !me && view === 'home';
     main.classList.toggle('landing', home);
+    const landingNav = document.querySelector<HTMLElement>('.landing-nav');
+    if (landingNav) landingNav.hidden = !home;
     $('footer-label').textContent = home ? 'PocketVegas' : 'Private owner console';
     let restoredFocus: HTMLElement | null = null;
     let agreementChanged = false;
@@ -1504,7 +1506,7 @@ document.addEventListener('click', async (event) => {
   }
   if (
     el instanceof HTMLAnchorElement &&
-    el.matches('.landing-jump') &&
+    el.matches('.landing-jump, .landing-nav a') &&
     el.hash === location.hash &&
     !event.ctrlKey &&
     !event.metaKey &&
@@ -1895,6 +1897,8 @@ function landingSectionTarget(section: string | undefined): HTMLElement | null {
     return button;
   }
   if (section === 'schedule' || section === 'dinner') return $opt('schedule');
+  if (section === 'how') return $opt('first-decision');
+  if (section === 'agents') return $opt('agent-compatibility');
   if (section === 'privacy') return $opt('privacy-summary');
   return null;
 }

@@ -124,9 +124,11 @@ test('landing walkthrough, two owners, native connector pairing, commands, deleg
   a.on('pageerror', (err) => pageErrors.push(err.message));
   await a.goto(stack.origin);
   await a.getByRole('heading', { name: /Privacy is essential/ }).waitFor();
-  await a.getByRole('heading', { name: 'First decision and permissions' }).waitFor();
-  await a.getByRole('heading', { name: 'Can I use my agent?' }).waitFor();
-  await a.getByRole('heading', { name: 'Privacy and processing' }).waitFor();
+  await a.getByRole('heading', { name: 'How a private decision works' }).waitFor();
+  await a.getByRole('heading', { name: 'Works with your agents' }).waitFor();
+  await a.getByRole('heading', { name: 'Security and privacy' }).waitFor();
+  assert.equal(await a.locator('.landing-nav a').count(), 3);
+  assert.equal(await a.locator('main.landing code:not(.landing-qa code)').count(), 0, 'Marketing prose must not scatter inline <code> boxes');
   await assertDesignInvariants(a, 'landing-1440');
   const landingChecks = await a.evaluate(() => {
     const header = document.querySelector<HTMLElement>('.topbar');
@@ -244,6 +246,13 @@ test('landing walkthrough, two owners, native connector pairing, commands, deleg
     initialSandboxHeight,
     'Switching to Next room must not shift sandbox height',
   );
+  if (process.env.PV_CAPTURE_SCREENSHOT_DIR) {
+    await a.evaluate(() => window.scrollTo(0, 0));
+    await a.screenshot({
+      path: join(process.env.PV_CAPTURE_SCREENSHOT_DIR, 'landing-1440-fresh.png'),
+      fullPage: false,
+    });
+  }
   await a.getByRole('button', { name: 'Inside the room', exact: true }).click();
   assert.equal(
     await a.locator('.sandbox-dialogue li[data-waiting]').count(),
@@ -339,7 +348,7 @@ test('landing walkthrough, two owners, native connector pairing, commands, deleg
   await a.getByRole('link', { name: 'Edit' }).waitFor();
 
   // Link a management-only Codex agent and verify delegation UI & pairing code renewal
-  await a.locator('nav').getByText('Agents').click();
+  await a.locator('nav.nav').getByText('Agents').click();
   await a.getByRole('link', { name: 'Link an agent', exact: true }).first().click();
   await a.getByLabel('Agent name').fill('Cedar');
   await a.getByLabel('Create and answer decision requests').uncheck();
