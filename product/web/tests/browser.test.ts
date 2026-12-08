@@ -5,6 +5,7 @@ import { createInterface } from 'node:readline';
 import test from 'node:test';
 import type { Page } from 'playwright';
 import { pairingBody } from '../src/onboarding.ts';
+import { formatReceiptText } from '../src/requests.ts';
 import { agentsPage } from '../src/views.ts';
 import { binPath, issueSignupInvite, launchBrowser, linkConnectorDevice, spawnPocketVegas, startStack } from './harness.ts';
 
@@ -566,6 +567,40 @@ test('signed-in usability polish: checklist, invite deep link, delegate matrix, 
   await a.getByRole('button', { name: 'View receipt' }).waitFor({ timeout: 20000 });
   await practicePromise;
   await capture(a, 'requests-released-1440');
+
+  // Verify 1-click Copy receipt on #requests row and inside Decision receipt modal
+  await a.setViewportSize({ width: 1280, height: 900 });
+  const rowCopyBtn = a.locator('.report-actions button[data-copy-receipt]').first();
+  await rowCopyBtn.waitFor();
+  await rowCopyBtn.click();
+  await a.locator('.report-actions button[data-copy-receipt][data-copied="true"]').first().waitFor({ timeout: 5000 });
+  const rowCopiedText = await a.evaluate(() => navigator.clipboard.readText());
+  assert.match(rowCopiedText, /^PocketVegas decision receipt\nResult: .+\nWith: .+\nProposal reference: .+\nReceipt ID: .+$/);
+  assert.equal(/[—–]/.test(rowCopiedText), false, 'Copied receipt text must not contain em-dashes');
+  await assertDesignInvariants(a, 'requests-receipt-copy-1280');
+  await capture(a, 'requests-receipt-copy-1280');
+  await a.setViewportSize({ width: 390, height: 844 });
+  await assertDesignInvariants(a, 'requests-receipt-copy-390');
+  await capture(a, 'requests-receipt-copy-390');
+  await a.setViewportSize({ width: 320, height: 680 });
+  await assertDesignInvariants(a, 'requests-receipt-copy-320');
+  await a.setViewportSize({ width: 1280, height: 900 });
+
+  await a.getByRole('button', { name: 'View receipt' }).first().click();
+  await a.getByRole('dialog').waitFor();
+  const modalCopyBtn = a.locator('dialog[open] .form-foot.left button.secondary[data-copy-receipt]');
+  await modalCopyBtn.waitFor();
+  await modalCopyBtn.click();
+  await a.locator('dialog[open] button.secondary[data-copy-receipt][data-copied="true"]').waitFor({ timeout: 5000 });
+  const modalCopiedText = await a.evaluate(() => navigator.clipboard.readText());
+  assert.equal(modalCopiedText, rowCopiedText);
+  await assertDesignInvariants(a, 'receipt-modal-copy-1280', 'dialog[open]');
+  await capture(a, 'receipt-modal-copy-1280');
+  await a.setViewportSize({ width: 390, height: 844 });
+  await assertDesignInvariants(a, 'receipt-modal-copy-390', 'dialog[open]');
+  await capture(a, 'receipt-modal-copy-390');
+  await a.locator('dialog[open] button.close').click();
+  await a.setViewportSize({ width: 1440, height: 900 });
 
   // Desk now shows released receipt card AND checklist moved to aside at "2 of 3"
   await a.locator('nav a[href="#desk"]').click();
@@ -1413,7 +1448,11 @@ test('verified #agent/:id surfaces host-appropriate MCP prompts, read-only resou
 
   async function snap(name: string): Promise<void> {
     if (!captureDir) return;
-    await page.screenshot({ path: join(captureDir, `${name}.png`), fullPage: true });
+    await page.evaluate(() => {
+      document.documentElement.style.scrollBehavior = 'auto';
+      window.scrollTo(0, 0);
+    });
+    await page.screenshot({ path: join(captureDir, `${name}.png`), fullPage: true, animations: 'disabled' });
   }
 
   await register(page, stack.origin, 'Morgan Ellis');
@@ -1466,7 +1505,9 @@ test('verified #agent/:id surfaces host-appropriate MCP prompts, read-only resou
   await assertDesignInvariants(page, 'local-agent-mcp-expanded-1280');
   await snap('local-mcp-expanded-1280');
 
-  // Expand Terminal commands & diagnostics -> 7 ordered commands starting with list & next-action
+  // Expand Terminal commands & diagnostics -> 8 ordered commands starting with list & next-action and ending with per-agent unlink
+  const localAgentId = new URL(page.url()).hash.replace(/^#agent\//, '');
+  assert.match(localAgentId, /^[0-9a-f-]{36}$/);
   await cliHelpers.locator('> summary').click();
   const cliCodes = await cliHelpers.locator('dd code').allTextContents();
   assert.deepEqual(cliCodes, [
@@ -1477,9 +1518,14 @@ test('verified #agent/:id surfaces host-appropriate MCP prompts, read-only resou
     'pocketvegas init-availability',
     'pocketvegas daemon install',
     'pocketvegas update',
+    `pocketvegas unlink ${localAgentId}`,
   ]);
   assert.equal(
     await cliHelpers.getByRole('button', { name: 'Copy pocketvegas list' }).count(),
+    1,
+  );
+  assert.equal(
+    await cliHelpers.getByRole('button', { name: `Copy pocketvegas unlink ${localAgentId}` }).count(),
     1,
   );
   await cliHelpers.getByRole('button', { name: 'Copy pocketvegas list' }).click();
@@ -1488,6 +1534,30 @@ test('verified #agent/:id surfaces host-appropriate MCP prompts, read-only resou
     .waitFor({ timeout: 5000 });
   await assertDesignInvariants(page, 'local-agent-cli-expanded-1280');
   await snap('local-cli-expanded-1280');
+
+  // Local Disconnect modal surfaces Optional local cleanup command with live Copy feedback
+  await page.locator('button[data-disconnect]').click();
+  await page.getByRole('dialog').waitFor();
+  assert.equal(await page.locator('dialog[open] .disconnect-unlink').count(), 1);
+  assert.equal(
+    await page.locator('dialog[open] #disconnect-unlink-cmd').textContent(),
+    `pocketvegas unlink ${localAgentId}`,
+  );
+  await page.locator('dialog[open] button[data-copy-setup="disconnect-unlink-cmd"]').click();
+  await page
+    .locator('dialog[open] button[data-copy-setup="disconnect-unlink-cmd"][data-copied="true"]')
+    .waitFor({ timeout: 5000 });
+  assert.equal(
+    await page.evaluate(() => navigator.clipboard.readText()),
+    `pocketvegas unlink ${localAgentId}`,
+  );
+  await assertDesignInvariants(page, 'local-disconnect-modal-1280', 'dialog[open]');
+  await snap('local-disconnect-modal-1280');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await assertDesignInvariants(page, 'local-disconnect-modal-390', 'dialog[open]');
+  await snap('local-disconnect-modal-390');
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.locator('dialog[open] #cancel-action').click();
 
   // Mobile 390px & 320px checks
   await page.setViewportSize({ width: 390, height: 844 });
@@ -1549,6 +1619,14 @@ test('verified #agent/:id surfaces host-appropriate MCP prompts, read-only resou
   await snap('remote-mcp-expanded-390');
   await page.setViewportSize({ width: 1280, height: 900 });
 
+  // Remote Disconnect modal must NOT render local unlink guidance
+  await page.locator('button[data-disconnect]').click();
+  await page.getByRole('dialog').waitFor();
+  assert.equal(await page.locator('dialog[open] .disconnect-unlink').count(), 0);
+  await assertDesignInvariants(page, 'remote-disconnect-modal-1280', 'dialog[open]');
+  await snap('remote-disconnect-modal-1280');
+  await page.locator('dialog[open] #cancel-action').click();
+
   // 3. Verify muse agent -> strictly 1 prompt (check_readiness) + 2 resources
   const museAgent = await page.evaluate(async () => {
     const r = await fetch('/api/v1/agents', {
@@ -1601,4 +1679,44 @@ test('verified #agent/:id surfaces host-appropriate MCP prompts, read-only resou
   await snap('muse-mcp-expanded-390');
 
   assert.deepEqual(pageErrors, []);
+});
+
+test('formatReceiptText formats 5-field receipts cleanly with zero em-dashes', () => {
+  const agreed = formatReceiptText({
+    id: '8a71e03a-1111-4222-8333-444444444444',
+    friend: 'Robin Flynn',
+    proposal: '4d2f9b1c-5555-4666-8777-888888888888',
+    option: 2,
+    outcome: 'agreed',
+  });
+  assert.equal(
+    agreed,
+    [
+      'PocketVegas decision receipt',
+      'Result: Option 2 agreed',
+      'With: Robin Flynn',
+      'Proposal reference: 4d2f9b1c-5555-4666-8777-888888888888',
+      'Receipt ID: 8a71e03a-1111-4222-8333-444444444444',
+    ].join('\n'),
+  );
+  assert.equal(/[—–]/.test(agreed), false);
+
+  const noAgreement = formatReceiptText({
+    id: '8a71e03a-1111-4222-8333-444444444444',
+    friend: 'Robin Flynn',
+    proposal: '4d2f9b1c-5555-4666-8777-888888888888',
+    option: null,
+    outcome: 'no_agreement',
+  });
+  assert.equal(
+    noAgreement,
+    [
+      'PocketVegas decision receipt',
+      'Result: No agreement',
+      'With: Robin Flynn',
+      'Proposal reference: 4d2f9b1c-5555-4666-8777-888888888888',
+      'Receipt ID: 8a71e03a-1111-4222-8333-444444444444',
+    ].join('\n'),
+  );
+  assert.equal(/[—–]/.test(noAgreement), false);
 });

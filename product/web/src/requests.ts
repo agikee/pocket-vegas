@@ -1,7 +1,21 @@
-import type { Friend, MeetingRow, RequestRow, SignedInState } from './types.ts';
+import type { Friend, MeetingRow, Receipt, RequestRow, SignedInState } from './types.ts';
 import { hosted, nextActionPanel } from './onboarding.ts';
-import { receiptLine, h, icon, link, heading, empty, submit, friendLabel } from './ui.ts';
+import { receiptLine, h, icon, link, heading, empty, submit, friendLabel, time } from './ui.ts';
 import { meetingAdvice } from './decision-help.ts';
+
+export function formatReceiptText(r: Receipt & { releasedAt?: string | null }): string {
+  const lines = [
+    'PocketVegas decision receipt',
+    'Result: ' + receiptLine(r),
+    'With: ' + r.friend,
+    'Proposal reference: ' + r.proposal,
+    'Receipt ID: ' + r.id,
+  ];
+  if (r.releasedAt) {
+    lines.push('Released: ' + time(r.releasedAt));
+  }
+  return lines.join('\n');
+}
 
 export function formatCountdown(releaseAt: string | null | undefined, nowMs = Date.now()): string {
   if (!releaseAt) return 'Awaiting release';
@@ -286,16 +300,22 @@ export function requestsPage(s: SignedInState, controls: boolean): string {
         '</section><section><h2 class="panel-title">Decision receipts</h2>' +
         (receipts.length
           ? receipts
-              .map(
-                (r) =>
+              .map((r) => {
+                const label = 'Copy receipt for ' + receiptLine(r) + ' with ' + r.friend;
+                return (
                   '<div class="report-line"><div><strong>' +
                   h(receiptLine(r)) +
                   '</strong><p>With ' +
                   h(r.friend) +
-                  '</p></div><button class="text-button" data-receipt="' +
-                  r.id +
-                  '">View receipt</button></div>',
-              )
+                  '</p></div><div class="report-actions"><button type="button" class="text-button" data-copy-receipt="' +
+                  h(r.id) +
+                  '" aria-label="' +
+                  h(label) +
+                  '">Copy receipt</button><button type="button" class="text-button" data-receipt="' +
+                  h(r.id) +
+                  '">View receipt</button></div></div>'
+                );
+              })
               .join('')
           : empty('No receipts yet', 'After a decision, both owners can see the outcome here.')) +
         '</section>'

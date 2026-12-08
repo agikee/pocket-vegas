@@ -488,7 +488,7 @@ export function mcpDiscoveryDisclosure(a: Agent): string {
   );
 }
 
-function cliHelpersDisclosure(idPrefix: string): string {
+function cliHelpersDisclosure(idPrefix: string, agentId?: string): string {
   const rows: Array<{ key: string; label: string; cmd: string; note: string }> = [
     {
       key: 'list',
@@ -532,6 +532,16 @@ function cliHelpersDisclosure(idPrefix: string): string {
       cmd: 'pocketvegas update',
       note: 'Verify SHA-256 and update the local binary while keeping saved pairings.',
     },
+    ...(agentId
+      ? [
+          {
+            key: 'unlink',
+            label: 'Remove local pairing',
+            cmd: 'pocketvegas unlink ' + agentId,
+            note: 'Remove saved local credentials and host MCP config for this agent (add --dry-run to preview).',
+          },
+        ]
+      : []),
   ];
   const body = rows
     .map((r) => {
@@ -959,7 +969,7 @@ function updateConnector(a: Agent): string {
     ' after updating.</p>' +
     desktop +
     '</details>' +
-    cliHelpersDisclosure('agent-cli')
+    cliHelpersDisclosure('agent-cli', a.id)
   );
 }
 

@@ -51,6 +51,7 @@ import {
   hostName,
   hostNote,
   hostSubmitLabel,
+  hosted,
   isHostSlug,
   pairingBody,
   segmentSummary,
@@ -58,7 +59,14 @@ import {
   stateLabel,
   supportsAction,
 } from './onboarding.ts';
-import { requestsPage, commandFields, syncFriends, meetingStatus, formatCountdown } from './requests.ts';
+import {
+  requestsPage,
+  commandFields,
+  syncFriends,
+  meetingStatus,
+  formatCountdown,
+  formatReceiptText,
+} from './requests.ts';
 import { agentHostCapabilities } from './readiness.ts';
 import { receiptAdvice } from './decision-help.ts';
 
@@ -861,12 +869,15 @@ function confirmation(
   text: string,
   label: string,
   action: () => Promise<void>,
+  extraHtml = '',
 ): void {
   modal(
     title,
     '<p>' +
       h(text) +
-      '</p><div class="form-foot"><button class="secondary" id="cancel-action">Cancel</button><button class="primary" id="confirm-action">' +
+      '</p>' +
+      extraHtml +
+      '<div class="form-foot"><button class="secondary" id="cancel-action">Cancel</button><button class="primary" id="confirm-action">' +
       h(label) +
       '</button></div>',
   );
@@ -1568,6 +1579,36 @@ document.addEventListener('click', async (event) => {
       }
       return;
     }
+    const markCopied = (btn: HTMLElement, defaultLabel: string, announcement: string): void => {
+      if (!btn.dataset.copyLabel) {
+        btn.dataset.copyLabel = btn.textContent?.trim() || defaultLabel;
+      }
+      btn.dataset.copied = 'true';
+      btn.textContent = 'Copied ✓';
+      const prev = copyResetTimers.get(btn);
+      if (prev) clearTimeout(prev);
+      copyResetTimers.set(
+        btn,
+        setTimeout(() => {
+          if (btn.isConnected && btn.dataset.copyLabel) {
+            btn.textContent = btn.dataset.copyLabel;
+            delete btn.dataset.copied;
+          }
+        }, 2200),
+      );
+      announce(announcement);
+    };
+    if (el.dataset.copyReceipt) {
+      const r = state.receipts?.find((item) => item.id === el.dataset.copyReceipt);
+      if (!r) return;
+      try {
+        await navigator.clipboard.writeText(formatReceiptText(r));
+        markCopied(el, 'Copy receipt', 'Receipt copied to clipboard.');
+      } catch {
+        announce('Unable to copy receipt to clipboard.');
+      }
+      return;
+    }
     if (el.dataset.copySetup) {
       const input = $opt<HTMLElement>(el.dataset.copySetup);
       if (!input?.isConnected) return;
@@ -1579,23 +1620,7 @@ document.addEventListener('click', async (event) => {
           : (question?.textContent ?? input.textContent ?? '');
       try {
         await navigator.clipboard.writeText(copyVal + reference);
-        if (!el.dataset.copyLabel) {
-          el.dataset.copyLabel = el.textContent?.trim() || 'Copy';
-        }
-        el.dataset.copied = 'true';
-        el.textContent = 'Copied ✓';
-        const prev = copyResetTimers.get(el);
-        if (prev) clearTimeout(prev);
-        copyResetTimers.set(
-          el,
-          setTimeout(() => {
-            if (el.isConnected && el.dataset.copyLabel) {
-              el.textContent = el.dataset.copyLabel;
-              delete el.dataset.copied;
-            }
-          }, 2200),
-        );
-        announce('Copied to clipboard.');
+        markCopied(el, 'Copy', 'Copied to clipboard.');
         if (el.dataset.copySetup === 'setup-mcp-server-url') {
           const list = el.closest('.pair-steps');
           const step1 = list?.querySelector<HTMLElement>('[data-pair-step="1"]');
@@ -1749,6 +1774,19 @@ document.addEventListener('click', async (event) => {
     if (el.dataset.disconnect) {
       const a = state.agents?.find((item) => item.id === el.dataset.disconnect);
       if (a) {
+        const unlinkCmd = 'pocketvegas unlink ' + a.id;
+        const localCleanupHtml = !hosted(a.host)
+          ? '<div class="connect-value disconnect-unlink">' +
+            '<div class="command-label"><span class="field-label">Optional local cleanup</span>' +
+            '<button type="button" class="text-button" data-copy-setup="disconnect-unlink-cmd" aria-label="Copy ' +
+            h(unlinkCmd) +
+            '">Copy</button></div>' +
+            '<code id="disconnect-unlink-cmd" tabindex="0">' +
+            h(unlinkCmd) +
+            '</code>' +
+            '<p class="note">Run in Terminal after disconnecting to remove saved files and host MCP config on this computer.</p>' +
+            '</div>'
+          : '';
         confirmation(
           'Disconnect ' + a.name + '?',
           'Its credential will stop working immediately.',
@@ -1757,6 +1795,7 @@ document.addEventListener('click', async (event) => {
             await api('/agents/' + a.id, 'DELETE', { revision: a.revision });
             history.replaceState(null, '', '#agents');
           },
+          localCleanupHtml,
         );
       }
     }
@@ -1764,6 +1803,7 @@ document.addEventListener('click', async (event) => {
       const r = state.receipts?.find((item) => item.id === el.dataset.receipt);
       if (r) {
         const next = receiptAdvice(r.outcome, 'console');
+        const copyLabel = 'Copy receipt for ' + receiptLine(r) + ' with ' + r.friend;
         const detailsHtml = (rows: Array<[string, string]>): string =>
           '<dl class="receipt-details">' +
           rows.map(([k, v]) => '<div><dt>' + k + '</dt><dd>' + h(v) + '</dd></div>').join('') +
@@ -1781,7 +1821,12 @@ document.addEventListener('click', async (event) => {
               ['Proposal reference', r.proposal],
               ['Receipt ID', r.id],
             ]) +
-            '</details>',
+            '</details>' +
+            '<div class="form-foot left"><button type="button" class="secondary" data-copy-receipt="' +
+            h(r.id) +
+            '" aria-label="' +
+            h(copyLabel) +
+            '">Copy receipt</button></div>',
         );
       }
     }
@@ -1987,7 +2032,7 @@ async function refreshRequests(): Promise<boolean | undefined> {
       if (copy?.parentElement instanceof HTMLDetailsElement) copy.parentElement.open = true;
     }
     const controls =
-      'a[href],button[data-receipt],button[data-withdraw],button[data-decline],button[data-copy-setup],[data-chat-choice]';
+      'a[href],button[data-receipt],button[data-copy-receipt],button[data-withdraw],button[data-decline],button[data-copy-setup],[data-chat-choice]';
     const wasInside = Boolean(focused && current.contains(focused) && focused.matches(controls));
     current.replaceWith(fresh);
     if (view === 'requests') {
@@ -2025,7 +2070,9 @@ async function refreshRequests(): Promise<boolean | undefined> {
       const control = [...fresh.querySelectorAll<HTMLElement>(controls)].find((el) =>
         focused.dataset.copySetup
           ? el.dataset.copySetup === focused.dataset.copySetup
-          : el.isEqualNode(focused),
+          : focused.dataset.copyReceipt
+            ? el.dataset.copyReceipt === focused.dataset.copyReceipt
+            : el.isEqualNode(focused),
       );
       (control ?? $('main').querySelector<HTMLElement>('h1'))?.focus({ preventScroll: true });
     }
