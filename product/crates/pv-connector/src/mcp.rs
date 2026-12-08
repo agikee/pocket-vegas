@@ -1194,7 +1194,10 @@ async fn handle_request(state: Arc<McpState>, msg: Value) {
                 "id": req_id,
                 "result": {
                     "protocolVersion": proto,
-                    "capabilities": { "tools": {} },
+                    "capabilities": {
+                        "tools": {},
+                        "prompts": { "listChanged": false }
+                    },
                     "serverInfo": { "name": "pocketvegas", "version": "1.0.0" }
                 }
             })
@@ -1205,6 +1208,23 @@ async fn handle_request(state: Arc<McpState>, msg: Value) {
             "id": req_id,
             "result": list_tools_value(state.identity.is_some()),
         }),
+        "prompts/list" => json!({
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": { "prompts": pv_core::prompts::list_prompts(false) },
+        }),
+        "prompts/get" => match pv_core::prompts::get_prompt(&params, false) {
+            Ok(result) => json!({
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": result,
+            }),
+            Err(message) => json!({
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "error": { "code": -32602, "message": message },
+            }),
+        },
         "tools/call" => {
             let res = handle_tool_call(&state, &params).await;
             json!({ "jsonrpc": "2.0", "id": req_id, "result": res })

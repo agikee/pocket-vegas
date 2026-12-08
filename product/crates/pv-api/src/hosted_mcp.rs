@@ -553,7 +553,10 @@ pub async fn handle_hosted_mcp(
                     "id": req_id,
                     "result": {
                         "protocolVersion": proto,
-                        "capabilities": { "tools": { "listChanged": false } },
+                        "capabilities": {
+                            "tools": { "listChanged": false },
+                            "prompts": { "listChanged": false }
+                        },
                         "serverInfo": { "name": "pocketvegas", "version": "1.0.0" }
                     }
                 })),
@@ -571,6 +574,32 @@ pub async fn handle_hosted_mcp(
                 "result": { "tools": hosted_tools_list() }
             })),
         ),
+        "prompts/list" => (
+            200,
+            Some(json!({
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": { "prompts": pv_core::prompts::list_prompts(true) }
+            })),
+        ),
+        "prompts/get" => match pv_core::prompts::get_prompt(&params, true) {
+            Ok(result) => (
+                200,
+                Some(json!({
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": result
+                })),
+            ),
+            Err(message) => (
+                200,
+                Some(json!({
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "error": { "code": -32602, "message": message }
+                })),
+            ),
+        },
         "tools/call" => {
             let tool_name = params.get("name").and_then(Value::as_str).unwrap_or("");
             let args = params

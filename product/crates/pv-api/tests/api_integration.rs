@@ -4137,3 +4137,174 @@ async fn hosted_mcp_next_action_readiness_for_remote_mcp_and_muse() {
         assert_eq!(bad["result"]["content"][0]["text"], "invalid_input");
     }
 }
+
+#[tokio::test]
+async fn hosted_mcp_prompts_list_get_and_validation() {
+    let env = TestEnv::start(55649, AppMode::Full, false, false).await;
+    let http = Client::builder().build().unwrap();
+
+    let mut owner = ApiClient::new(&env.origin, None);
+    owner.signup("Prompt Owner", "prompt_owner").await;
+    let ag = owner
+        .ok(
+            "POST",
+            "/agents",
+            Some(json!({
+                "name": "Prompt Remote",
+                "host": "remote-mcp",
+                "scopes": ["friends", "requests", "receipts"]
+            })),
+        )
+        .await;
+    let aid = ag["id"].as_str().unwrap().to_string();
+    let tok = owner
+        .ok(
+            "POST",
+            &format!("/agents/{aid}/hosted"),
+            Some(json!({ "revision": 1 })),
+        )
+        .await["token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let mcp = |id: i64, method: &str, params: Value| {
+        let http = http.clone();
+        let url = format!("{}/mcp", env.origin);
+        let tok = tok.clone();
+        let method = method.to_string();
+        async move {
+            let resp = http
+                .post(url)
+                .header("Authorization", format!("Bearer {tok}"))
+                .header("Accept", "application/json")
+                .json(&json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "method": method,
+                    "params": params,
+                }))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(resp.status().as_u16(), 200);
+            resp.json::<Value>().await.unwrap()
+        }
+    };
+
+    // 1. initialize advertises both tools and prompts capabilities
+    let init = mcp(1, "initialize", json!({ "protocolVersion": "2025-11-25" })).await;
+    assert_eq!(
+        init["result"]["capabilities"]["tools"]["listChanged"],
+        false
+    );
+    assert_eq!(
+        init["result"]["capabilities"]["prompts"]["listChanged"],
+        false
+    );
+
+    // 2. prompts/list returns the 4 privacy-safe hosted prompts with zero em-dashes
+    let listed = mcp(2, "prompts/list", json!({})).await;
+    let prompts = listed["result"]["prompts"].as_array().unwrap();
+    assert_eq!(prompts.len(), 4);
+    let names: Vec<&str> = prompts
+        .iter()
+        .map(|p| p["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        vec![
+            "practice_decision",
+            "check_readiness",
+            "decide_with_friend",
+            "check_receipts",
+        ]
+    );
+    assert!(!serde_json::to_string(&listed).unwrap().contains('—'));
+
+    // 3. prompts/get happy paths for all 4 prompts
+    let p_prac = mcp(3, "prompts/get", json!({ "name": "practice_decision" })).await;
+    let prac_text = p_prac["result"]["messages"][0]["content"]["text"]
+        .as_str()
+        .unwrap();
+    assert_eq!(p_prac["result"]["messages"][0]["role"], "user");
+    assert_eq!(p_prac["result"]["messages"][0]["content"]["type"], "text");
+    assert!(prac_text.contains("practice_decision"));
+    assert!(prac_text.contains("awaiting_result"));
+    assert!(!prac_text.contains('—'));
+
+    let p_ready_def = mcp(4, "prompts/get", json!({ "name": "check_readiness" })).await;
+    assert!(
+        p_ready_def["result"]["messages"][0]["content"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("\"practice\"")
+    );
+    let p_ready_friend = mcp(
+        5,
+        "prompts/get",
+        json!({ "name": "check_readiness", "arguments": { "goal": "friend" } }),
+    )
+    .await;
+    assert!(
+        p_ready_friend["result"]["messages"][0]["content"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("\"friend\"")
+    );
+
+    let p_decide = mcp(
+        6,
+        "prompts/get",
+        json!({
+            "name": "decide_with_friend",
+            "arguments": { "friend": "@friend_alice", "options": "Ramen, Sushi, Tacos" }
+        }),
+    )
+    .await;
+    let decide_text = p_decide["result"]["messages"][0]["content"]["text"]
+        .as_str()
+        .unwrap();
+    assert!(decide_text.contains("@friend_alice"));
+    assert!(decide_text.contains("Ramen, Sushi, Tacos"));
+    assert!(decide_text.contains("resolve_friend"));
+    assert!(decide_text.contains("create_request"));
+    assert!(decide_text.contains("Never send private option labels"));
+    assert!(!decide_text.contains('—'));
+
+    let p_rcpts = mcp(7, "prompts/get", json!({ "name": "check_receipts" })).await;
+    let rcpts_text = p_rcpts["result"]["messages"][0]["content"]["text"]
+        .as_str()
+        .unwrap();
+    assert!(rcpts_text.contains("list_requests"));
+    assert!(rcpts_text.contains("receipts"));
+    assert!(!rcpts_text.contains('—'));
+
+    // 4. prompts/get validation errors return JSON-RPC -32602
+    let unknown = mcp(8, "prompts/get", json!({ "name": "bogus_prompt" })).await;
+    assert_eq!(unknown["error"]["code"], -32602);
+    assert_eq!(unknown["error"]["message"], "Unknown prompt: bogus_prompt");
+
+    for (req_id, bad_params) in [
+        (9, json!({ "name": "decide_with_friend" })),
+        (
+            10,
+            json!({ "name": "decide_with_friend", "arguments": { "friend": "  " } }),
+        ),
+        (
+            11,
+            json!({ "name": "check_readiness", "arguments": { "goal": "bogus" } }),
+        ),
+        (
+            12,
+            json!({ "name": "practice_decision", "arguments": { "extra": "1" } }),
+        ),
+        (
+            13,
+            json!({ "name": "decide_with_friend", "arguments": { "friend": "a".repeat(513) } }),
+        ),
+    ] {
+        let err = mcp(req_id, "prompts/get", bad_params).await;
+        assert_eq!(err["error"]["code"], -32602, "expected -32602: {err}");
+    }
+}

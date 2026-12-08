@@ -5,6 +5,7 @@ pub mod input;
 pub mod model_provider;
 pub mod permission_catalog;
 pub mod profile;
+pub mod prompts;
 pub mod readiness;
 pub mod room_policy;
 pub mod types;

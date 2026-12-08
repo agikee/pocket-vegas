@@ -3249,3 +3249,203 @@ async fn doctor_and_daemon_autodiscovery_multi_connection_and_permissions() {
     assert_eq!(bad_cred["status"], "fail");
     assert!(bad_cred["detail"].as_str().unwrap().contains("0644"));
 }
+
+#[tokio::test]
+async fn local_stdio_mcp_prompts_list_get_and_validation() {
+    let env = TestEnv::start(55650).await;
+    let mut owner = OwnerHttp::new(&env.origin);
+    owner.signup("Local Prompt Owner", "local_prompt").await;
+
+    let ag = owner
+        .call(
+            "POST",
+            "/agents",
+            Some(json!({
+                "name": "Local Prompt Cursor",
+                "host": "cursor",
+                "scopes": ["friends", "requests", "receipts"]
+            })),
+        )
+        .await;
+    let agent_file = env.dir.join("local-prompt-agent.json");
+    link_device(
+        &env.origin,
+        ag["pairingCode"].as_str().unwrap(),
+        &agent_file,
+        Some(ag["id"].as_str().unwrap()),
+        Some("cursor"),
+    )
+    .await
+    .unwrap();
+
+    let bin = env!("CARGO_BIN_EXE_pocketvegas");
+    let mut child = tokio::process::Command::new(bin)
+        .args(["host-mcp", agent_file.to_str().unwrap()])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+
+    async fn call_stdio(
+        stdin: &mut tokio::process::ChildStdin,
+        lines: &mut tokio::io::Lines<BufReader<tokio::process::ChildStdout>>,
+        id: i64,
+        method: &str,
+        params: Value,
+    ) -> Value {
+        let mut raw = serde_json::to_vec(&json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": method,
+            "params": params
+        }))
+        .unwrap();
+        raw.push(b'\n');
+        stdin.write_all(&raw).await.unwrap();
+        stdin.flush().await.unwrap();
+        let line = tokio::time::timeout(Duration::from_secs(15), lines.next_line())
+            .await
+            .expect("stdio MCP response timeout")
+            .unwrap()
+            .expect("stdio MCP EOF");
+        serde_json::from_str(&line).unwrap()
+    }
+
+    // 1. initialize advertises prompts capability alongside tools
+    let init = call_stdio(
+        &mut stdin,
+        &mut lines,
+        1,
+        "initialize",
+        json!({ "protocolVersion": "2025-11-25" }),
+    )
+    .await;
+    assert!(init["result"]["capabilities"]["tools"].is_object());
+    assert_eq!(
+        init["result"]["capabilities"]["prompts"]["listChanged"],
+        false
+    );
+
+    // 2. prompts/list returns 4 prompts with local wording & zero em-dashes
+    let listed = call_stdio(&mut stdin, &mut lines, 2, "prompts/list", json!({})).await;
+    let prompts = listed["result"]["prompts"].as_array().unwrap();
+    assert_eq!(prompts.len(), 4);
+    let decide_meta = prompts
+        .iter()
+        .find(|p| p["name"] == "decide_with_friend")
+        .unwrap();
+    assert!(
+        decide_meta["description"]
+            .as_str()
+            .unwrap()
+            .contains("propose_choice")
+    );
+    assert!(!serde_json::to_string(&listed).unwrap().contains('—'));
+
+    // 3. prompts/get happy paths for all 4 prompts
+    let prac = call_stdio(
+        &mut stdin,
+        &mut lines,
+        3,
+        "prompts/get",
+        json!({ "name": "practice_decision" }),
+    )
+    .await;
+    assert!(
+        prac["result"]["messages"][0]["content"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("practice_decision")
+    );
+
+    let ready = call_stdio(
+        &mut stdin,
+        &mut lines,
+        4,
+        "prompts/get",
+        json!({ "name": "check_readiness", "arguments": { "goal": "friend" } }),
+    )
+    .await;
+    assert!(
+        ready["result"]["messages"][0]["content"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("next_action")
+    );
+
+    let decide = call_stdio(
+        &mut stdin,
+        &mut lines,
+        5,
+        "prompts/get",
+        json!({
+            "name": "decide_with_friend",
+            "arguments": { "friend": "@local_bob", "options": "Pizza, Pasta" }
+        }),
+    )
+    .await;
+    let decide_text = decide["result"]["messages"][0]["content"]["text"]
+        .as_str()
+        .unwrap();
+    assert!(decide_text.contains("@local_bob"));
+    assert!(decide_text.contains("Pizza, Pasta"));
+    assert!(decide_text.contains("propose_choice"));
+    assert!(decide_text.contains("choice_status"));
+    assert!(decide_text.contains("create_request"));
+    assert!(!decide_text.contains('—'));
+
+    let rcpts = call_stdio(
+        &mut stdin,
+        &mut lines,
+        6,
+        "prompts/get",
+        json!({ "name": "check_receipts" }),
+    )
+    .await;
+    assert!(
+        rcpts["result"]["messages"][0]["content"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("list_requests")
+    );
+
+    // 4. prompts/get validation errors return JSON-RPC -32602
+    let unknown = call_stdio(
+        &mut stdin,
+        &mut lines,
+        7,
+        "prompts/get",
+        json!({ "name": "missing_prompt" }),
+    )
+    .await;
+    assert_eq!(unknown["error"]["code"], -32602);
+    assert_eq!(
+        unknown["error"]["message"],
+        "Unknown prompt: missing_prompt"
+    );
+
+    for (req_id, bad_params) in [
+        (8, json!({ "name": "decide_with_friend" })),
+        (
+            9,
+            json!({ "name": "check_readiness", "arguments": { "goal": "invalid" } }),
+        ),
+        (
+            10,
+            json!({ "name": "check_receipts", "arguments": { "extra": "x" } }),
+        ),
+        (
+            11,
+            json!({ "name": "decide_with_friend", "arguments": { "friend": "b".repeat(513) } }),
+        ),
+    ] {
+        let err = call_stdio(&mut stdin, &mut lines, req_id, "prompts/get", bad_params).await;
+        assert_eq!(err["error"]["code"], -32602, "expected -32602: {err}");
+    }
+
+    drop(stdin);
+    let _ = child.wait().await;
+}
