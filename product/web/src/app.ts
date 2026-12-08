@@ -435,8 +435,9 @@ async function render(focus = false): Promise<void> {
       const tmpl = $<HTMLTemplateElement>('landing-template');
       main.replaceChildren(tmpl.content.cloneNode(true));
       if (onboarding) {
-        const cta = main.querySelector<HTMLElement>('[data-landing-signup]');
-        if (cta) cta.textContent = 'Use an invitation';
+        for (const cta of main.querySelectorAll<HTMLElement>('[data-landing-signup]')) {
+          cta.textContent = 'Use an invitation';
+        }
         const setupEl = $opt('landing-setup');
         if (setupEl) {
           setupEl.textContent =

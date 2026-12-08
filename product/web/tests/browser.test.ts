@@ -158,16 +158,40 @@ test('landing walkthrough, two owners, native connector pairing, commands, deleg
     true,
     'Auto-advancing sandbox must never steal keyboard focus',
   );
+  await a.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
   // Wait for auto-progression through all 4 turns and into Both receipts with zero layout shift
   await a.locator('pv-sandbox-example[data-step="4"]').waitFor({ timeout: 12000 });
+  const aboveFoldTurn4 = await a.evaluate(() => {
+    const items = [...document.querySelectorAll<HTMLElement>('.sandbox-dialogue li')];
+    const t3 = items[2]?.getBoundingClientRect().bottom ?? 9999;
+    const t4 = items[3]?.getBoundingClientRect().bottom ?? 9999;
+    const stage = document.querySelector<HTMLElement>('.landing-stage')?.getBoundingClientRect().bottom ?? 9999;
+    return { t3: Math.round(t3), t4: Math.round(t4), stage: Math.round(stage) };
+  });
+  assert.ok(
+    aboveFoldTurn4.t3 <= 900 && aboveFoldTurn4.t4 <= 900 && aboveFoldTurn4.stage <= 900,
+    `Expected Turn 3 (${aboveFoldTurn4.t3}px), Turn 4 (${aboveFoldTurn4.t4}px), and .landing-stage (${aboveFoldTurn4.stage}px) above 900px fold`,
+  );
+  // Verify redesigned 6-band structure (3 steps, 2 compatibility tracks, 4 privacy pillars, 5 collapsed Q&As, closing CTA)
+  assert.equal(await a.locator('.landing-steps li').count(), 3);
+  assert.equal(await a.locator('.compat-track').count(), 2);
+  assert.equal(await a.locator('.privacy-pillars > div').count(), 4);
+  assert.equal(await a.locator('.landing-qa details').count(), 5);
+  assert.equal(await a.locator('.landing-qa details[open]').count(), 0);
+  assert.equal(await a.locator('.landing-close-cta[data-landing-signup]').count(), 1);
   if (process.env.PV_CAPTURE_SCREENSHOT_DIR) {
+    await a.evaluate(() => {
+      document.documentElement.style.scrollBehavior = 'auto';
+      window.scrollTo(0, 0);
+    });
     await a.screenshot({
       path: join(process.env.PV_CAPTURE_SCREENSHOT_DIR, 'landing-1440-top.png'),
       fullPage: false,
     });
     await a.screenshot({
-      path: join(process.env.PV_CAPTURE_SCREENSHOT_DIR, 'landing-1440.png'),
+      path: join(process.env.PV_CAPTURE_SCREENSHOT_DIR, 'landing-1440-full.png'),
       fullPage: true,
+      animations: 'disabled',
     });
   }
   await a.locator('pv-sandbox-example[data-active-view="receipt"]').waitFor({ timeout: 10000 });
@@ -180,12 +204,35 @@ test('landing walkthrough, two owners, native connector pairing, commands, deleg
     initialSandboxHeight,
     'Auto-cycling to Both receipts must not shift sandbox height',
   );
+  const receiptBottom = await a
+    .locator('.sandbox-output .sandbox-time')
+    .evaluate((el) => Math.round(el.getBoundingClientRect().bottom));
+  assert.ok(
+    receiptBottom <= 900,
+    `Expected full Both receipts panel above 900px fold, got bottom=${receiptBottom}px`,
+  );
   if (process.env.PV_CAPTURE_SCREENSHOT_DIR) {
     await a.screenshot({
       path: join(process.env.PV_CAPTURE_SCREENSHOT_DIR, 'landing-1440-receipts.png'),
       fullPage: false,
     });
   }
+  // Exercise collapsible Privacy Q&A accordions
+  await a.locator('.landing-qa summary').nth(0).click();
+  await a.locator('.landing-qa summary').nth(2).click();
+  assert.equal(await a.locator('.landing-qa details[open]').count(), 2);
+  await assertDesignInvariants(a, 'landing-1440-qa-open');
+  if (process.env.PV_CAPTURE_SCREENSHOT_DIR) {
+    await a.locator('#landing-privacy').scrollIntoViewIfNeeded();
+    await a.screenshot({
+      path: join(process.env.PV_CAPTURE_SCREENSHOT_DIR, 'landing-1440-qa-open.png'),
+      fullPage: false,
+      animations: 'disabled',
+    });
+    await a.evaluate(() => window.scrollTo(0, 0));
+  }
+  await a.locator('.landing-qa summary').nth(0).click();
+  await a.locator('.landing-qa summary').nth(2).click();
   // Manual tab clicks still work cleanly and keep height steady
   await a.getByRole('button', { name: 'Next room', exact: true }).click();
   await a.getByText('prior messages', { exact: true }).waitFor();
@@ -211,18 +258,32 @@ test('landing walkthrough, two owners, native connector pairing, commands, deleg
   await b.getByRole('button', { name: 'Inside the room', exact: true }).click();
   await assertDesignInvariants(b, 'landing-390');
   if (process.env.PV_CAPTURE_SCREENSHOT_DIR) {
+    await b.evaluate(() => {
+      document.documentElement.style.scrollBehavior = 'auto';
+      window.scrollTo(0, 0);
+    });
     await b.screenshot({
       path: join(process.env.PV_CAPTURE_SCREENSHOT_DIR, 'landing-390.png'),
       fullPage: true,
+      animations: 'disabled',
     });
   }
   await b.setViewportSize({ width: 320, height: 680 });
   await assertDesignInvariants(b, 'landing-320');
   if (process.env.PV_CAPTURE_SCREENSHOT_DIR) {
+    await b.evaluate(async () => {
+      document.documentElement.style.scrollBehavior = 'auto';
+      window.scrollTo(0, 0);
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    });
+    const fullHeight = await b.evaluate(() => document.documentElement.scrollHeight);
+    await b.setViewportSize({ width: 320, height: Math.min(fullHeight, 6000) });
     await b.screenshot({
       path: join(process.env.PV_CAPTURE_SCREENSHOT_DIR, 'landing-320.png'),
-      fullPage: true,
+      fullPage: false,
+      animations: 'disabled',
     });
+    await b.setViewportSize({ width: 320, height: 680 });
   }
   await b.setViewportSize({ width: 390, height: 844 });
 
@@ -403,7 +464,8 @@ test('onboarding pilot mode enforces signup invitation and hides Requests nav', 
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
 
   await page.goto(stack.origin);
-  await page.getByRole('link', { name: 'Use an invitation' }).click();
+  assert.equal(await page.getByRole('link', { name: 'Use an invitation' }).count(), 2);
+  await page.locator('.landing-hero .landing-primary').click();
   await page.getByLabel('Your name', { exact: true }).fill('Pilot Owner');
   await page.getByLabel('Email', { exact: true }).fill(`${randomUUID()}@example.invalid`);
   await page.getByLabel('Public handle', { exact: true }).fill('pilot_' + randomUUID().slice(0, 8));
