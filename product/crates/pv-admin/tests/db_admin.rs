@@ -1070,3 +1070,270 @@ async fn schema_038_custom_dump_restore_and_quarantine_drill() {
         "SCHEMA_038_DRILL dump_ms={dump_ms} dump_bytes={dump_bytes} toc_entries={toc_entries} restore_ms={restore_ms} recover_ms={recover_ms}"
     );
 }
+
+#[tokio::test]
+async fn admin_status_readonly_fresh_populated_and_zero_pii() {
+    let pg = TempPg::start_on(55489);
+
+    let m = pg.run_admin(&["migrate"]);
+    assert!(
+        m.status.success(),
+        "migrate failed: {}",
+        String::from_utf8_lossy(&m.stderr)
+    );
+
+    // 1. Unknown flag cleanly returns exit != 0
+    let bad = pg.run_admin(&["status", "--bogus"]);
+    assert!(!bad.status.success());
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("Unknown status argument: --bogus"));
+
+    // 2. Freshly migrated schema-038 DB
+    let fresh_json_out = pg.run_admin(&["status", "--json"]);
+    assert!(
+        fresh_json_out.status.success(),
+        "status --json failed: {}",
+        String::from_utf8_lossy(&fresh_json_out.stderr)
+    );
+    let fresh: serde_json::Value = serde_json::from_slice(&fresh_json_out.stdout).unwrap();
+    let expected_migrations = fs::read_dir(pg.root.join("db/migrations"))
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".sql"))
+        .count() as i64;
+    assert_eq!(fresh["schema"]["migrationCount"], expected_migrations);
+    assert_eq!(
+        fresh["schema"]["latestMigration"],
+        "038_auth_destinations.sql"
+    );
+    assert_eq!(fresh["runtimeRoles"]["apiCanLogin"], true);
+    assert_eq!(fresh["runtimeRoles"]["decisionCanLogin"], true);
+    assert_eq!(fresh["runtimeRoles"]["roomCanLogin"], true);
+    assert_eq!(fresh["owners"]["total"], 0);
+    assert_eq!(fresh["owners"]["suspended"], 0);
+    assert_eq!(fresh["agents"]["total"], 0);
+    assert_eq!(fresh["agents"]["linked"], 0);
+    assert_eq!(fresh["agents"]["verified"], 0);
+    assert_eq!(fresh["agents"]["revoked"], 0);
+    assert_eq!(fresh["friendships"]["accepted"], 0);
+    assert_eq!(fresh["friendships"]["pending"], 0);
+    assert_eq!(fresh["decisions"]["openRequests"], 0);
+    assert_eq!(fresh["decisions"]["releasedReceipts"], 0);
+    assert_eq!(fresh["oauthClients"]["active"], 0);
+    assert_eq!(fresh["modelAllowance"]["dailyTurns"], 256);
+    assert_eq!(fresh["modelAllowance"]["reservedTurns"], 0);
+    assert_eq!(fresh["modelAllowance"]["remainingTurns"], 256);
+    assert_eq!(fresh["modelAllowance"]["day"].as_str().unwrap().len(), 10);
+
+    let fresh_text_out = pg.run_admin(&["status"]);
+    assert!(fresh_text_out.status.success());
+    let fresh_text = String::from_utf8_lossy(&fresh_text_out.stdout);
+    assert!(fresh_text.contains("038_auth_destinations.sql"));
+    assert!(fresh_text.contains("pv_api=enabled"));
+    assert!(!fresh_text.contains('—'));
+
+    // 3. Populate synthetic data with PII/secret markers and verify exact counts + zero PII leakage
+    let admin_pool = pg
+        .settings(DbRole::Admin, "pocketvegas")
+        .build_pool()
+        .unwrap();
+    let admin = admin_pool.get().await.unwrap();
+
+    let alice_id: Uuid = admin
+        .query_one(
+            "INSERT INTO pv.owners(display_name,email,password_hash,consent_version,consent_allowed,handle) \
+             VALUES('Status Alice','status-alice@example.invalid','s1:aa:00','openai-decisions-3',true,'status_alice') RETURNING id",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let bob_id: Uuid = admin
+        .query_one(
+            "INSERT INTO pv.owners(display_name,email,password_hash,consent_version,consent_allowed,handle,suspended_at) \
+             VALUES('Status Bob','status-bob@example.invalid','s1:bb:00','openai-decisions-3',true,'status_bob',now()) RETURNING id",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let carol_id: Uuid = admin
+        .query_one(
+            "INSERT INTO pv.owners(display_name,email,password_hash,consent_version,consent_allowed,handle) \
+             VALUES('Status Carol','status-carol@example.invalid','s1:cc:00','openai-decisions-3',true,'status_carol') RETURNING id",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    // Synthetic practice partner must not inflate real owner count
+    admin
+        .execute(
+            "INSERT INTO pv.owners(display_name,email,password_hash,google_subject,consent_version,consent_allowed,handle,practice_for) \
+             VALUES('Practice Peer','practice-status@example.invalid',NULL,NULL,'openai-decisions-3',true,'pv_practice_status_01',$1)",
+            &[&alice_id],
+        )
+        .await
+        .unwrap();
+
+    let ag_verified: Uuid = admin
+        .query_one(
+            "INSERT INTO pv.agents(owner_id,name,host,scopes,token_hash,linked_at) \
+             VALUES($1,'Alice Codex SecretName','codex',ARRAY['friends','requests','receipts'],'tok_secret_hash_status_1',now()) RETURNING id",
+            &[&alice_id],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    admin
+        .execute(
+            "INSERT INTO pv.agent_checks(agent) VALUES($1)",
+            &[&ag_verified],
+        )
+        .await
+        .unwrap();
+    let ag_unverified: Uuid = admin
+        .query_one(
+            "INSERT INTO pv.agents(owner_id,name,host,scopes,linked_at) \
+             VALUES($1,'Carol Remote SecretName','remote-mcp',ARRAY['friends','requests','receipts'],now()) RETURNING id",
+            &[&carol_id],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    admin
+        .execute(
+            "INSERT INTO pv.agents(owner_id,name,host,scopes,linked_at,revoked_at) \
+             VALUES($1,'Revoked Cursor SecretName','cursor',ARRAY['requests','receipts'],now(),now())",
+            &[&bob_id],
+        )
+        .await
+        .unwrap();
+
+    let f_acc: Uuid = admin
+        .query_one(
+            "INSERT INTO pv.friendships(sender,recipient,state) VALUES($1,$2,'accepted') RETURNING id",
+            &[&alice_id, &carol_id],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    admin
+        .execute(
+            "INSERT INTO pv.friendships(sender,recipient,state) VALUES($1,$2,'pending')",
+            &[&alice_id, &bob_id],
+        )
+        .await
+        .unwrap();
+
+    // 1 open pending request + 1 released receipt
+    admin
+        .execute(
+            "INSERT INTO pv.requests(friend,sender,recipient,agent_a,agent_b,proposal,option_count,status,consent_a,key,expires_at) \
+             VALUES($1,$2,$3,$4,$5,$6,3,'pending',1,$7,now()+interval '10 minutes')",
+            &[
+                &f_acc,
+                &alice_id,
+                &carol_id,
+                &ag_verified,
+                &ag_unverified,
+                &Uuid::new_v4(),
+                &Uuid::new_v4(),
+            ],
+        )
+        .await
+        .unwrap();
+    let req_done: Uuid = admin
+        .query_one(
+            "INSERT INTO pv.requests(friend,sender,recipient,agent_a,agent_b,proposal,option_count,status,consent_a,consent_b,key,expires_at,cutoff,release_at) \
+             VALUES($1,$2,$3,$4,$5,$6,3,'approved',1,1,$7,now()-interval '3 minutes',now()-interval '2 minutes',now()-interval '1 minute') RETURNING id",
+            &[
+                &f_acc,
+                &alice_id,
+                &carol_id,
+                &ag_verified,
+                &ag_unverified,
+                &Uuid::new_v4(),
+                &Uuid::new_v4(),
+            ],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    admin
+        .execute(
+            "INSERT INTO pv.receipts(id,outcome,option) VALUES($1,'agreed',2)",
+            &[&req_done],
+        )
+        .await
+        .unwrap();
+
+    admin
+        .execute(
+            "INSERT INTO pv.oauth_clients(client_id,client_name,redirect_uris) \
+             VALUES('dcr_status_038','dcr_secret_client_name',ARRAY['https://client.example/cb'])",
+            &[],
+        )
+        .await
+        .unwrap();
+    admin
+        .execute(
+            "UPDATE pv.model_allowance \
+             SET daily_turn_limit=100, usage_day=(clock_timestamp() AT TIME ZONE 'UTC')::date, reserved=17 \
+             WHERE singleton",
+            &[],
+        )
+        .await
+        .unwrap();
+
+    let pop_json_out = pg.run_admin(&["status", "--json"]);
+    assert!(pop_json_out.status.success());
+    let pop_json_str = String::from_utf8_lossy(&pop_json_out.stdout);
+    let pop: serde_json::Value = serde_json::from_str(&pop_json_str).unwrap();
+    assert_eq!(pop["owners"]["total"], 3);
+    assert_eq!(pop["owners"]["suspended"], 1);
+    assert_eq!(pop["agents"]["total"], 3);
+    assert_eq!(pop["agents"]["linked"], 2);
+    assert_eq!(pop["agents"]["verified"], 1);
+    assert_eq!(pop["agents"]["revoked"], 1);
+    assert_eq!(pop["friendships"]["accepted"], 1);
+    assert_eq!(pop["friendships"]["pending"], 1);
+    assert_eq!(pop["decisions"]["openRequests"], 1);
+    assert_eq!(pop["decisions"]["releasedReceipts"], 1);
+    assert_eq!(pop["oauthClients"]["active"], 1);
+    assert_eq!(pop["modelAllowance"]["dailyTurns"], 100);
+    assert_eq!(pop["modelAllowance"]["reservedTurns"], 17);
+    assert_eq!(pop["modelAllowance"]["remainingTurns"], 83);
+
+    let pop_text_out = pg.run_admin(&["status"]);
+    assert!(pop_text_out.status.success());
+    let pop_text = String::from_utf8_lossy(&pop_text_out.stdout);
+    assert!(!pop_text.contains('—'));
+    assert!(pop_text.contains("Owners: 3 total, 1 suspended"));
+    assert!(pop_text.contains("Agents: 3 total, 2 linked, 1 verified, 1 revoked"));
+    assert!(pop_text.contains("Friendships: 1 accepted, 1 pending"));
+    assert!(pop_text.contains("Decisions: 1 open requests, 1 released receipts"));
+    assert!(pop_text.contains("OAuth clients: 1 active"));
+    assert!(pop_text.contains("17 reserved / 100 daily turns (83 remaining)"));
+
+    for forbidden in [
+        "status-alice@example.invalid",
+        "status-bob@example.invalid",
+        "status-carol@example.invalid",
+        "status_alice",
+        "status_bob",
+        "status_carol",
+        "tok_secret_hash_status_1",
+        "Alice Codex SecretName",
+        "Carol Remote SecretName",
+        "dcr_secret_client_name",
+    ] {
+        assert!(
+            !pop_json_str.contains(forbidden),
+            "JSON output leaked sensitive string: {forbidden}"
+        );
+        assert!(
+            !pop_text.contains(forbidden),
+            "Text output leaked sensitive string: {forbidden}"
+        );
+    }
+}

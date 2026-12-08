@@ -86,6 +86,10 @@ Run the command for the intended action. Repeating it reports the current state.
 
 A room involving the suspended owner loses permission for its next model call when suspension commits. A call already sent to the provider can finish. Pending decisions resolve at the usual release time. Past receipts remain available to authorized peers. The restore gate checks the current primary for suspension changes before reopening a backup.
 
+### Inspect database status
+
+Run `pv-admin status` (or `pv-admin status --json`) with the admin database environment to inspect schema version, runtime role login/connect availability (`pv_api`, `pv_decision`, `pv_room`), aggregate non-PII counts (owners, agents, friendships, open requests, released receipts, active OAuth clients), and today's UTC model allowance usage. All queries execute inside an explicit `BEGIN TRANSACTION READ ONLY` block and never query or print emails, handles, IDs, agent names, tokens, or receipt contents.
+
 ### Authentication limits
 
 For sign-in, an attempt needs capacity in both the address and email windows. If a window is full, the API returns HTTP 429 and a `Retry-After` value in seconds. Repeated requests to a full window leave both counters unchanged. A rate limit expires automatically. Account suspension requires an operator decision.

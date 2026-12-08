@@ -43,9 +43,10 @@ async fn main() -> ExitCode {
             .await
             .map(|()| None),
         "recover-accounts" => pv_admin::recover::run_recover(rest).await.map(Some),
+        "status" => pv_admin::status::run_status(rest).await.map(Some),
         "healthcheck" => run_healthcheck(rest).map(|()| None),
         _ => Err(
-            "Usage: pv-admin <migrate|moderate-owner|signup-invite|recover-accounts|healthcheck> [args...]"
+            "Usage: pv-admin <migrate|moderate-owner|signup-invite|recover-accounts|status|healthcheck> [args...]"
                 .to_string(),
         ),
     };

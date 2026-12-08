@@ -9,7 +9,7 @@ on:
 permissions:
   contents: read
 jobs:
-  privacy:
+  rust-and-sandbox:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     defaults:
@@ -23,6 +23,49 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: product -> target
+          shared-key: rust-workspace
+      - name: Install PostgreSQL tools and bubblewrap
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y postgresql-16 bubblewrap
+          echo /usr/lib/postgresql/16/bin >> "$GITHUB_PATH"
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+      - name: Rust formatting and lints
+        run: |
+          cargo fmt --check
+          cargo clippy --workspace --all-targets -- -D warnings
+      - name: Build and test Rust workspace
+        run: |
+          cargo build --workspace
+          cargo test --workspace -- --test-threads=1
+      - name: Clean-start check
+        run: python3 test/clean-start.py
+      - name: Isolated two-seat E2E privacy verification (with Linux bubblewrap & strict seccomp)
+        run: |
+          PV_REQUIRE_BWRAP=1 python3 test/isolated-e2e.py
+      - name: Zero tracked JS source audit
+        working-directory: .
+        run: |
+          tracked=$(git ls-files '*.js' '*.mjs' '*.cjs')
+          if [ -n "$tracked" ]; then
+            echo "Unexpected tracked JS files:"
+            echo "$tracked"
+            exit 1
+          fi
+
+  web-playwright:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: product
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: product -> target
+          shared-key: rust-web-bins
       - uses: actions/setup-node@v7
         with:
           node-version: '24'
@@ -40,14 +83,8 @@ jobs:
           sudo apt-get install -y postgresql-16 bubblewrap
           echo /usr/lib/postgresql/16/bin >> "$GITHUB_PATH"
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
-      - name: Rust formatting and lints
-        run: |
-          cargo fmt --check
-          cargo clippy --workspace --all-targets -- -D warnings
-      - name: Build and test Rust workspace
-        run: |
-          cargo build --workspace
-          cargo test --workspace -- --test-threads=1
+      - name: Build Rust binaries for browser test stack
+        run: cargo build --workspace --bins
       - name: Typecheck, build, and browser-test web console
         working-directory: product/web
         run: |
@@ -58,17 +95,3 @@ jobs:
             npx playwright install chromium
           fi
           npm test
-      - name: Clean-start check
-        run: python3 test/clean-start.py
-      - name: Isolated two-seat E2E privacy verification (with Linux bubblewrap & strict seccomp)
-        run: |
-          PV_REQUIRE_BWRAP=1 python3 test/isolated-e2e.py
-      - name: Zero tracked JS source audit
-        working-directory: .
-        run: |
-          tracked=$(git ls-files '*.js' '*.mjs' '*.cjs')
-          if [ -n "$tracked" ]; then
-            echo "Unexpected tracked JS files:"
-            echo "$tracked"
-            exit 1
-          fi
