@@ -16,13 +16,24 @@ jobs:
       run:
         working-directory: product
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
-      - uses: actions/setup-node@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: product -> target
+      - uses: actions/setup-node@v7
         with:
           node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: product/web/package-lock.json
+      - name: Cache Playwright Chromium browser
+        id: playwright-cache
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('product/web/package-lock.json') }}
       - name: Install PostgreSQL tools and bubblewrap
         run: |
           sudo apt-get update -qq
@@ -43,7 +54,11 @@ jobs:
           npm ci --no-audit --no-fund
           npm run typecheck
           npm run build
-          npx playwright install --with-deps chromium
+          if [ "${{ steps.playwright-cache.outputs.cache-hit }}" != "true" ]; then
+            npx playwright install --with-deps chromium
+          else
+            npx playwright install-deps chromium
+          fi
           npm test
       - name: Clean-start check
         run: python3 test/clean-start.py
