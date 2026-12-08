@@ -977,6 +977,7 @@ async fn dispatch_inner(
                     | "/connector/isolation"
                     | "/people/lookup"
                     | "/connector/status"
+                    | "/connector/status-readonly"
                     | "/connector/delegation"
             )
             || path_owned == "/friends"

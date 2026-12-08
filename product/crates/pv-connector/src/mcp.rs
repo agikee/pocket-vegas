@@ -1196,7 +1196,8 @@ async fn handle_request(state: Arc<McpState>, msg: Value) {
                     "protocolVersion": proto,
                     "capabilities": {
                         "tools": {},
-                        "prompts": { "listChanged": false }
+                        "prompts": { "listChanged": false },
+                        "resources": { "subscribe": false, "listChanged": false }
                     },
                     "serverInfo": { "name": "pocketvegas", "version": "1.0.0" }
                 }
@@ -1224,6 +1225,67 @@ async fn handle_request(state: Arc<McpState>, msg: Value) {
                 "id": req_id,
                 "error": { "code": -32602, "message": message },
             }),
+        },
+        "resources/list" => json!({
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": { "resources": pv_core::resources::list_resources() },
+        }),
+        "resources/read" => match pv_core::resources::parse_resource_uri(&params) {
+            Err(message) => json!({
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "error": { "code": -32602, "message": message },
+            }),
+            Ok(kind) => {
+                use pv_core::resources::{
+                    ResourceKind, privacy_contract_markdown, resource_contents,
+                };
+                let text_res: Result<String> = match kind {
+                    ResourceKind::PrivacyContract => Ok(privacy_contract_markdown().to_string()),
+                    ResourceKind::ConnectionStatus => state
+                        .api
+                        .get("/connector/status-readonly")
+                        .await
+                        .map(|v| serde_json::to_string(&v).unwrap_or_default()),
+                    ResourceKind::ReadinessPractice => state
+                        .api
+                        .get("/connector/next-action/practice")
+                        .await
+                        .map(|v| serde_json::to_string(&v).unwrap_or_default()),
+                    ResourceKind::ReadinessFriend => {
+                        let target = if state.protected_launch {
+                            "protected-friend"
+                        } else {
+                            "friend"
+                        };
+                        state
+                            .api
+                            .get(&format!("/connector/next-action/{target}"))
+                            .await
+                            .map(|v| serde_json::to_string(&v).unwrap_or_default())
+                    }
+                };
+                match text_res {
+                    Ok(text) => json!({
+                        "jsonrpc": "2.0",
+                        "id": req_id,
+                        "result": resource_contents(kind, text),
+                    }),
+                    Err(err) => {
+                        let msg = if err.status.is_some() {
+                            err.message
+                        } else {
+                            "Connection unavailable".to_string()
+                        };
+                        json!({
+                            "jsonrpc": "2.0",
+                            "id": req_id,
+                            "error": { "code": -32603, "message": msg },
+                        })
+                    }
+                }
+            }
         },
         "tools/call" => {
             let res = handle_tool_call(&state, &params).await;

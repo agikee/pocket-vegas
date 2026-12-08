@@ -16,8 +16,8 @@ use pv_connector::private_record::{check_private_mode, home_dir};
 use pv_connector::profile::configure_delegate;
 use pv_connector::protected_chat::{protected_chat, run_internal_probe, run_internal_relay};
 use pv_connector::setup::{
-    SetupOptions, build_mcpb, discover_default_agent_file, ensure_device,
-    multiple_connections_error, print_mcp_config, setup_with_options,
+    SetupOptions, build_mcpb, discover_default_agent_file, ensure_device, format_connection_list,
+    list_paired_connections, multiple_connections_error, print_mcp_config, setup_with_options,
 };
 use pv_connector::updater::run_update;
 use pv_connector::wizards::{run_init_calendar, run_init_google_calendar, run_init_profile};
@@ -246,6 +246,9 @@ async fn run() -> Result<()> {
                    setup HOST ORIGIN AGENT_ID           Pair an agent and register your MCP host (codex, claude-code, claude-desktop, cursor, windsurf, vscode, gemini-cli, antigravity, generic)\n\
                    print-config HOST AGENT_ID           Print standard MCP JSON config for a paired local agent\n\
                    pair ORIGIN                          Pair a standalone credential file\n\
+                   list [--json]                        List paired local agent connections (non-secret metadata only)\n\
+                   next-action [--json] [practice|friend] [AGENT_FILE]\n\
+                                                        Show the single next readiness step for this connection\n\
                    doctor [--json] [AGENT_FILE]         Verify connectivity, permissions, MCP host, profile, calendar & sandbox\n\
                    init-profile [AGENT_FILE]            Interactive owner-only delegate profile wizard (mode 0600)\n\
                    init-calendar [AGENT_FILE]           Interactive CalDAV calendar availability wizard (mode 0600)\n\
@@ -282,6 +285,79 @@ async fn run() -> Result<()> {
                 }
             };
             println!("{}", serde_json::to_string_pretty(&out)?);
+            return Ok(());
+        }
+        "list" => {
+            let mut as_json = false;
+            for arg in args {
+                if arg == "--json" {
+                    as_json = true;
+                } else {
+                    return Err(ConnError::new("Use list [--json]"));
+                }
+            }
+            let items = list_paired_connections()?;
+            if as_json {
+                println!("{}", serde_json::to_string_pretty(&items)?);
+            } else {
+                println!("{}", format_connection_list(&items));
+            }
+            return Ok(());
+        }
+        "next-action" => {
+            let mut as_json = false;
+            let mut positional: Vec<&str> = Vec::new();
+            for arg in args {
+                if arg == "--json" {
+                    as_json = true;
+                } else if arg.starts_with('-') {
+                    return Err(ConnError::new(
+                        "Use next-action [--json] [practice|friend] [AGENT_FILE]",
+                    ));
+                } else {
+                    positional.push(arg.as_str());
+                }
+            }
+            if positional.len() > 2 {
+                return Err(ConnError::new(
+                    "Use next-action [--json] [practice|friend] [AGENT_FILE]",
+                ));
+            }
+            let goal = match positional.first().copied() {
+                None => "practice",
+                Some("practice") => "practice",
+                Some("friend") => "friend",
+                Some(other) => {
+                    return Err(ConnError::new(format!(
+                        "Unknown goal '{other}'. Use next-action [--json] [practice|friend] [AGENT_FILE]"
+                    )));
+                }
+            };
+            let file = resolve_unambiguous_agent_file(positional.get(1).copied())?;
+            let api = agent_api(&file)?;
+            let step = api.get(&format!("/connector/next-action/{goal}")).await?;
+            if as_json {
+                println!("{}", serde_json::to_string_pretty(&step)?);
+            } else {
+                let title = step
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Next action");
+                let detail = step.get("detail").and_then(Value::as_str).unwrap_or("");
+                println!("{title}");
+                if !detail.is_empty() {
+                    println!("{detail}");
+                }
+                if let Some(prompt) = step.get("prompt").and_then(Value::as_str) {
+                    println!("Try asking: {prompt}");
+                } else if let Some(href) = step.get("href").and_then(Value::as_str) {
+                    let label = step
+                        .get("label")
+                        .and_then(Value::as_str)
+                        .unwrap_or("Open in console");
+                    println!("Next step: {label} (#{href})");
+                }
+            }
             return Ok(());
         }
         "doctor" => {

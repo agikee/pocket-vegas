@@ -3449,3 +3449,313 @@ async fn local_stdio_mcp_prompts_list_get_and_validation() {
     drop(stdin);
     let _ = child.wait().await;
 }
+
+#[tokio::test]
+async fn local_stdio_mcp_resources_and_cli_list_next_action() {
+    let env = TestEnv::start(55652).await;
+    let mut owner = OwnerHttp::new(&env.origin);
+    owner.signup("Resource Local", "res_local").await;
+
+    let bin = env!("CARGO_BIN_EXE_pocketvegas");
+    let fake_home = env.dir.join("home-resources");
+    fs::create_dir_all(&fake_home).unwrap();
+
+    // 1. Empty `pocketvegas list` and `pocketvegas list --json`
+    let empty_json = tokio::process::Command::new(bin)
+        .args(["list", "--json"])
+        .env("HOME", &fake_home)
+        .env_remove("PV_AGENT_FILE")
+        .env_remove("XDG_CONFIG_HOME")
+        .output()
+        .await
+        .unwrap();
+    assert!(empty_json.status.success());
+    let empty_arr: Value = serde_json::from_slice(&empty_json.stdout).unwrap();
+    assert_eq!(empty_arr, json!([]));
+
+    let empty_human = tokio::process::Command::new(bin)
+        .args(["list"])
+        .env("HOME", &fake_home)
+        .env_remove("PV_AGENT_FILE")
+        .env_remove("XDG_CONFIG_HOME")
+        .output()
+        .await
+        .unwrap();
+    assert!(empty_human.status.success());
+    assert!(
+        String::from_utf8_lossy(&empty_human.stdout)
+            .contains("No paired PocketVegas connections found")
+    );
+
+    // 2. Pair a local cursor connector under ~/.config/pocketvegas/connections/<id>/agent.json
+    let ag = owner
+        .call(
+            "POST",
+            "/agents",
+            Some(json!({
+                "name": "Local Resource Cursor",
+                "host": "cursor",
+                "scopes": ["friends", "requests", "receipts"]
+            })),
+        )
+        .await;
+    let aid = ag["id"].as_str().unwrap().to_string();
+    let agent_file = fake_home
+        .join(".config/pocketvegas/connections")
+        .join(&aid)
+        .join("agent.json");
+    link_device(
+        &env.origin,
+        ag["pairingCode"].as_str().unwrap(),
+        &agent_file,
+        Some(&aid),
+        Some("cursor"),
+    )
+    .await
+    .unwrap();
+    let raw_creds: Value = serde_json::from_str(&fs::read_to_string(&agent_file).unwrap()).unwrap();
+    let secret_token = raw_creds["token"].as_str().unwrap().to_string();
+    assert!(!secret_token.is_empty());
+
+    // 3. Local stdio MCP resources/list and resources/read (all 4 URIs + read-only invariant + -32602)
+    let mut child = tokio::process::Command::new(bin)
+        .args(["host-mcp", agent_file.to_str().unwrap()])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+
+    async fn call_stdio(
+        stdin: &mut tokio::process::ChildStdin,
+        lines: &mut tokio::io::Lines<BufReader<tokio::process::ChildStdout>>,
+        id: i64,
+        method: &str,
+        params: Value,
+    ) -> Value {
+        let mut raw = serde_json::to_vec(&json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": method,
+            "params": params
+        }))
+        .unwrap();
+        raw.push(b'\n');
+        stdin.write_all(&raw).await.unwrap();
+        stdin.flush().await.unwrap();
+        let line = tokio::time::timeout(Duration::from_secs(15), lines.next_line())
+            .await
+            .expect("stdio MCP response timeout")
+            .unwrap()
+            .expect("stdio MCP EOF");
+        serde_json::from_str(&line).unwrap()
+    }
+
+    let init = call_stdio(
+        &mut stdin,
+        &mut lines,
+        1,
+        "initialize",
+        json!({ "protocolVersion": "2025-11-25" }),
+    )
+    .await;
+    assert_eq!(
+        init["result"]["capabilities"]["resources"],
+        json!({ "subscribe": false, "listChanged": false })
+    );
+
+    let listed = call_stdio(&mut stdin, &mut lines, 2, "resources/list", json!({})).await;
+    let resources = listed["result"]["resources"].as_array().unwrap();
+    assert_eq!(resources.len(), 4);
+    assert!(!serde_json::to_string(&listed).unwrap().contains('—'));
+
+    let priv_res = call_stdio(
+        &mut stdin,
+        &mut lines,
+        3,
+        "resources/read",
+        json!({ "uri": "pocketvegas://privacy/contract" }),
+    )
+    .await;
+    assert_eq!(
+        priv_res["result"]["contents"][0]["mimeType"],
+        "text/markdown"
+    );
+    assert!(
+        priv_res["result"]["contents"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("PocketVegas Privacy Contract")
+    );
+
+    let status_res = call_stdio(
+        &mut stdin,
+        &mut lines,
+        4,
+        "resources/read",
+        json!({ "uri": "pocketvegas://connection/status" }),
+    )
+    .await;
+    let status_json: Value = serde_json::from_str(
+        status_res["result"]["contents"][0]["text"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(status_json["id"], aid);
+    assert_eq!(status_json["host"], "cursor");
+    assert_eq!(status_json["connected"], true);
+    assert!(status_json["verifiedAt"].is_null());
+
+    // Confirm reading connection/status did NOT mutate verifiedAt
+    let agents = owner.call("GET", "/agents", None).await;
+    let saved = agents
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == aid)
+        .unwrap();
+    assert!(saved["verifiedAt"].is_null());
+
+    let prac_res = call_stdio(
+        &mut stdin,
+        &mut lines,
+        5,
+        "resources/read",
+        json!({ "uri": "pocketvegas://readiness/practice" }),
+    )
+    .await;
+    let prac_json: Value =
+        serde_json::from_str(prac_res["result"]["contents"][0]["text"].as_str().unwrap()).unwrap();
+    assert!(prac_json["title"].is_string());
+
+    let friend_res = call_stdio(
+        &mut stdin,
+        &mut lines,
+        6,
+        "resources/read",
+        json!({ "uri": "pocketvegas://readiness/friend" }),
+    )
+    .await;
+    let friend_json: Value = serde_json::from_str(
+        friend_res["result"]["contents"][0]["text"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(friend_json["title"].is_string());
+
+    let bad_uri = call_stdio(
+        &mut stdin,
+        &mut lines,
+        7,
+        "resources/read",
+        json!({ "uri": "pocketvegas://does-not-exist" }),
+    )
+    .await;
+    assert_eq!(bad_uri["error"]["code"], -32602);
+    assert_eq!(
+        bad_uri["error"]["message"],
+        "Unknown resource: pocketvegas://does-not-exist"
+    );
+
+    drop(stdin);
+    let _ = child.wait().await;
+
+    // 4. CLI `pocketvegas list --json` and `pocketvegas list` (zero secret token leakage)
+    let list_json = tokio::process::Command::new(bin)
+        .args(["list", "--json"])
+        .env("HOME", &fake_home)
+        .env_remove("PV_AGENT_FILE")
+        .env_remove("XDG_CONFIG_HOME")
+        .output()
+        .await
+        .unwrap();
+    assert!(list_json.status.success());
+    let list_stdout = String::from_utf8_lossy(&list_json.stdout);
+    let list_stderr = String::from_utf8_lossy(&list_json.stderr);
+    assert!(!list_stdout.contains(&secret_token));
+    assert!(!list_stderr.contains(&secret_token));
+    let items: Value = serde_json::from_str(&list_stdout).unwrap();
+    let arr = items.as_array().unwrap();
+    assert_eq!(arr.len(), 1);
+    assert_eq!(arr[0]["agentId"], aid);
+    assert_eq!(arr[0]["host"], "cursor");
+    assert_eq!(arr[0]["origin"], env.origin);
+    assert_eq!(arr[0]["path"], agent_file.display().to_string());
+    assert_eq!(arr[0]["isDefault"], true);
+    assert!(arr[0].get("token").is_none());
+
+    let list_human = tokio::process::Command::new(bin)
+        .args(["list"])
+        .env("HOME", &fake_home)
+        .env_remove("PV_AGENT_FILE")
+        .env_remove("XDG_CONFIG_HOME")
+        .output()
+        .await
+        .unwrap();
+    assert!(list_human.status.success());
+    let human_stdout = String::from_utf8_lossy(&list_human.stdout);
+    let human_stderr = String::from_utf8_lossy(&list_human.stderr);
+    assert!(human_stdout.contains(&aid));
+    assert!(human_stdout.contains("host=cursor"));
+    assert!(human_stdout.contains("[default]"));
+    assert!(!human_stdout.contains(&secret_token));
+    assert!(!human_stderr.contains(&secret_token));
+    assert!(!human_stdout.contains('—'));
+
+    // 5. CLI `pocketvegas next-action --json practice`, `next-action friend`, and invalid goal
+    let na_json = tokio::process::Command::new(bin)
+        .args(["next-action", "--json", "practice"])
+        .env("HOME", &fake_home)
+        .env_remove("PV_AGENT_FILE")
+        .env_remove("XDG_CONFIG_HOME")
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        na_json.status.success(),
+        "next-action --json failed: {}",
+        String::from_utf8_lossy(&na_json.stderr)
+    );
+    let na_stdout = String::from_utf8_lossy(&na_json.stdout);
+    let na_stderr = String::from_utf8_lossy(&na_json.stderr);
+    assert!(!na_stdout.contains(&secret_token));
+    assert!(!na_stderr.contains(&secret_token));
+    let na_val: Value = serde_json::from_str(&na_stdout).unwrap();
+    assert!(na_val["title"].is_string());
+    assert!(na_val["detail"].is_string());
+
+    let na_friend = tokio::process::Command::new(bin)
+        .args(["next-action", "friend"])
+        .env("HOME", &fake_home)
+        .env_remove("PV_AGENT_FILE")
+        .env_remove("XDG_CONFIG_HOME")
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        na_friend.status.success(),
+        "next-action friend failed: {}",
+        String::from_utf8_lossy(&na_friend.stderr)
+    );
+    let naf_stdout = String::from_utf8_lossy(&na_friend.stdout);
+    let naf_stderr = String::from_utf8_lossy(&na_friend.stderr);
+    assert!(!naf_stdout.trim().is_empty());
+    assert!(!naf_stdout.contains(&secret_token));
+    assert!(!naf_stderr.contains(&secret_token));
+    assert!(!naf_stdout.contains('—'));
+
+    let na_bad = tokio::process::Command::new(bin)
+        .args(["next-action", "bogus"])
+        .env("HOME", &fake_home)
+        .env_remove("PV_AGENT_FILE")
+        .env_remove("XDG_CONFIG_HOME")
+        .output()
+        .await
+        .unwrap();
+    assert!(!na_bad.status.success());
+    assert!(String::from_utf8_lossy(&na_bad.stderr).contains("Unknown goal 'bogus'"));
+}

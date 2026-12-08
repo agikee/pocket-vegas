@@ -7,6 +7,7 @@ pub mod permission_catalog;
 pub mod profile;
 pub mod prompts;
 pub mod readiness;
+pub mod resources;
 pub mod room_policy;
 pub mod types;
 

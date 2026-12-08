@@ -28,6 +28,8 @@ pub struct AgentCredentialsFile {
     #[serde(rename = "agentId")]
     pub agent_id: String,
     pub token: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
 }
 
 #[derive(Clone)]
@@ -199,10 +201,15 @@ pub async fn link_device(
             .ok_or_else(|| ConnError::new("Invalid pair response"))?
             .to_string();
 
+        let host = pair["agent"]["host"]
+            .as_str()
+            .or(expected_host)
+            .map(str::to_string);
         let record = AgentCredentialsFile {
             origin: origin.to_string(),
             agent_id: agent_id.clone(),
             token,
+            host,
         };
         let line = format!("{}\n", serde_json::to_string(&record)?);
         out.write_all(line.as_bytes())?;

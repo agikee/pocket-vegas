@@ -945,6 +945,32 @@ pub async fn pair(db: &Client, body: &Value) -> Result<Value> {
     }))
 }
 
+pub async fn connection_status_readonly(db: &Client, actor: &Actor) -> Result<Value> {
+    let a = actor
+        .agent
+        .as_ref()
+        .ok_or_else(|| Problem::forbidden("agent_required"))?;
+    let row = db
+        .query_one(
+            "SELECT o.handle, c.verified_at \
+             FROM pv.owners o \
+             LEFT JOIN pv.agent_checks c ON c.agent=$2 \
+             WHERE o.id=$1",
+            &[&actor.owner, &a.id],
+        )
+        .await
+        .map_err(map_db_err)?;
+    let verified_at: Option<DateTime<Utc>> = row.get("verified_at");
+    Ok(json!({
+        "id": a.id,
+        "name": a.name,
+        "host": a.host,
+        "handle": row.get::<_, String>("handle"),
+        "connected": true,
+        "verifiedAt": verified_at.map(|t| t.to_rfc3339()),
+    }))
+}
+
 pub async fn connection_status(db: &Client, actor: &Actor) -> Result<Value> {
     let a = actor
         .agent

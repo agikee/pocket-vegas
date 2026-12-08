@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::UNIX_EPOCH;
 
+use serde::Serialize;
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 use zip::write::SimpleFileOptions;
@@ -136,6 +137,150 @@ pub fn multiple_connections_error(paths: &[PathBuf]) -> ConnError {
         msg.push_str(&format!("\n  - {}", p.display()));
     }
     ConnError::new(msg)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListedConnection {
+    pub agent_id: String,
+    pub host: Option<String>,
+    pub origin: String,
+    pub path: String,
+    pub is_default: bool,
+}
+
+fn discover_connections_under_config_dir(config_dir: &Path) -> Vec<PathBuf> {
+    let connections_dir = config_dir.join("pocketvegas").join("connections");
+    let Ok(entries) = fs::read_dir(&connections_dir) else {
+        return Vec::new();
+    };
+    let mut ranked: Vec<(bool, u128, PathBuf)> = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path().join("agent.json");
+        if !path.is_file() {
+            continue;
+        }
+        let valid_readable = fs::metadata(&path)
+            .ok()
+            .is_some_and(|m| (m.permissions().mode() & 0o077) == 0)
+            && read_agent_credentials(&path).is_ok();
+        let mtime_ns = fs::metadata(&path)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_nanos());
+        ranked.push((valid_readable, mtime_ns, path));
+    }
+    ranked.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then_with(|| b.1.cmp(&a.1))
+            .then_with(|| a.2.cmp(&b.2))
+    });
+    ranked.into_iter().map(|(_, _, p)| p).collect()
+}
+
+pub fn list_paired_connections() -> Result<Vec<ListedConnection>> {
+    let home = home_dir()?;
+    let default_cfg = home.join(".config");
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    let mut push_unique = |p: PathBuf| {
+        if !candidates.contains(&p) {
+            candidates.push(p);
+        }
+    };
+
+    let env_override = std::env::var("PV_AGENT_FILE")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .map(|raw| {
+            let pb = PathBuf::from(raw);
+            if pb.is_absolute() {
+                pb
+            } else {
+                std::env::current_dir()
+                    .map(|cwd| cwd.join(&pb))
+                    .unwrap_or(pb)
+            }
+        });
+    if let Some(ref p) = env_override
+        && p.is_file()
+    {
+        push_unique(p.clone());
+    }
+
+    for p in discover_connection_files_in(&home) {
+        push_unique(p);
+    }
+    if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME")
+        && !xdg.is_empty()
+    {
+        let xdg_path = PathBuf::from(xdg);
+        if xdg_path != default_cfg {
+            for p in discover_connections_under_config_dir(&xdg_path) {
+                push_unique(p);
+            }
+            let xdg_legacy = xdg_path.join("pocketvegas").join("agent.json");
+            if xdg_legacy.is_file() {
+                push_unique(xdg_legacy);
+            }
+        }
+    }
+    let legacy = legacy_agent_file_in(&home);
+    if legacy.is_file() {
+        push_unique(legacy);
+    }
+
+    let mut valid_entries: Vec<(PathBuf, crate::client::AgentCredentialsFile)> = Vec::new();
+    for path in candidates {
+        if let Ok(creds) = read_agent_credentials(&path) {
+            valid_entries.push((path, creds));
+        }
+    }
+
+    let default_path: Option<PathBuf> = if let Some(p) = env_override {
+        Some(p)
+    } else if valid_entries.len() == 1 {
+        valid_entries.first().map(|(p, _)| p.clone())
+    } else {
+        let discovered = discover_default_agent_file_in(&home);
+        if discovered.all_connections.len() == 1 {
+            Some(discovered.selected)
+        } else {
+            None
+        }
+    };
+
+    let out = valid_entries
+        .into_iter()
+        .map(|(path, creds)| {
+            let is_default = default_path.as_deref() == Some(path.as_path());
+            ListedConnection {
+                agent_id: creds.agent_id,
+                host: creds.host,
+                origin: creds.origin,
+                path: path.display().to_string(),
+                is_default,
+            }
+        })
+        .collect();
+    Ok(out)
+}
+
+pub fn format_connection_list(items: &[ListedConnection]) -> String {
+    if items.is_empty() {
+        return "No paired PocketVegas connections found. Run `pocketvegas setup <HOST> <ORIGIN> <AGENT_ID>` to pair one.".to_string();
+    }
+    let mut lines = Vec::with_capacity(items.len() + 1);
+    lines.push(format!("Paired PocketVegas connections ({}):", items.len()));
+    for item in items {
+        let host = item.host.as_deref().unwrap_or("unknown");
+        let marker = if item.is_default { " [default]" } else { "" };
+        lines.push(format!(
+            "  {}  host={}  origin={}  path={}{}",
+            item.agent_id, host, item.origin, item.path, marker
+        ));
+    }
+    lines.join("\n")
 }
 
 fn read_existing(path: &Path) -> Result<Option<String>> {

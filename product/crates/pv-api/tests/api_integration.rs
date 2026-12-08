@@ -4388,3 +4388,180 @@ async fn hosted_mcp_prompts_list_get_and_validation() {
         assert_eq!(err["error"]["code"], -32602, "expected -32602: {err}");
     }
 }
+
+#[tokio::test]
+async fn hosted_mcp_resources_list_read_and_readonly_invariant() {
+    let env = TestEnv::start(55651, AppMode::Full, false, false).await;
+    let http = Client::builder().build().unwrap();
+
+    let mut owner = ApiClient::new(&env.origin, None);
+    owner.signup("Resource Owner", "resource_owner").await;
+    let ag = owner
+        .ok(
+            "POST",
+            "/agents",
+            Some(json!({
+                "name": "Resource Remote",
+                "host": "remote-mcp",
+                "scopes": ["friends", "requests", "receipts"]
+            })),
+        )
+        .await;
+    let aid = ag["id"].as_str().unwrap().to_string();
+    let tok = owner
+        .ok(
+            "POST",
+            &format!("/agents/{aid}/hosted"),
+            Some(json!({ "revision": 1 })),
+        )
+        .await["token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let mcp = |id: i64, method: &str, params: Value| {
+        let http = http.clone();
+        let url = format!("{}/mcp", env.origin);
+        let tok = tok.clone();
+        let method = method.to_string();
+        async move {
+            let resp = http
+                .post(url)
+                .header("Authorization", format!("Bearer {tok}"))
+                .header("Accept", "application/json")
+                .json(&json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "method": method,
+                    "params": params,
+                }))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(resp.status().as_u16(), 200);
+            resp.json::<Value>().await.unwrap()
+        }
+    };
+
+    // 1. initialize advertises resources capability alongside tools and prompts
+    let init = mcp(1, "initialize", json!({ "protocolVersion": "2025-11-25" })).await;
+    assert_eq!(
+        init["result"]["capabilities"]["resources"],
+        json!({ "subscribe": false, "listChanged": false })
+    );
+
+    // 2. resources/list returns all 4 read-only URIs with zero em-dashes
+    let listed = mcp(2, "resources/list", json!({})).await;
+    let resources = listed["result"]["resources"].as_array().unwrap();
+    assert_eq!(resources.len(), 4);
+    let uris: Vec<&str> = resources
+        .iter()
+        .map(|r| r["uri"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        uris,
+        vec![
+            "pocketvegas://privacy/contract",
+            "pocketvegas://connection/status",
+            "pocketvegas://readiness/practice",
+            "pocketvegas://readiness/friend",
+        ]
+    );
+    assert!(!serde_json::to_string(&listed).unwrap().contains('—'));
+
+    // 3. resources/read privacy contract
+    let priv_res = mcp(
+        3,
+        "resources/read",
+        json!({ "uri": "pocketvegas://privacy/contract" }),
+    )
+    .await;
+    let priv_c = &priv_res["result"]["contents"][0];
+    assert_eq!(priv_c["uri"], "pocketvegas://privacy/contract");
+    assert_eq!(priv_c["mimeType"], "text/markdown");
+    let priv_md = priv_c["text"].as_str().unwrap();
+    assert!(priv_md.contains("PocketVegas Privacy Contract"));
+    assert!(!priv_md.contains('—'));
+
+    // 4. resources/read connection/status MUST be strictly read-only (never sets verifiedAt!)
+    let status_res = mcp(
+        4,
+        "resources/read",
+        json!({ "uri": "pocketvegas://connection/status" }),
+    )
+    .await;
+    let status_c = &status_res["result"]["contents"][0];
+    assert_eq!(status_c["uri"], "pocketvegas://connection/status");
+    assert_eq!(status_c["mimeType"], "application/json");
+    let status_json: Value = serde_json::from_str(status_c["text"].as_str().unwrap()).unwrap();
+    assert_eq!(status_json["id"], aid);
+    assert_eq!(status_json["host"], "remote-mcp");
+    assert_eq!(status_json["connected"], true);
+    assert!(status_json["verifiedAt"].is_null());
+
+    let owner_agents = owner.ok("GET", "/agents", None).await;
+    let saved_agent = owner_agents
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == aid)
+        .unwrap();
+    assert!(
+        saved_agent["verifiedAt"].is_null(),
+        "reading pocketvegas://connection/status must not mutate verifiedAt"
+    );
+
+    // 5. resources/read readiness/practice and readiness/friend
+    let prac_res = mcp(
+        5,
+        "resources/read",
+        json!({ "uri": "pocketvegas://readiness/practice" }),
+    )
+    .await;
+    let prac_json: Value =
+        serde_json::from_str(prac_res["result"]["contents"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(prac_json["title"], "Try a practice decision");
+    assert_eq!(
+        prac_json["prompt"],
+        "Pick a dinner spot with the practice agent."
+    );
+
+    let friend_res = mcp(
+        6,
+        "resources/read",
+        json!({ "uri": "pocketvegas://readiness/friend" }),
+    )
+    .await;
+    let friend_json: Value = serde_json::from_str(
+        friend_res["result"]["contents"][0]["text"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(friend_json["title"], "Connect with a friend");
+    assert_eq!(friend_json["href"], "friends");
+
+    // 6. Invalid/unknown URIs return JSON-RPC -32602
+    let unknown = mcp(7, "resources/read", json!({ "uri": "pocketvegas://nope" })).await;
+    assert_eq!(unknown["error"]["code"], -32602);
+    assert_eq!(
+        unknown["error"]["message"],
+        "Unknown resource: pocketvegas://nope"
+    );
+
+    for (req_id, bad) in [
+        (8, json!({})),
+        (9, json!({ "uri": "" })),
+        (
+            10,
+            json!({ "uri": "pocketvegas://privacy/contract", "extra": true }),
+        ),
+        (
+            11,
+            json!({ "uri": format!("pocketvegas://{}", "x".repeat(257)) }),
+        ),
+    ] {
+        let err = mcp(req_id, "resources/read", bad).await;
+        assert_eq!(err["error"]["code"], -32602, "expected -32602: {err}");
+    }
+}

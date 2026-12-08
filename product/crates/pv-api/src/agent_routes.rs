@@ -8,7 +8,8 @@ use tokio_postgres::Client;
 
 use crate::delegate_profiles::{friend_profile, profile_handoff};
 use crate::directory::{
-    agent_next_action, connection_status, delegation, find_person, friends, resolve_friend,
+    agent_next_action, connection_status, connection_status_readonly, delegation, find_person,
+    friends, resolve_friend,
 };
 use crate::meetings::meetings;
 use crate::requests::requests;
@@ -33,6 +34,9 @@ pub async fn agent_route(
     }
     if path == "/connector/status" && method == "GET" {
         return connection_status(db, actor).await;
+    }
+    if path == "/connector/status-readonly" && method == "GET" {
+        return connection_status_readonly(db, actor).await;
     }
     if path == "/connector/delegation" && method == "GET" {
         return delegation(db, actor).await;

@@ -555,7 +555,8 @@ pub async fn handle_hosted_mcp(
                         "protocolVersion": proto,
                         "capabilities": {
                             "tools": { "listChanged": false },
-                            "prompts": { "listChanged": false }
+                            "prompts": { "listChanged": false },
+                            "resources": { "subscribe": false, "listChanged": false }
                         },
                         "serverInfo": { "name": "pocketvegas", "version": "1.0.0" }
                     }
@@ -599,6 +600,84 @@ pub async fn handle_hosted_mcp(
                     "error": { "code": -32602, "message": message }
                 })),
             ),
+        },
+        "resources/list" => (
+            200,
+            Some(json!({
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": { "resources": pv_core::resources::list_resources() }
+            })),
+        ),
+        "resources/read" => match pv_core::resources::parse_resource_uri(&params) {
+            Err(message) => (
+                200,
+                Some(json!({
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "error": { "code": -32602, "message": message }
+                })),
+            ),
+            Ok(kind) => {
+                use pv_core::resources::{
+                    ResourceKind, privacy_contract_markdown, resource_contents,
+                };
+                let empty = json!({});
+                let text_res: Result<String> = match kind {
+                    ResourceKind::PrivacyContract => Ok(privacy_contract_markdown().to_string()),
+                    ResourceKind::ConnectionStatus => agent_route(
+                        db,
+                        actor,
+                        "GET",
+                        "/connector/status-readonly",
+                        &empty,
+                        timing,
+                        notice,
+                    )
+                    .await
+                    .map(|v| serde_json::to_string(&v).unwrap_or_default()),
+                    ResourceKind::ReadinessPractice => agent_route(
+                        db,
+                        actor,
+                        "GET",
+                        "/connector/next-action/practice",
+                        &empty,
+                        timing,
+                        notice,
+                    )
+                    .await
+                    .map(|v| serde_json::to_string(&v).unwrap_or_default()),
+                    ResourceKind::ReadinessFriend => agent_route(
+                        db,
+                        actor,
+                        "GET",
+                        "/connector/next-action/friend",
+                        &empty,
+                        timing,
+                        notice,
+                    )
+                    .await
+                    .map(|v| serde_json::to_string(&v).unwrap_or_default()),
+                };
+                match text_res {
+                    Ok(text) => (
+                        200,
+                        Some(json!({
+                            "jsonrpc": "2.0",
+                            "id": req_id,
+                            "result": resource_contents(kind, text)
+                        })),
+                    ),
+                    Err(err) => (
+                        200,
+                        Some(json!({
+                            "jsonrpc": "2.0",
+                            "id": req_id,
+                            "error": { "code": -32603, "message": err.code }
+                        })),
+                    ),
+                }
+            }
         },
         "tools/call" => {
             let tool_name = params.get("name").and_then(Value::as_str).unwrap_or("");
