@@ -13,7 +13,7 @@ use zip::{CompressionMethod, DateTime as ZipDateTime, ZipWriter};
 
 use crate::chat_identity::CONVERSATION_TOOLS;
 use crate::client::{ApiClient, agent_api, link_device, read_agent_credentials, validate_origin};
-use crate::daemon::install_daemon;
+use crate::daemon::{install_daemon, uninstall_daemon_by_id, unit_file_path};
 use crate::error::{ConnError, Result};
 use crate::meetings::{MeetingHost, detect_local_timezone};
 use crate::private_record::{append_extension_path, ensure_private_dir, home_dir};
@@ -38,12 +38,15 @@ pub struct ConnectionPaths {
     pub program: PathBuf,
 }
 
-pub fn connection_paths(id: &str) -> Result<ConnectionPaths> {
-    let valid = id.len() == 36
+pub fn is_valid_agent_uuid(id: &str) -> bool {
+    id.len() == 36
         && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
         && id == id.to_ascii_lowercase()
-        && Uuid::parse_str(id).is_ok();
-    if !valid {
+        && Uuid::parse_str(id).is_ok()
+}
+
+pub fn connection_paths(id: &str) -> Result<ConnectionPaths> {
+    if !is_valid_agent_uuid(id) {
         return Err(ConnError::new("Invalid agent ID"));
     }
     let dir = home_dir()?
@@ -1156,6 +1159,672 @@ pub fn build_mcpb(binary_path: &Path, output_dir: &Path) -> Result<()> {
     Ok(())
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+pub struct UnlinkOptions {
+    pub dry_run: bool,
+    pub keep_host_config: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnlinkReport {
+    pub dry_run: bool,
+    pub agent_id: String,
+    pub host: Option<String>,
+    pub server_name: String,
+    pub removed_paths: Vec<String>,
+    pub host_config_updated: Vec<String>,
+    pub daemon_removed: bool,
+    pub notes: Vec<String>,
+}
+
+fn server_name_for_id(id: &str) -> String {
+    format!("pocketvegas-{}", &id[..id.len().min(12)])
+}
+
+/// Returns `Some((connection_dir, uuid))` ONLY when `agent_file` is in the canonical
+/// `<...>/pocketvegas/connections/<lowercase-uuid>/agent.json` layout.
+fn canonical_connection_dir(agent_file: &Path) -> Option<(PathBuf, String)> {
+    if agent_file.file_name().and_then(|n| n.to_str()) != Some("agent.json") {
+        return None;
+    }
+    let dir = agent_file.parent()?;
+    let id_str = dir.file_name()?.to_str()?;
+    if !is_valid_agent_uuid(id_str) {
+        return None;
+    }
+    let connections = dir.parent()?;
+    if connections.file_name().and_then(|n| n.to_str()) != Some("connections") {
+        return None;
+    }
+    let pv_root = connections.parent()?;
+    if pv_root.file_name().and_then(|n| n.to_str()) != Some("pocketvegas") {
+        return None;
+    }
+    Some((dir.to_path_buf(), id_str.to_string()))
+}
+
+fn command_on_path(bin: &str) -> bool {
+    let Some(path_var) = std::env::var_os("PATH") else {
+        return false;
+    };
+    for dir in std::env::split_paths(&path_var) {
+        let candidate = dir.join(bin);
+        if candidate.is_file()
+            && let Ok(meta) = fs::metadata(&candidate)
+            && (meta.permissions().mode() & 0o111) != 0
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn json_config_has_server(path: &Path, top_key: &str, name: &str) -> bool {
+    if !path.is_file() {
+        return false;
+    }
+    let Ok(raw) = fs::read_to_string(path) else {
+        return false;
+    };
+    let Ok(root) = serde_json::from_str::<Value>(&raw) else {
+        return false;
+    };
+    root.get(top_key)
+        .and_then(Value::as_object)
+        .is_some_and(|servers| servers.contains_key(name))
+}
+
+fn remove_json_server(
+    path: &Path,
+    top_key: &str,
+    name: &str,
+    dry_run: bool,
+    host_updated: &mut Vec<String>,
+) -> Result<bool> {
+    if !json_config_has_server(path, top_key, name) {
+        return Ok(false);
+    }
+    if !dry_run {
+        edit_config(path, |config| {
+            if let Some(servers) = config.get_mut(top_key).and_then(Value::as_object_mut) {
+                servers.remove(name);
+            }
+            Ok(())
+        })?;
+    }
+    let display = path.display().to_string();
+    if !host_updated.contains(&display) {
+        host_updated.push(display);
+    }
+    Ok(true)
+}
+
+fn claude_settings_path_for(home: &Path) -> PathBuf {
+    let claude_dir = std::env::var("CLAUDE_CONFIG_DIR")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".claude"));
+    claude_dir.join("settings.json")
+}
+
+fn filter_claude_pretool_groups(
+    existing: &[Value],
+    name: &str,
+    quoted_file: &str,
+) -> (Vec<Value>, bool) {
+    let matcher_prefix = format!("^mcp__{name}__(");
+    let mut kept_groups = Vec::with_capacity(existing.len());
+    let mut changed = false;
+
+    for group in existing {
+        let group_matcher = group.get("matcher").and_then(Value::as_str).unwrap_or("");
+        let matches_server = group_matcher.starts_with(&matcher_prefix);
+
+        let Some(arr) = group.get("hooks").and_then(Value::as_array) else {
+            if matches_server {
+                changed = true;
+            } else {
+                kept_groups.push(group.clone());
+            }
+            continue;
+        };
+
+        let mut kept_hooks = Vec::with_capacity(arr.len());
+        let mut group_changed = false;
+        for hook in arr {
+            let is_cmd = hook.get("type").and_then(Value::as_str) == Some("command");
+            let cmd = hook.get("command").and_then(Value::as_str).unwrap_or("");
+            let is_target_hook = is_cmd
+                && cmd.contains("claude-pretool")
+                && (matches_server || cmd.contains(quoted_file));
+            if is_target_hook {
+                group_changed = true;
+            } else {
+                kept_hooks.push(hook.clone());
+            }
+        }
+
+        if group_changed {
+            changed = true;
+            if !kept_hooks.is_empty() {
+                let mut updated = group.clone();
+                if let Some(m) = updated.as_object_mut() {
+                    m.insert("hooks".into(), Value::Array(kept_hooks));
+                }
+                kept_groups.push(updated);
+            }
+        } else {
+            kept_groups.push(group.clone());
+        }
+    }
+
+    (kept_groups, changed)
+}
+
+fn remove_claude_binding_in(
+    settings_path: &Path,
+    name: &str,
+    file: &Path,
+    dry_run: bool,
+    host_updated: &mut Vec<String>,
+) -> Result<bool> {
+    if !settings_path.is_file() {
+        return Ok(false);
+    }
+    let Ok(raw) = fs::read_to_string(settings_path) else {
+        return Ok(false);
+    };
+    let Ok(root) = serde_json::from_str::<Value>(&raw) else {
+        return Ok(false);
+    };
+    let Some(existing) = root
+        .get("hooks")
+        .and_then(Value::as_object)
+        .and_then(|h| h.get("PreToolUse"))
+        .and_then(Value::as_array)
+    else {
+        return Ok(false);
+    };
+
+    let quoted_file = shell_quote(&file.to_string_lossy());
+    let (_, would_change) = filter_claude_pretool_groups(existing, name, &quoted_file);
+    if !would_change {
+        return Ok(false);
+    }
+
+    if !dry_run {
+        edit_config(settings_path, |settings| {
+            if let Some(hooks_obj) = settings.get_mut("hooks").and_then(Value::as_object_mut)
+                && let Some(cur) = hooks_obj.get("PreToolUse").and_then(Value::as_array)
+            {
+                let (next_groups, changed) = filter_claude_pretool_groups(cur, name, &quoted_file);
+                if changed {
+                    hooks_obj.insert("PreToolUse".into(), Value::Array(next_groups));
+                }
+            }
+            Ok(())
+        })?;
+    }
+
+    let display = settings_path.display().to_string();
+    if !host_updated.contains(&display) {
+        host_updated.push(display);
+    }
+    Ok(true)
+}
+
+fn vscode_config_path_for(home: &Path) -> PathBuf {
+    if cfg!(target_os = "macos") {
+        home.join("Library")
+            .join("Application Support")
+            .join("Code")
+            .join("User")
+            .join("mcp.json")
+    } else {
+        home.join(".config")
+            .join("Code")
+            .join("User")
+            .join("mcp.json")
+    }
+}
+
+fn claude_desktop_config_path_for(home: &Path) -> PathBuf {
+    if cfg!(target_os = "macos") {
+        home.join("Library")
+            .join("Application Support")
+            .join("Claude")
+            .join("claude_desktop_config.json")
+    } else {
+        home.join(".config")
+            .join("Claude")
+            .join("claude_desktop_config.json")
+    }
+}
+
+fn deregister_host_in(
+    home: &Path,
+    host: Option<&str>,
+    name: &str,
+    file: &Path,
+    dry_run: bool,
+    host_updated: &mut Vec<String>,
+    notes: &mut Vec<String>,
+) -> Result<()> {
+    let cursor_path = home.join(".cursor").join("mcp.json");
+    let windsurf_path = home
+        .join(".codeium")
+        .join("windsurf")
+        .join("mcp_config.json");
+    let vscode_path = vscode_config_path_for(home);
+    let gemini_path = home.join(".gemini").join("settings.json");
+    let desktop_path = claude_desktop_config_path_for(home);
+    let agy_fallback_path = home.join(".gemini").join("config").join("mcp_config.json");
+    let claude_settings = claude_settings_path_for(home);
+
+    match host {
+        Some("cursor") => {
+            remove_json_server(&cursor_path, "mcpServers", name, dry_run, host_updated)?;
+        }
+        Some("windsurf") => {
+            remove_json_server(&windsurf_path, "mcpServers", name, dry_run, host_updated)?;
+        }
+        Some("vscode") => {
+            remove_json_server(&vscode_path, "servers", name, dry_run, host_updated)?;
+        }
+        Some("gemini-cli") => {
+            remove_json_server(&gemini_path, "mcpServers", name, dry_run, host_updated)?;
+        }
+        Some("claude-desktop") => {
+            remove_json_server(&desktop_path, "mcpServers", name, dry_run, host_updated)?;
+        }
+        Some("antigravity") => {
+            let mut cli_removed = false;
+            if dry_run {
+                if command_on_path("agy") {
+                    host_updated.push(format!("agy mcp remove {name}"));
+                    cli_removed = true;
+                }
+            } else {
+                match Command::new("agy").args(["mcp", "remove", name]).output() {
+                    Ok(out) if out.status.success() => {
+                        host_updated.push(format!("agy mcp remove {name}"));
+                        cli_removed = true;
+                    }
+                    Ok(_) => {
+                        notes.push(format!(
+                            "Antigravity CLI did not remove {name} (it may already be absent)."
+                        ));
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => {
+                        notes.push(format!("Antigravity CLI removal failed: {e}"));
+                    }
+                }
+            }
+            let json_removed = remove_json_server(
+                &agy_fallback_path,
+                "mcpServers",
+                name,
+                dry_run,
+                host_updated,
+            )?;
+            if !cli_removed && !json_removed && !command_on_path("agy") {
+                notes.push(format!(
+                    "Antigravity CLI (agy) was not found on PATH and no entry for {name} was found in {}.",
+                    agy_fallback_path.display()
+                ));
+            }
+        }
+        Some("claude-code") => {
+            remove_claude_binding_in(&claude_settings, name, file, dry_run, host_updated)?;
+            if dry_run {
+                if command_on_path("claude") {
+                    host_updated.push(format!("claude mcp remove --scope user {name}"));
+                } else {
+                    notes.push(format!(
+                        "Claude Code CLI (claude) was not found on PATH; remove {name} in Claude Code if still registered."
+                    ));
+                }
+            } else {
+                match Command::new("claude")
+                    .args(["mcp", "remove", "--scope", "user", name])
+                    .output()
+                {
+                    Ok(out) if out.status.success() => {
+                        host_updated.push(format!("claude mcp remove --scope user {name}"));
+                    }
+                    Ok(_) => {
+                        notes.push(format!(
+                            "Claude Code CLI did not remove {name} (it may already be absent)."
+                        ));
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        notes.push(format!(
+                            "Claude Code CLI (claude) was not found on PATH; remove {name} in Claude Code if still registered."
+                        ));
+                    }
+                    Err(e) => {
+                        notes.push(format!("Claude Code CLI removal failed: {e}"));
+                    }
+                }
+            }
+        }
+        Some("codex") => {
+            if dry_run {
+                if command_on_path("codex") {
+                    host_updated.push(format!("codex mcp remove {name}"));
+                } else {
+                    notes.push(format!(
+                        "Codex CLI (codex) was not found on PATH; remove {name} in Codex if still registered."
+                    ));
+                }
+            } else {
+                match Command::new("codex").args(["mcp", "remove", name]).output() {
+                    Ok(out) if out.status.success() => {
+                        host_updated.push(format!("codex mcp remove {name}"));
+                    }
+                    Ok(_) => {
+                        notes.push(format!(
+                            "Codex CLI did not remove {name} (it may already be absent)."
+                        ));
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        notes.push(format!(
+                            "Codex CLI (codex) was not found on PATH; remove {name} in Codex if still registered."
+                        ));
+                    }
+                    Err(e) => {
+                        notes.push(format!("Codex CLI removal failed: {e}"));
+                    }
+                }
+            }
+        }
+        Some("generic") => {}
+        _ => {
+            // Host metadata absent (e.g. legacy agent.json): check known JSON configs only for exact server name.
+            remove_json_server(&cursor_path, "mcpServers", name, dry_run, host_updated)?;
+            remove_json_server(&windsurf_path, "mcpServers", name, dry_run, host_updated)?;
+            remove_json_server(&vscode_path, "servers", name, dry_run, host_updated)?;
+            remove_json_server(&gemini_path, "mcpServers", name, dry_run, host_updated)?;
+            remove_json_server(&desktop_path, "mcpServers", name, dry_run, host_updated)?;
+            remove_json_server(
+                &agy_fallback_path,
+                "mcpServers",
+                name,
+                dry_run,
+                host_updated,
+            )?;
+            remove_claude_binding_in(&claude_settings, name, file, dry_run, host_updated)?;
+        }
+    }
+    Ok(())
+}
+
+fn best_effort_non_secret_meta(path: &Path) -> (Option<String>, Option<String>) {
+    let Ok(raw) = fs::read_to_string(path) else {
+        return (None, None);
+    };
+    let Ok(val) = serde_json::from_str::<Value>(&raw) else {
+        return (None, None);
+    };
+    let aid = val
+        .get("agentId")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let host = val
+        .get("host")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    (aid, host)
+}
+
+fn resolve_unlink_target(
+    target: Option<&str>,
+) -> Result<(PathBuf, Option<PathBuf>, Option<String>)> {
+    let home = home_dir()?;
+
+    if let Some(arg) = target {
+        if is_valid_agent_uuid(arg) {
+            if let Ok(listed) = list_paired_connections()
+                && let Some(found) = listed.into_iter().find(|c| c.agent_id == arg)
+            {
+                let file = PathBuf::from(found.path);
+                let conn_dir = canonical_connection_dir(&file).map(|(d, _)| d);
+                return Ok((file, conn_dir, Some(arg.to_string())));
+            }
+            let loc = connection_paths(arg)?;
+            if loc.dir.is_dir() || loc.file.exists() {
+                return Ok((loc.file, Some(loc.dir), Some(arg.to_string())));
+            }
+            if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME")
+                && !xdg.is_empty()
+            {
+                let xdg_dir = PathBuf::from(xdg)
+                    .join("pocketvegas")
+                    .join("connections")
+                    .join(arg);
+                let xdg_file = xdg_dir.join("agent.json");
+                if xdg_dir.is_dir() || xdg_file.exists() {
+                    return Ok((xdg_file, Some(xdg_dir), Some(arg.to_string())));
+                }
+            }
+            return Err(ConnError::new(format!(
+                "No paired connection found for agent ID {arg}"
+            )));
+        }
+
+        let pb = PathBuf::from(arg);
+        let file = if pb.is_absolute() {
+            pb
+        } else {
+            std::env::current_dir()?.join(pb)
+        };
+        if !file.exists() {
+            return Err(ConnError::new(format!(
+                "Connection file not found: {}",
+                file.display()
+            )));
+        }
+        if file.is_dir() {
+            return Err(ConnError::new(format!(
+                "Expected a connection file path, not a directory: {}",
+                file.display()
+            )));
+        }
+        let canonical = canonical_connection_dir(&file);
+        let conn_dir = canonical.as_ref().map(|(d, _)| d.clone());
+        let fallback_id = canonical.map(|(_, id)| id);
+        return Ok((file, conn_dir, fallback_id));
+    }
+
+    if let Ok(env_file) = std::env::var("PV_AGENT_FILE")
+        && !env_file.is_empty()
+    {
+        let pb = PathBuf::from(&env_file);
+        let file = if pb.is_absolute() {
+            pb
+        } else {
+            std::env::current_dir()?.join(pb)
+        };
+        if !file.exists() {
+            return Err(ConnError::new(format!(
+                "Connection file not found: {}",
+                file.display()
+            )));
+        }
+        let canonical = canonical_connection_dir(&file);
+        return Ok((
+            file,
+            canonical.as_ref().map(|(d, _)| d.clone()),
+            canonical.map(|(_, id)| id),
+        ));
+    }
+
+    let discovered = discover_default_agent_file_in(&home);
+    if discovered.all_connections.len() > 1 {
+        return Err(multiple_connections_error(&discovered.all_connections));
+    }
+    if discovered.all_connections.is_empty() || !discovered.selected.exists() {
+        return Err(ConnError::new(
+            "No paired PocketVegas connections found. Specify an AGENT_ID or AGENT_FILE if stored elsewhere.",
+        ));
+    }
+    let file = discovered.selected;
+    let canonical = canonical_connection_dir(&file);
+    Ok((
+        file,
+        canonical.as_ref().map(|(d, _)| d.clone()),
+        canonical.map(|(_, id)| id),
+    ))
+}
+
+pub fn unlink_connection(target: Option<&str>, opts: UnlinkOptions) -> Result<UnlinkReport> {
+    let home = home_dir()?;
+    let (agent_file, connection_dir, fallback_id) = resolve_unlink_target(target)?;
+    let mut notes: Vec<String> = Vec::new();
+
+    let (agent_id, host) = match read_agent_credentials(&agent_file) {
+        Ok(creds) => (creds.agent_id, creds.host),
+        Err(_) => {
+            let (meta_id, meta_host) = best_effort_non_secret_meta(&agent_file);
+            let resolved_id = meta_id.or(fallback_id).ok_or_else(|| {
+                ConnError::new(format!(
+                    "Could not read agent ID from {}; pass an explicit agent UUID or check permissions.",
+                    agent_file.display()
+                ))
+            })?;
+            notes.push(
+                "Credential file could not be read with standard checks; proceeding with local cleanup."
+                    .to_string(),
+            );
+            (resolved_id, meta_host)
+        }
+    };
+
+    let server_name = server_name_for_id(&agent_id);
+    let mut host_config_updated: Vec<String> = Vec::new();
+    let mut removed_paths: Vec<String> = Vec::new();
+
+    if !opts.keep_host_config {
+        deregister_host_in(
+            &home,
+            host.as_deref(),
+            &server_name,
+            &agent_file,
+            opts.dry_run,
+            &mut host_config_updated,
+            &mut notes,
+        )?;
+    }
+
+    let unit_path = unit_file_path(&agent_id)?;
+    let daemon_removed = if unit_path.exists() {
+        if opts.dry_run {
+            true
+        } else {
+            let out = uninstall_daemon_by_id(&agent_id)?;
+            out.get("removed").and_then(Value::as_bool).unwrap_or(true)
+        }
+    } else {
+        false
+    };
+    if daemon_removed {
+        removed_paths.push(unit_path.display().to_string());
+    }
+
+    if let Some(dir) = connection_dir {
+        if dir.exists() {
+            if !opts.dry_run {
+                fs::remove_dir_all(&dir)?;
+            }
+            removed_paths.push(dir.display().to_string());
+        }
+    } else if agent_file.exists() {
+        if !opts.dry_run {
+            fs::remove_file(&agent_file)?;
+        }
+        removed_paths.push(agent_file.display().to_string());
+    }
+
+    Ok(UnlinkReport {
+        dry_run: opts.dry_run,
+        agent_id,
+        host,
+        server_name,
+        removed_paths,
+        host_config_updated,
+        daemon_removed,
+        notes,
+    })
+}
+
+pub fn format_unlink_report(report: &UnlinkReport) -> String {
+    let mut lines = Vec::new();
+    if report.dry_run {
+        lines.push(format!(
+            "Dry run: would unlink PocketVegas agent {} ({})",
+            report.agent_id, report.server_name
+        ));
+    } else {
+        lines.push(format!(
+            "Unlinked PocketVegas agent {} ({})",
+            report.agent_id, report.server_name
+        ));
+    }
+    lines.push(format!(
+        "Host: {}",
+        report.host.as_deref().unwrap_or("unknown")
+    ));
+    let paths_label = if report.dry_run {
+        "Local paths to remove"
+    } else {
+        "Removed local paths"
+    };
+    if report.removed_paths.is_empty() {
+        lines.push(format!("{paths_label}: none"));
+    } else {
+        lines.push(format!("{paths_label}:"));
+        for p in &report.removed_paths {
+            lines.push(format!("  - {p}"));
+        }
+    }
+    let host_label = if report.dry_run {
+        "Host config updates planned"
+    } else {
+        "Host config updated"
+    };
+    if report.host_config_updated.is_empty() {
+        lines.push(format!("{host_label}: none"));
+    } else {
+        lines.push(format!("{host_label}:"));
+        for h in &report.host_config_updated {
+            lines.push(format!("  - {h}"));
+        }
+    }
+    let daemon_text = if report.daemon_removed {
+        if report.dry_run {
+            "would remove"
+        } else {
+            "removed"
+        }
+    } else {
+        "not installed"
+    };
+    lines.push(format!("Background daemon: {daemon_text}"));
+    for note in &report.notes {
+        lines.push(format!("Note: {note}"));
+    }
+    lines.push(
+        "Tip: If this agent still appears in your PocketVegas Owner Console, revoke or disconnect it under Agents to invalidate its server-side credential."
+            .to_string(),
+    );
+    lines.join("\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1211,5 +1880,207 @@ mod tests {
         assert_eq!(two.all_connections, vec![conn1, conn2]);
 
         let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn json_host_deregistration_preserves_siblings_and_never_creates_missing_files() {
+        let home = std::env::temp_dir().join(format!("pv-dereg-{}", Uuid::new_v4()));
+        fs::create_dir_all(&home).unwrap();
+        let target_id = "aaaaaaaa-1111-4222-8333-bbbbbbbbbbbb";
+        let name = server_name_for_id(target_id);
+        let dummy_file = home
+            .join(".config/pocketvegas/connections")
+            .join(target_id)
+            .join("agent.json");
+
+        // Missing config files must NOT be created
+        for host in [
+            "cursor",
+            "windsurf",
+            "vscode",
+            "gemini-cli",
+            "claude-desktop",
+        ] {
+            let mut updated = Vec::new();
+            let mut notes = Vec::new();
+            deregister_host_in(
+                &home,
+                Some(host),
+                &name,
+                &dummy_file,
+                false,
+                &mut updated,
+                &mut notes,
+            )
+            .unwrap();
+            assert!(
+                updated.is_empty(),
+                "host {host} should not touch missing file"
+            );
+        }
+        assert!(!home.join(".cursor/mcp.json").exists());
+        assert!(!home.join(".codeium/windsurf/mcp_config.json").exists());
+        assert!(!vscode_config_path_for(&home).exists());
+        assert!(!home.join(".gemini/settings.json").exists());
+
+        // Populate cursor, windsurf, vscode, gemini-cli, and antigravity fallback with sibling servers
+        let cases: Vec<(&str, PathBuf, &str)> = vec![
+            ("cursor", home.join(".cursor/mcp.json"), "mcpServers"),
+            (
+                "windsurf",
+                home.join(".codeium/windsurf/mcp_config.json"),
+                "mcpServers",
+            ),
+            ("vscode", vscode_config_path_for(&home), "servers"),
+            (
+                "gemini-cli",
+                home.join(".gemini/settings.json"),
+                "mcpServers",
+            ),
+            (
+                "antigravity",
+                home.join(".gemini/config/mcp_config.json"),
+                "mcpServers",
+            ),
+        ];
+
+        for (host, path, top_key) in &cases {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let initial = json!({
+                top_key.to_string(): {
+                    name.clone(): { "command": "/bin/pv", "args": ["host-mcp"] },
+                    "other-server": { "command": "/bin/other", "args": [] }
+                },
+                "theme": "dark"
+            });
+            fs::write(path, serde_json::to_string_pretty(&initial).unwrap()).unwrap();
+
+            // Dry run reports path without modifying disk
+            let mut dry_updated = Vec::new();
+            remove_json_server(path, top_key, &name, true, &mut dry_updated).unwrap();
+            assert_eq!(dry_updated, vec![path.display().to_string()]);
+            let still_present: Value =
+                serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+            assert!(still_present[top_key].get(&name).is_some());
+
+            // Real removal removes ONLY our server and preserves sibling + unrelated keys
+            let mut real_updated = Vec::new();
+            let mut real_notes = Vec::new();
+            if *host == "antigravity" {
+                remove_json_server(path, top_key, &name, false, &mut real_updated).unwrap();
+            } else {
+                deregister_host_in(
+                    &home,
+                    Some(host),
+                    &name,
+                    &dummy_file,
+                    false,
+                    &mut real_updated,
+                    &mut real_notes,
+                )
+                .unwrap();
+            }
+            assert_eq!(real_updated, vec![path.display().to_string()]);
+            let after: Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+            assert!(
+                after[top_key].get(&name).is_none(),
+                "{host} entry not removed"
+            );
+            assert!(
+                after[top_key].get("other-server").is_some(),
+                "{host} sibling server lost"
+            );
+            assert_eq!(after["theme"], "dark");
+        }
+
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn claude_code_pretool_hook_removal_preserves_unrelated_and_sibling_hooks() {
+        let home = std::env::temp_dir().join(format!("pv-claude-{}", Uuid::new_v4()));
+        fs::create_dir_all(home.join(".claude")).unwrap();
+        let settings_path = home.join(".claude/settings.json");
+
+        let id_a = "11111111-1111-4111-8111-111111111111";
+        let id_b = "22222222-2222-4222-8222-222222222222";
+        let name_a = server_name_for_id(id_a);
+        let name_b = server_name_for_id(id_b);
+        let file_a = home
+            .join(".config/pocketvegas/connections")
+            .join(id_a)
+            .join("agent.json");
+        let file_b = home
+            .join(".config/pocketvegas/connections")
+            .join(id_b)
+            .join("agent.json");
+        let cmd_a = format!(
+            "'/bin/pv' 'claude-pretool' {}",
+            shell_quote(&file_a.to_string_lossy())
+        );
+        let cmd_b = format!(
+            "'/bin/pv' 'claude-pretool' {}",
+            shell_quote(&file_b.to_string_lossy())
+        );
+
+        let initial = json!({
+            "hooks": {
+                "PreToolUse": [
+                    {
+                        "matcher": "Bash",
+                        "hooks": [{ "type": "command", "command": "/usr/local/bin/my-audit-hook" }]
+                    },
+                    {
+                        "matcher": format!("^mcp__{name_a}__(create_request|list_requests)$"),
+                        "hooks": [{ "type": "command", "command": cmd_a }]
+                    },
+                    {
+                        "matcher": format!("^mcp__{name_b}__(create_request|list_requests)$"),
+                        "hooks": [{ "type": "command", "command": cmd_b }]
+                    }
+                ]
+            }
+        });
+        fs::write(
+            &settings_path,
+            serde_json::to_string_pretty(&initial).unwrap(),
+        )
+        .unwrap();
+
+        let mut updated = Vec::new();
+        let removed =
+            remove_claude_binding_in(&settings_path, &name_a, &file_a, false, &mut updated)
+                .unwrap();
+        assert!(removed);
+        assert_eq!(updated, vec![settings_path.display().to_string()]);
+
+        let after: Value =
+            serde_json::from_str(&fs::read_to_string(&settings_path).unwrap()).unwrap();
+        let pre = after["hooks"]["PreToolUse"].as_array().unwrap();
+        assert_eq!(pre.len(), 2);
+        assert_eq!(pre[0]["matcher"], "Bash");
+        assert!(
+            pre[1]["matcher"]
+                .as_str()
+                .unwrap()
+                .starts_with(&format!("^mcp__{name_b}__("))
+        );
+
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn canonical_connection_dir_only_matches_managed_uuid_dirs() {
+        let id = "11111111-1111-4111-8111-111111111111";
+        let managed = PathBuf::from(format!(
+            "/tmp/home/.config/pocketvegas/connections/{id}/agent.json"
+        ));
+        assert!(canonical_connection_dir(&managed).is_some());
+
+        let legacy = PathBuf::from("/tmp/home/.config/pocketvegas/agent.json");
+        assert!(canonical_connection_dir(&legacy).is_none());
+
+        let custom = PathBuf::from("/tmp/custom/agent.json");
+        assert!(canonical_connection_dir(&custom).is_none());
     }
 }

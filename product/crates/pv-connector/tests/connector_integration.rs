@@ -3759,3 +3759,330 @@ async fn local_stdio_mcp_resources_and_cli_list_next_action() {
     assert!(!na_bad.status.success());
     assert!(String::from_utf8_lossy(&na_bad.stderr).contains("Unknown goal 'bogus'"));
 }
+
+#[tokio::test]
+async fn cli_unlink_dry_run_keep_host_multi_legacy_daemon_and_no_leak() {
+    let bin = env!("CARGO_BIN_EXE_pocketvegas");
+    let root = std::env::temp_dir().join(format!("pv-unlink-{}", Uuid::new_v4()));
+    let fake_home = root.join("home");
+    let daemon_dir = root.join("daemons");
+    fs::create_dir_all(&fake_home).unwrap();
+    fs::create_dir_all(&daemon_dir).unwrap();
+
+    let pv_dir = fake_home.join(".config/pocketvegas");
+    fs::create_dir_all(&pv_dir).unwrap();
+    let shared_profile = pv_dir.join("profile.json");
+    fs::write(&shared_profile, r#"{"cuisine":"ramen"}"#).unwrap();
+
+    let write_cred = |path: &PathBuf, id: &str, host: &str, token: &str| {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let body = json!({
+            "origin": "http://127.0.0.1:4410",
+            "agentId": id,
+            "token": token,
+            "host": host,
+        });
+        fs::write(path, serde_json::to_vec(&body).unwrap()).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+    };
+
+    let id1 = "aaaaaaaa-1111-4111-8111-111111111111";
+    let tok1 = "secret_tok_one_1111111111111111111111111111";
+    let conn1_dir = pv_dir.join("connections").join(id1);
+    let conn1_file = conn1_dir.join("agent.json");
+    write_cred(&conn1_file, id1, "cursor", tok1);
+
+    // Seed Cursor MCP config with sibling server
+    let cursor_cfg = fake_home.join(".cursor/mcp.json");
+    fs::create_dir_all(cursor_cfg.parent().unwrap()).unwrap();
+    fs::write(
+        &cursor_cfg,
+        serde_json::to_string_pretty(&json!({
+            "mcpServers": {
+                format!("pocketvegas-{}", &id1[..12]): { "command": "/bin/pv", "args": ["host-mcp"] },
+                "other-mcp": { "command": "/bin/other", "args": [] }
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    // Install daemon unit in temp PV_DAEMON_DIR (no service manager)
+    let inst1 = tokio::process::Command::new(bin)
+        .args(["daemon", "install", conn1_file.to_str().unwrap()])
+        .env("HOME", &fake_home)
+        .env("PV_DAEMON_DIR", &daemon_dir)
+        .env("PV_DAEMON_NO_SERVICE_MGR", "1")
+        .env_remove("PV_AGENT_FILE")
+        .output()
+        .await
+        .unwrap();
+    assert!(inst1.status.success());
+    let inst1_json: Value = serde_json::from_slice(&inst1.stdout).unwrap();
+    let unit1_path = PathBuf::from(inst1_json["unitPath"].as_str().unwrap());
+    assert!(unit1_path.is_file());
+
+    // 1. Unknown flag rejected cleanly
+    let bad_flag = tokio::process::Command::new(bin)
+        .args(["unlink", "--bogus"])
+        .env("HOME", &fake_home)
+        .env("PV_DAEMON_DIR", &daemon_dir)
+        .env("PV_DAEMON_NO_SERVICE_MGR", "1")
+        .env_remove("PV_AGENT_FILE")
+        .output()
+        .await
+        .unwrap();
+    assert!(!bad_flag.status.success());
+    assert!(String::from_utf8_lossy(&bad_flag.stderr).contains("Unknown unlink flag: --bogus"));
+
+    // 2. --dry-run --json reports full plan without modifying any file or daemon unit
+    let dry = tokio::process::Command::new(bin)
+        .args(["unlink", "--dry-run", "--json"])
+        .env("HOME", &fake_home)
+        .env("PV_DAEMON_DIR", &daemon_dir)
+        .env("PV_DAEMON_NO_SERVICE_MGR", "1")
+        .env_remove("PV_AGENT_FILE")
+        .env_remove("XDG_CONFIG_HOME")
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        dry.status.success(),
+        "dry-run failed: {}",
+        String::from_utf8_lossy(&dry.stderr)
+    );
+    let dry_stdout = String::from_utf8_lossy(&dry.stdout);
+    let dry_stderr = String::from_utf8_lossy(&dry.stderr);
+    assert!(!dry_stdout.contains(tok1));
+    assert!(!dry_stderr.contains(tok1));
+    assert!(!dry_stdout.contains('—'));
+    let dry_json: Value = serde_json::from_str(&dry_stdout).unwrap();
+    assert_eq!(dry_json["dryRun"], true);
+    assert_eq!(dry_json["agentId"], id1);
+    assert_eq!(dry_json["host"], "cursor");
+    assert_eq!(
+        dry_json["serverName"],
+        format!("pocketvegas-{}", &id1[..12])
+    );
+    assert_eq!(dry_json["daemonRemoved"], true);
+    assert_eq!(
+        dry_json["hostConfigUpdated"],
+        json!([cursor_cfg.display().to_string()])
+    );
+    // Everything must still exist untouched after dry-run
+    assert!(conn1_file.is_file());
+    assert!(unit1_path.is_file());
+    let cursor_after_dry: Value =
+        serde_json::from_str(&fs::read_to_string(&cursor_cfg).unwrap()).unwrap();
+    assert!(
+        cursor_after_dry["mcpServers"]
+            .get(format!("pocketvegas-{}", &id1[..12]))
+            .is_some()
+    );
+
+    // 3. Add a second connection (vscode): ambiguous unlink without target must fail cleanly
+    let id2 = "bbbbbbbb-2222-4222-8222-222222222222";
+    let tok2 = "secret_tok_two_2222222222222222222222222222";
+    let conn2_dir = pv_dir.join("connections").join(id2);
+    let conn2_file = conn2_dir.join("agent.json");
+    write_cred(&conn2_file, id2, "vscode", tok2);
+
+    let vscode_cfg = if cfg!(target_os = "macos") {
+        fake_home.join("Library/Application Support/Code/User/mcp.json")
+    } else {
+        fake_home.join(".config/Code/User/mcp.json")
+    };
+    fs::create_dir_all(vscode_cfg.parent().unwrap()).unwrap();
+    fs::write(
+        &vscode_cfg,
+        serde_json::to_string_pretty(&json!({
+            "servers": {
+                format!("pocketvegas-{}", &id2[..12]): { "type": "stdio", "command": "/bin/pv" },
+                "keep-me": { "type": "stdio", "command": "/bin/keep" }
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let ambig = tokio::process::Command::new(bin)
+        .args(["unlink"])
+        .env("HOME", &fake_home)
+        .env("PV_DAEMON_DIR", &daemon_dir)
+        .env("PV_DAEMON_NO_SERVICE_MGR", "1")
+        .env_remove("PV_AGENT_FILE")
+        .env_remove("XDG_CONFIG_HOME")
+        .output()
+        .await
+        .unwrap();
+    assert!(!ambig.status.success());
+    assert!(String::from_utf8_lossy(&ambig.stderr).contains("Multiple paired connections found"));
+    assert!(conn1_file.is_file());
+    assert!(conn2_file.is_file());
+
+    // 4. Explicit UUID removes ONLY conn1 + its cursor entry + its daemon, preserving conn2 & shared profile
+    let rm1 = tokio::process::Command::new(bin)
+        .args(["unlink", id1, "--json"])
+        .env("HOME", &fake_home)
+        .env("PV_DAEMON_DIR", &daemon_dir)
+        .env("PV_DAEMON_NO_SERVICE_MGR", "1")
+        .env_remove("PV_AGENT_FILE")
+        .env_remove("XDG_CONFIG_HOME")
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        rm1.status.success(),
+        "unlink id1 failed: {}",
+        String::from_utf8_lossy(&rm1.stderr)
+    );
+    let rm1_stdout = String::from_utf8_lossy(&rm1.stdout);
+    let rm1_stderr = String::from_utf8_lossy(&rm1.stderr);
+    assert!(!rm1_stdout.contains(tok1));
+    assert!(!rm1_stderr.contains(tok1));
+    let rm1_json: Value = serde_json::from_str(&rm1_stdout).unwrap();
+    assert_eq!(rm1_json["dryRun"], false);
+    assert_eq!(rm1_json["agentId"], id1);
+    assert_eq!(rm1_json["daemonRemoved"], true);
+    assert!(!conn1_dir.exists());
+    assert!(!unit1_path.exists());
+    assert!(
+        conn2_file.is_file(),
+        "sibling connection must remain intact"
+    );
+    assert!(
+        shared_profile.is_file(),
+        "shared profile.json must remain intact"
+    );
+
+    let cursor_after: Value =
+        serde_json::from_str(&fs::read_to_string(&cursor_cfg).unwrap()).unwrap();
+    assert!(
+        cursor_after["mcpServers"]
+            .get(format!("pocketvegas-{}", &id1[..12]))
+            .is_none()
+    );
+    assert!(cursor_after["mcpServers"].get("other-mcp").is_some());
+
+    // 5. --keep-host-config on remaining single connection (human-readable) leaves VS Code config untouched
+    let inst2 = tokio::process::Command::new(bin)
+        .args(["daemon", "install", conn2_file.to_str().unwrap()])
+        .env("HOME", &fake_home)
+        .env("PV_DAEMON_DIR", &daemon_dir)
+        .env("PV_DAEMON_NO_SERVICE_MGR", "1")
+        .env_remove("PV_AGENT_FILE")
+        .output()
+        .await
+        .unwrap();
+    assert!(inst2.status.success());
+    let unit2_path = PathBuf::from(
+        serde_json::from_slice::<Value>(&inst2.stdout).unwrap()["unitPath"]
+            .as_str()
+            .unwrap(),
+    );
+
+    let rm2 = tokio::process::Command::new(bin)
+        .args(["unlink", "--keep-host-config"])
+        .env("HOME", &fake_home)
+        .env("PV_DAEMON_DIR", &daemon_dir)
+        .env("PV_DAEMON_NO_SERVICE_MGR", "1")
+        .env_remove("PV_AGENT_FILE")
+        .env_remove("XDG_CONFIG_HOME")
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        rm2.status.success(),
+        "unlink --keep-host-config failed: {}",
+        String::from_utf8_lossy(&rm2.stderr)
+    );
+    let rm2_stdout = String::from_utf8_lossy(&rm2.stdout);
+    let rm2_stderr = String::from_utf8_lossy(&rm2.stderr);
+    assert!(rm2_stdout.contains("Unlinked PocketVegas agent"));
+    assert!(rm2_stdout.contains("Owner Console"));
+    assert!(!rm2_stdout.contains(tok2));
+    assert!(!rm2_stderr.contains(tok2));
+    assert!(!rm2_stdout.contains('—'));
+    assert!(!conn2_dir.exists());
+    assert!(!unit2_path.exists());
+    let vscode_after: Value =
+        serde_json::from_str(&fs::read_to_string(&vscode_cfg).unwrap()).unwrap();
+    assert!(
+        vscode_after["servers"]
+            .get(format!("pocketvegas-{}", &id2[..12]))
+            .is_some(),
+        "--keep-host-config must preserve VS Code server entry"
+    );
+    assert!(vscode_after["servers"].get("keep-me").is_some());
+
+    // 6. Legacy ~/.config/pocketvegas/agent.json removes ONLY agent.json, preserving ~/.config/pocketvegas/
+    let id_leg = "cccccccc-3333-4333-8333-333333333333";
+    let tok_leg = "secret_tok_leg_3333333333333333333333333333";
+    let legacy_file = pv_dir.join("agent.json");
+    write_cred(&legacy_file, id_leg, "windsurf", tok_leg);
+    let ws_cfg = fake_home.join(".codeium/windsurf/mcp_config.json");
+    fs::create_dir_all(ws_cfg.parent().unwrap()).unwrap();
+    fs::write(
+        &ws_cfg,
+        serde_json::to_string_pretty(&json!({
+            "mcpServers": {
+                format!("pocketvegas-{}", &id_leg[..12]): { "command": "/bin/pv" },
+                "ws-other": { "command": "/bin/ws" }
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let rm_leg = tokio::process::Command::new(bin)
+        .args(["unlink", "--json"])
+        .env("HOME", &fake_home)
+        .env("PV_DAEMON_DIR", &daemon_dir)
+        .env("PV_DAEMON_NO_SERVICE_MGR", "1")
+        .env_remove("PV_AGENT_FILE")
+        .env_remove("XDG_CONFIG_HOME")
+        .output()
+        .await
+        .unwrap();
+    assert!(rm_leg.status.success());
+    let rm_leg_stdout = String::from_utf8_lossy(&rm_leg.stdout);
+    assert!(!rm_leg_stdout.contains(tok_leg));
+    assert!(!legacy_file.exists());
+    assert!(
+        pv_dir.is_dir(),
+        "legacy unlink must never delete ~/.config/pocketvegas"
+    );
+    assert!(
+        shared_profile.is_file(),
+        "shared profile.json must survive legacy unlink"
+    );
+    let ws_after: Value = serde_json::from_str(&fs::read_to_string(&ws_cfg).unwrap()).unwrap();
+    assert!(
+        ws_after["mcpServers"]
+            .get(format!("pocketvegas-{}", &id_leg[..12]))
+            .is_none()
+    );
+    assert!(ws_after["mcpServers"].get("ws-other").is_some());
+
+    // 7. Corrupt connection dir with explicit UUID cleans up gracefully
+    let id_bad = "dddddddd-4444-4444-8444-444444444444";
+    let bad_dir = pv_dir.join("connections").join(id_bad);
+    fs::create_dir_all(&bad_dir).unwrap();
+    fs::write(bad_dir.join("agent.json"), "not-valid-json-secret-value").unwrap();
+    let rm_bad = tokio::process::Command::new(bin)
+        .args(["unlink", id_bad, "--json"])
+        .env("HOME", &fake_home)
+        .env("PV_DAEMON_DIR", &daemon_dir)
+        .env("PV_DAEMON_NO_SERVICE_MGR", "1")
+        .env_remove("PV_AGENT_FILE")
+        .env_remove("XDG_CONFIG_HOME")
+        .output()
+        .await
+        .unwrap();
+    assert!(rm_bad.status.success());
+    let rm_bad_out = String::from_utf8_lossy(&rm_bad.stdout);
+    assert!(!rm_bad_out.contains("not-valid-json-secret-value"));
+    assert!(!bad_dir.exists());
+
+    let _ = fs::remove_dir_all(&root);
+}

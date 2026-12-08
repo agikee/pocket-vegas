@@ -252,10 +252,9 @@ pub fn stop_daemon(agent_file: &Path) -> Result<Value> {
     }))
 }
 
-pub fn uninstall_daemon(agent_file: &Path) -> Result<Value> {
-    let creds = read_agent_credentials(agent_file)?;
-    let label = service_label(&creds.agent_id);
-    let unit_path = unit_file_path(&creds.agent_id)?;
+pub fn uninstall_daemon_by_id(agent_id: &str) -> Result<Value> {
+    let label = service_label(agent_id);
+    let unit_path = unit_file_path(agent_id)?;
     if !skip_service_manager() {
         if cfg!(target_os = "macos") {
             let domain = format!("gui/{}", macos_uid());
@@ -285,6 +284,11 @@ pub fn uninstall_daemon(agent_file: &Path) -> Result<Value> {
         "removed": removed,
         "unitPath": unit_path.to_string_lossy(),
     }))
+}
+
+pub fn uninstall_daemon(agent_file: &Path) -> Result<Value> {
+    let creds = read_agent_credentials(agent_file)?;
+    uninstall_daemon_by_id(&creds.agent_id)
 }
 
 pub fn restart_if_installed(agent_file: &Path, exe: &Path) -> Result<bool> {

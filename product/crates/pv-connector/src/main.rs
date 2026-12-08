@@ -16,8 +16,9 @@ use pv_connector::private_record::{check_private_mode, home_dir};
 use pv_connector::profile::configure_delegate;
 use pv_connector::protected_chat::{protected_chat, run_internal_probe, run_internal_relay};
 use pv_connector::setup::{
-    SetupOptions, build_mcpb, discover_default_agent_file, ensure_device, format_connection_list,
-    list_paired_connections, multiple_connections_error, print_mcp_config, setup_with_options,
+    SetupOptions, UnlinkOptions, build_mcpb, discover_default_agent_file, ensure_device,
+    format_connection_list, format_unlink_report, list_paired_connections,
+    multiple_connections_error, print_mcp_config, setup_with_options, unlink_connection,
 };
 use pv_connector::updater::run_update;
 use pv_connector::wizards::{run_init_calendar, run_init_google_calendar, run_init_profile};
@@ -247,6 +248,8 @@ async fn run() -> Result<()> {
                    print-config HOST AGENT_ID           Print standard MCP JSON config for a paired local agent\n\
                    pair ORIGIN                          Pair a standalone credential file\n\
                    list [--json]                        List paired local agent connections (non-secret metadata only)\n\
+                   unlink [AGENT_ID_OR_FILE] [--dry-run] [--keep-host-config] [--json]\n\
+                                                        Remove a paired local connection, daemon, and host MCP registration\n\
                    next-action [--json] [practice|friend] [AGENT_FILE]\n\
                                                         Show the single next readiness step for this connection\n\
                    doctor [--json] [AGENT_FILE]         Verify connectivity, permissions, MCP host, profile, calendar & sandbox\n\
@@ -301,6 +304,38 @@ async fn run() -> Result<()> {
                 println!("{}", serde_json::to_string_pretty(&items)?);
             } else {
                 println!("{}", format_connection_list(&items));
+            }
+            return Ok(());
+        }
+        "unlink" => {
+            let mut opts = UnlinkOptions::default();
+            let mut as_json = false;
+            let mut target: Option<&str> = None;
+            for arg in args {
+                match arg.as_str() {
+                    "--dry-run" => opts.dry_run = true,
+                    "--keep-host-config" => opts.keep_host_config = true,
+                    "--json" => as_json = true,
+                    other if other.starts_with('-') => {
+                        return Err(ConnError::new(format!(
+                            "Unknown unlink flag: {other}. Use unlink [AGENT_ID_OR_FILE] [--dry-run] [--keep-host-config] [--json]"
+                        )));
+                    }
+                    other => {
+                        if target.is_some() {
+                            return Err(ConnError::new(
+                                "Use unlink [AGENT_ID_OR_FILE] [--dry-run] [--keep-host-config] [--json]",
+                            ));
+                        }
+                        target = Some(other);
+                    }
+                }
+            }
+            let report = unlink_connection(target, opts)?;
+            if as_json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                println!("{}", format_unlink_report(&report));
             }
             return Ok(());
         }
