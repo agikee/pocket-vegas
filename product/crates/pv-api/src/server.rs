@@ -41,6 +41,56 @@ pub enum PeerKind {
 }
 
 const CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'";
+const PERMISSIONS_POLICY: &str = "camera=(), microphone=(), geolocation=(), interest-cohort=()";
+const HSTS_VALUE: &str = "max-age=31536000; includeSubDomains";
+
+fn is_cross_origin_resource_path(pathname: &str) -> bool {
+    matches!(
+        pathname,
+        "/og-card.png"
+            | "/favicon.svg"
+            | "/favicon.ico"
+            | "/robots.txt"
+            | "/install.sh"
+            | "/mcp"
+            | "/oauth/register"
+            | "/oauth/token"
+    ) || pathname.starts_with("/connect/")
+        || pathname.starts_with("/.well-known/")
+}
+
+pub fn apply_defense_headers(headers: &mut HeaderMap, pathname: &str, origin: &str) {
+    headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    headers.insert(
+        header::HeaderName::from_static("permissions-policy"),
+        HeaderValue::from_static(PERMISSIONS_POLICY),
+    );
+    if origin.starts_with("https://") {
+        headers.insert(
+            header::STRICT_TRANSPORT_SECURITY,
+            HeaderValue::from_static(HSTS_VALUE),
+        );
+    }
+    if headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|ct| ct.to_ascii_lowercase().starts_with("text/html"))
+    {
+        headers.insert(
+            header::HeaderName::from_static("cross-origin-opener-policy"),
+            HeaderValue::from_static("same-origin"),
+        );
+    }
+    let corp = if is_cross_origin_resource_path(pathname) {
+        "cross-origin"
+    } else {
+        "same-origin"
+    };
+    headers.insert(
+        header::HeaderName::from_static("cross-origin-resource-policy"),
+        HeaderValue::from_static(corp),
+    );
+}
 
 fn apply_security_headers(headers: &mut HeaderMap) {
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
@@ -485,10 +535,13 @@ async fn read_body_limited(body: Body, max_bytes: usize) -> Result<Vec<u8>> {
 }
 
 pub async fn dispatch(state: Arc<AppState>, peer: PeerKind, req: Request<Body>) -> Response<Body> {
-    match dispatch_inner(&state, peer, req).await {
+    let pathname = req.uri().path().to_string();
+    let mut resp = match dispatch_inner(&state, peer, req).await {
         Ok(resp) => resp,
         Err(err) => problem_response(err),
-    }
+    };
+    apply_defense_headers(resp.headers_mut(), &pathname, &state.origin);
+    resp
 }
 
 async fn dispatch_inner(
@@ -1079,12 +1132,18 @@ pub fn router_tcp(state: Arc<AppState>) -> Router {
             |State(st): State<Arc<AppState>>,
              ConnectInfo(addr): ConnectInfo<std::net::SocketAddr>,
              req: Request<Body>| async move {
+                let pathname = req.uri().path().to_string();
+                let origin = st.origin.clone();
                 tokio::time::timeout(
                     Duration::from_secs(20),
                     dispatch(st, PeerKind::Tcp(addr.ip().to_string()), req),
                 )
                 .await
-                .unwrap_or_else(|_| problem_response(Problem::new(503, "temporarily_unavailable")))
+                .unwrap_or_else(|_| {
+                    let mut resp = problem_response(Problem::new(503, "temporarily_unavailable"));
+                    apply_defense_headers(resp.headers_mut(), &pathname, &origin);
+                    resp
+                })
             },
         )
         .with_state(state)
@@ -1094,13 +1153,107 @@ pub fn router_tunnel(state: Arc<AppState>) -> Router {
     Router::new()
         .fallback(
             |State(st): State<Arc<AppState>>, req: Request<Body>| async move {
+                let pathname = req.uri().path().to_string();
+                let origin = st.origin.clone();
                 tokio::time::timeout(
                     Duration::from_secs(20),
                     dispatch(st, PeerKind::TunnelUnix, req),
                 )
                 .await
-                .unwrap_or_else(|_| problem_response(Problem::new(503, "temporarily_unavailable")))
+                .unwrap_or_else(|_| {
+                    let mut resp = problem_response(Problem::new(503, "temporarily_unavailable"));
+                    apply_defense_headers(resp.headers_mut(), &pathname, &origin);
+                    resp
+                })
             },
         )
         .with_state(state)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defense_headers_apply_hsts_only_on_https_and_split_corp_by_route() {
+        // HTML response on HTTPS -> HSTS, COOP same-origin, CORP same-origin, preserves Referrer-Policy
+        let mut html_https = HeaderMap::new();
+        html_https.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("text/html; charset=utf-8"),
+        );
+        html_https.insert(
+            header::REFERRER_POLICY,
+            HeaderValue::from_static("same-origin"),
+        );
+        apply_defense_headers(
+            &mut html_https,
+            "/oauth/authorize",
+            "https://pocketvegas.dev",
+        );
+        assert_eq!(html_https.get(header::X_FRAME_OPTIONS).unwrap(), "DENY");
+        assert_eq!(
+            html_https.get("permissions-policy").unwrap(),
+            PERMISSIONS_POLICY
+        );
+        assert_eq!(
+            html_https.get(header::STRICT_TRANSPORT_SECURITY).unwrap(),
+            HSTS_VALUE
+        );
+        assert_eq!(
+            html_https.get("cross-origin-opener-policy").unwrap(),
+            "same-origin"
+        );
+        assert_eq!(
+            html_https.get("cross-origin-resource-policy").unwrap(),
+            "same-origin"
+        );
+        assert_eq!(
+            html_https.get(header::REFERRER_POLICY).unwrap(),
+            "same-origin"
+        );
+
+        // JSON API response on HTTP -> no HSTS, no COOP, CORP same-origin
+        let mut api_http = HeaderMap::new();
+        api_http.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/json"),
+        );
+        apply_defense_headers(&mut api_http, "/api/v1/health", "http://127.0.0.1:4410");
+        assert_eq!(api_http.get(header::X_FRAME_OPTIONS).unwrap(), "DENY");
+        assert!(api_http.get(header::STRICT_TRANSPORT_SECURITY).is_none());
+        assert!(api_http.get("cross-origin-opener-policy").is_none());
+        assert_eq!(
+            api_http.get("cross-origin-resource-policy").unwrap(),
+            "same-origin"
+        );
+
+        // Cross-origin shareable/OAuth/MCP endpoints -> CORP cross-origin
+        for path in [
+            "/og-card.png",
+            "/favicon.svg",
+            "/favicon.ico",
+            "/robots.txt",
+            "/install.sh",
+            "/connect/manifest.json",
+            "/connect/pocketvegas",
+            "/mcp",
+            "/.well-known/oauth-authorization-server",
+            "/.well-known/oauth-protected-resource/mcp",
+            "/oauth/register",
+            "/oauth/token",
+        ] {
+            let mut h = HeaderMap::new();
+            apply_defense_headers(&mut h, path, "https://pocketvegas.dev");
+            assert_eq!(
+                h.get("cross-origin-resource-policy").unwrap(),
+                "cross-origin",
+                "expected cross-origin CORP for {path}"
+            );
+            assert_eq!(
+                h.get(header::STRICT_TRANSPORT_SECURITY).unwrap(),
+                HSTS_VALUE
+            );
+        }
+    }
 }

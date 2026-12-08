@@ -4086,3 +4086,213 @@ async fn cli_unlink_dry_run_keep_host_multi_legacy_daemon_and_no_leak() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[tokio::test]
+async fn doctor_readonly_status_preserves_verified_at_and_reports_readiness() {
+    let env = TestEnv::start(55654).await;
+    let bin = env!("CARGO_BIN_EXE_pocketvegas");
+
+    let mut alice = OwnerHttp::new(&env.origin);
+    let mut bob = OwnerHttp::new(&env.origin);
+    alice.signup("Doctor Alice", "doc_alice").await;
+    let bob_owner = bob.signup("Doctor Bob", "doc_bob").await;
+
+    // Create and pair Alice's cursor agent WITHOUT calling connection_status (verifiedAt is null)
+    let ag_a = alice
+        .call(
+            "POST",
+            "/agents",
+            Some(json!({
+                "name": "Alice Doctor Cursor",
+                "host": "cursor",
+                "scopes": ["friends", "requests", "receipts"]
+            })),
+        )
+        .await;
+    let aid_a = ag_a["id"].as_str().unwrap().to_string();
+    let home_a = env.dir.join("home-doc-a");
+    let daemon_dir = env.dir.join("daemons-doc");
+    fs::create_dir_all(&home_a).unwrap();
+    fs::create_dir_all(&daemon_dir).unwrap();
+    let file_a = home_a
+        .join(".config/pocketvegas/connections")
+        .join(&aid_a)
+        .join("agent.json");
+    link_device(
+        &env.origin,
+        ag_a["pairingCode"].as_str().unwrap(),
+        &file_a,
+        Some(&aid_a),
+        Some("cursor"),
+    )
+    .await
+    .unwrap();
+    let raw_a: Value = serde_json::from_str(&fs::read_to_string(&file_a).unwrap()).unwrap();
+    let secret_tok = raw_a["token"].as_str().unwrap().to_string();
+
+    // Turn off Alice's consent so readiness definitely needs action
+    let notice = alice.call("GET", "/notice", None).await;
+    let me0 = alice.call("GET", "/me", None).await;
+    alice
+        .call(
+            "PUT",
+            "/consent",
+            Some(json!({
+                "version": notice["version"],
+                "allowed": false,
+                "revision": me0["consent"]["revision"]
+            })),
+        )
+        .await;
+
+    // 1. Run `pocketvegas doctor --json` BEFORE verification -> MUST NOT mutate verifiedAt!
+    let doc1 = tokio::process::Command::new(bin)
+        .args(["doctor", "--json"])
+        .env("HOME", &home_a)
+        .env("PV_DAEMON_DIR", &daemon_dir)
+        .env("PV_DAEMON_NO_SERVICE_MGR", "1")
+        .env_remove("PV_AGENT_FILE")
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        doc1.status.success(),
+        "doctor 1 failed: {}",
+        String::from_utf8_lossy(&doc1.stderr)
+    );
+    let doc1_out = String::from_utf8_lossy(&doc1.stdout);
+    let doc1_err = String::from_utf8_lossy(&doc1.stderr);
+    assert!(!doc1_out.contains(&secret_tok));
+    assert!(!doc1_err.contains(&secret_tok));
+    assert!(!doc1_out.contains('—'));
+    let doc1_json: Value = serde_json::from_str(&doc1_out).unwrap();
+    let checks1 = doc1_json["checks"].as_array().unwrap();
+    assert_eq!(
+        checks1
+            .iter()
+            .find(|c| c["name"] == "authentication")
+            .unwrap()["status"],
+        "ok"
+    );
+    let ready1 = checks1
+        .iter()
+        .find(|c| c["name"] == "readiness")
+        .expect("readiness check must be present");
+    assert_eq!(ready1["status"], "warn");
+    assert!(ready1["fix"].as_str().is_some_and(|s| !s.is_empty()));
+
+    // Confirm verifiedAt is STILL null after doctor!
+    let agents_after_doc1 = alice.call("GET", "/agents", None).await;
+    let alice_ag = agents_after_doc1
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == aid_a)
+        .unwrap();
+    assert!(
+        alice_ag["verifiedAt"].is_null(),
+        "pocketvegas doctor must not mutate verifiedAt"
+    );
+
+    // 2. Make Alice + Bob completely ready: verify connection, enable consent, accept friendship,
+    //    pair Bob's cursor connector, and publish X25519 meeting keys on both sides.
+    let api_a = agent_api(&file_a).unwrap();
+    api_a.get("/connector/status").await.unwrap();
+    let me1 = alice.call("GET", "/me", None).await;
+    alice
+        .call(
+            "PUT",
+            "/consent",
+            Some(json!({
+                "version": notice["version"],
+                "allowed": true,
+                "revision": me1["consent"]["revision"]
+            })),
+        )
+        .await;
+    let fr = alice
+        .call(
+            "POST",
+            "/friends",
+            Some(json!({ "shareCode": bob_owner["shareCode"] })),
+        )
+        .await;
+    let fid = fr["id"].as_str().unwrap().to_string();
+    bob.call(
+        "PUT",
+        &format!("/friends/{fid}"),
+        Some(json!({ "decision": "accepted", "revision": 1 })),
+    )
+    .await;
+
+    let ag_b = bob
+        .call(
+            "POST",
+            "/agents",
+            Some(json!({
+                "name": "Bob Doctor Cursor",
+                "host": "cursor",
+                "scopes": ["friends", "requests", "receipts"]
+            })),
+        )
+        .await;
+    let file_b = env.dir.join("bob-doc.json");
+    link_device(
+        &env.origin,
+        ag_b["pairingCode"].as_str().unwrap(),
+        &file_b,
+        Some(ag_b["id"].as_str().unwrap()),
+        Some("cursor"),
+    )
+    .await
+    .unwrap();
+    let host_a = MeetingHost::new(agent_api(&file_a).unwrap(), file_a.clone(), None);
+    let host_b = MeetingHost::new(agent_api(&file_b).unwrap(), file_b.clone(), None);
+    host_a
+        .configure_mode("agent", Some("UTC"), None, None)
+        .await
+        .unwrap();
+    host_b
+        .configure_mode("agent", Some("UTC"), None, None)
+        .await
+        .unwrap();
+
+    // 3. Re-run `pocketvegas doctor --json` and human `pocketvegas doctor` -> readiness is now `ok`!
+    let doc2 = tokio::process::Command::new(bin)
+        .args(["doctor", "--json"])
+        .env("HOME", &home_a)
+        .env("PV_DAEMON_DIR", &daemon_dir)
+        .env("PV_DAEMON_NO_SERVICE_MGR", "1")
+        .env_remove("PV_AGENT_FILE")
+        .output()
+        .await
+        .unwrap();
+    assert!(doc2.status.success());
+    let doc2_out = String::from_utf8_lossy(&doc2.stdout);
+    let doc2_err = String::from_utf8_lossy(&doc2.stderr);
+    assert!(!doc2_out.contains(&secret_tok));
+    assert!(!doc2_err.contains(&secret_tok));
+    assert!(!doc2_out.contains('—'));
+    let doc2_json: Value = serde_json::from_str(&doc2_out).unwrap();
+    let checks2 = doc2_json["checks"].as_array().unwrap();
+    let ready2 = checks2
+        .iter()
+        .find(|c| c["name"] == "readiness")
+        .expect("readiness check must be present");
+    assert_eq!(ready2["status"], "ok", "expected readiness ok: {ready2}");
+
+    let doc2_human = tokio::process::Command::new(bin)
+        .args(["doctor"])
+        .env("HOME", &home_a)
+        .env("PV_DAEMON_DIR", &daemon_dir)
+        .env("PV_DAEMON_NO_SERVICE_MGR", "1")
+        .env_remove("PV_AGENT_FILE")
+        .output()
+        .await
+        .unwrap();
+    assert!(doc2_human.status.success());
+    let human_out = String::from_utf8_lossy(&doc2_human.stdout);
+    assert!(!human_out.contains(&secret_tok));
+    assert!(!human_out.contains('—'));
+    assert!(human_out.contains("readiness"));
+}

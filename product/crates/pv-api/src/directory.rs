@@ -590,7 +590,8 @@ pub async fn agent_next_action(
     let caps = agent_host_capabilities(&pub_agent.host);
     let is_hosted_decision = matches!(pub_agent.host.as_str(), "remote-mcp" | "dots");
     let protected_live = pub_agent.isolation_verified;
-    let can_coordinate = (is_hosted_decision || protected_live)
+    let can_coordinate = (!caps.native_chat || protected_live)
+        && (is_hosted_decision || !caps.hosted)
         && consent_current
         && raw_scopes.iter().any(|s| s == "requests")
         && raw_scopes.iter().any(|s| s == "receipts");

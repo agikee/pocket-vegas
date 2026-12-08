@@ -59,6 +59,36 @@ impl CheckItem {
     }
 }
 
+fn readiness_check_from_next_action(step: &Value) -> CheckItem {
+    let clean = |s: &str| s.replace('—', "-");
+    let title = clean(
+        step.get("title")
+            .and_then(Value::as_str)
+            .unwrap_or("Readiness status"),
+    );
+    let detail = clean(step.get("detail").and_then(Value::as_str).unwrap_or(""));
+    let summary = if detail.is_empty() {
+        title.clone()
+    } else {
+        format!("{title}: {detail}")
+    };
+    let is_ready = step.get("prompt").and_then(Value::as_str).is_some()
+        || step.get("ready").and_then(Value::as_bool) == Some(true)
+        || step.get("status").and_then(Value::as_str) == Some("ready");
+    if is_ready {
+        return CheckItem::ok("readiness", summary);
+    }
+    let label = step.get("label").and_then(Value::as_str).map(clean);
+    let href = step.get("href").and_then(Value::as_str).map(clean);
+    let fix = match (label, href) {
+        (Some(l), Some(h)) => format!("{l} in the PocketVegas console (#{h})."),
+        (None, Some(h)) => format!("Open #{h} in the PocketVegas console."),
+        (Some(l), None) => format!("{l}."),
+        (None, None) => "Run `pocketvegas next-action friend` for the next setup step.".to_string(),
+    };
+    CheckItem::warn("readiness", summary, fix)
+}
+
 fn file_mentions_pocketvegas(path: &Path) -> bool {
     fs::read_to_string(path)
         .map(|s| s.contains("pocketvegas"))
@@ -339,23 +369,59 @@ pub async fn run_doctor_with_discovered(
         }
 
         match agent_api(agent_file) {
-            Ok(api) => match api.get("/connector/status").await {
-                Ok(st) => {
-                    let name = st.get("name").and_then(Value::as_str).unwrap_or("agent");
-                    checks.push(CheckItem::ok(
-                        "authentication",
-                        format!("Authenticated as '{name}'"),
-                    ));
+            Ok(api) => {
+                let status_res = match api.get("/connector/status-readonly").await {
+                    Ok(v) => Ok(v),
+                    Err(e) if e.status == Some(404) => api.get("/connector/status").await,
+                    Err(e) => Err(e),
+                };
+                match status_res {
+                    Ok(st) => {
+                        let name = st.get("name").and_then(Value::as_str).unwrap_or("agent");
+                        checks.push(CheckItem::ok(
+                            "authentication",
+                            format!("Authenticated as '{name}'"),
+                        ));
+                        let readiness_res = match api.get("/connector/next-action/friend").await {
+                            Ok(v) => Ok(v),
+                            Err(e) if e.status == Some(403) => {
+                                api.get("/connector/next-action/practice").await
+                            }
+                            Err(e) => Err(e),
+                        };
+                        match readiness_res {
+                            Ok(step) => checks.push(readiness_check_from_next_action(&step)),
+                            Err(e) if e.status == Some(404) => {
+                                checks.push(CheckItem::warn(
+                                    "readiness",
+                                    "Readiness endpoint unavailable on server (HTTP 404)",
+                                    "Upgrade your PocketVegas server to inspect live readiness."
+                                        .to_string(),
+                                ));
+                            }
+                            Err(e) => {
+                                checks.push(CheckItem::warn(
+                                    "readiness",
+                                    format!(
+                                        "Could not inspect live readiness: {}",
+                                        e.message.replace('—', "-")
+                                    ),
+                                    "Run `pocketvegas next-action friend` to check readiness."
+                                        .to_string(),
+                                ));
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        checks.push(CheckItem::fail(
+                            "authentication",
+                            format!("Credential check failed: {}", e.message),
+                            "If this agent was disconnected, create a new pairing under Agents."
+                                .to_string(),
+                        ));
+                    }
                 }
-                Err(e) => {
-                    checks.push(CheckItem::fail(
-                        "authentication",
-                        format!("Credential check failed: {}", e.message),
-                        "If this agent was disconnected, create a new pairing under Agents."
-                            .to_string(),
-                    ));
-                }
-            },
+            }
             Err(e) => {
                 checks.push(CheckItem::fail(
                     "authentication",

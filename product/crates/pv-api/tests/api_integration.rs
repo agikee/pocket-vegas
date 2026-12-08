@@ -4565,3 +4565,109 @@ async fn hosted_mcp_resources_list_read_and_readonly_invariant() {
         assert_eq!(err["error"]["code"], -32602, "expected -32602: {err}");
     }
 }
+
+#[tokio::test]
+async fn http_security_headers_coop_corp_permissions_and_hsts() {
+    let env = TestEnv::start(55653, AppMode::Full, false, false).await;
+    let http = Client::builder().build().unwrap();
+
+    // Ensure index.html, og-card.png, and favicon.svg exist in the test web_dir
+    let _ = fs::create_dir_all(env.dir.join("web"));
+    fs::write(
+        env.dir.join("web/index.html"),
+        "<!doctype html><html><body>PocketVegas</body></html>",
+    )
+    .unwrap();
+    fs::write(env.dir.join("web/og-card.png"), b"\x89PNG\r\n\x1a\n").unwrap();
+    fs::write(env.dir.join("web/favicon.svg"), "<svg/>").unwrap();
+
+    let expected_pp = "camera=(), microphone=(), geolocation=(), interest-cohort=()";
+
+    // 1. HTML root /
+    let root_resp = http.get(format!("{}/", env.origin)).send().await.unwrap();
+    assert_eq!(root_resp.status().as_u16(), 200);
+    let rh = root_resp.headers();
+    assert_eq!(rh.get("x-frame-options").unwrap(), "DENY");
+    assert_eq!(rh.get("permissions-policy").unwrap(), expected_pp);
+    assert_eq!(rh.get("cross-origin-opener-policy").unwrap(), "same-origin");
+    assert_eq!(
+        rh.get("cross-origin-resource-policy").unwrap(),
+        "same-origin"
+    );
+    assert_eq!(rh.get("x-content-type-options").unwrap(), "nosniff");
+    assert!(rh.get("content-security-policy").is_some());
+    assert!(
+        rh.get("strict-transport-security").is_none(),
+        "HSTS must not be sent on http:// origins"
+    );
+
+    // 2. JSON /api/v1/health
+    let health_resp = http
+        .get(format!("{}/api/v1/health", env.origin))
+        .send()
+        .await
+        .unwrap();
+    let hh = health_resp.headers();
+    assert_eq!(hh.get("x-frame-options").unwrap(), "DENY");
+    assert_eq!(hh.get("permissions-policy").unwrap(), expected_pp);
+    assert_eq!(
+        hh.get("cross-origin-resource-policy").unwrap(),
+        "same-origin"
+    );
+    assert!(hh.get("cross-origin-opener-policy").is_none());
+    assert!(hh.get("strict-transport-security").is_none());
+
+    // 3. Cross-origin shareable / OAuth / MCP endpoints -> CORP: cross-origin
+    for path in [
+        "/og-card.png",
+        "/favicon.svg",
+        "/.well-known/oauth-authorization-server",
+    ] {
+        let resp = http
+            .get(format!("{}{}", env.origin, path))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status().as_u16(), 200, "GET {path} failed");
+        let h = resp.headers();
+        assert_eq!(h.get("x-frame-options").unwrap(), "DENY");
+        assert_eq!(h.get("permissions-policy").unwrap(), expected_pp);
+        assert_eq!(
+            h.get("cross-origin-resource-policy").unwrap(),
+            "cross-origin",
+            "expected cross-origin CORP on {path}"
+        );
+        assert!(h.get("strict-transport-security").is_none());
+    }
+
+    let mcp_resp = http
+        .post(format!("{}/mcp", env.origin))
+        .json(&json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" }))
+        .send()
+        .await
+        .unwrap();
+    let mh = mcp_resp.headers();
+    assert_eq!(mh.get("x-frame-options").unwrap(), "DENY");
+    assert_eq!(mh.get("permissions-policy").unwrap(), expected_pp);
+    assert_eq!(
+        mh.get("cross-origin-resource-policy").unwrap(),
+        "cross-origin"
+    );
+    assert!(mh.get("strict-transport-security").is_none());
+
+    // 4. Verify HTTPS origin enables Strict-Transport-Security via apply_defense_headers
+    let mut https_headers = http::HeaderMap::new();
+    https_headers.insert(
+        http::header::CONTENT_TYPE,
+        http::HeaderValue::from_static("text/html; charset=utf-8"),
+    );
+    pv_api::server::apply_defense_headers(&mut https_headers, "/", "https://pocketvegas.dev");
+    assert_eq!(
+        https_headers.get("strict-transport-security").unwrap(),
+        "max-age=31536000; includeSubDomains"
+    );
+    assert_eq!(
+        https_headers.get("cross-origin-opener-policy").unwrap(),
+        "same-origin"
+    );
+}
