@@ -1476,6 +1476,86 @@ async fn sse_events_manifest_installer_and_immutable_hashed_assets() {
         "no-store"
     );
 
+    // 3b. Verify favicon, OpenGraph card, robots.txt, and public index.html share metadata
+    let fav_svg = http
+        .get(format!("{}/favicon.svg", env.origin))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(fav_svg.status().as_u16(), 200);
+    assert_eq!(
+        fav_svg
+            .headers()
+            .get("content-type")
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        "image/svg+xml"
+    );
+    assert_eq!(
+        fav_svg
+            .headers()
+            .get("cache-control")
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        "public, max-age=86400"
+    );
+    let fav_svg_body = fav_svg.text().await.unwrap();
+    assert!(fav_svg_body.contains("<svg") && fav_svg_body.contains("#9eded0"));
+
+    let fav_ico = http
+        .get(format!("{}/favicon.ico", env.origin))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(fav_ico.status().as_u16(), 200);
+    assert_eq!(
+        fav_ico
+            .headers()
+            .get("content-type")
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        "image/svg+xml"
+    );
+
+    let og_card = http
+        .get(format!("{}/og-card.png", env.origin))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(og_card.status().as_u16(), 200);
+    assert_eq!(
+        og_card
+            .headers()
+            .get("content-type")
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        "image/png"
+    );
+    let og_bytes = og_card.bytes().await.unwrap();
+    assert!(og_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+
+    let robots = http
+        .get(format!("{}/robots.txt", env.origin))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(robots.status().as_u16(), 200);
+    let robots_body = robots.text().await.unwrap();
+    assert!(robots_body.contains("Disallow: /api/") && robots_body.contains("Disallow: /mcp"));
+
+    let public_html = fs::read_to_string(env.root.join("public/index.html")).unwrap();
+    let head_html = public_html.split("</head>").next().unwrap_or("");
+    assert!(head_html.contains("rel=\"icon\" href=\"/favicon.svg\""));
+    assert!(
+        head_html.contains("property=\"og:image\" content=\"https://pocketvegas.dev/og-card.png\"")
+    );
+    assert!(head_html.contains("name=\"twitter:card\" content=\"summary_large_image\""));
+    assert!(!head_html.contains('—'));
+
     // 4. Verify GET /api/v1/events rejects anonymous callers with 401
     let anon = http
         .get(format!("{}/api/v1/events", env.origin))

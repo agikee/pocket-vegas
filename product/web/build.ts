@@ -63,4 +63,8 @@ const hashedHtml = rawHtml
   .replace('/assets/app.js', manifest['app.js']!);
 
 await writeFile(resolve(outDir, 'index.html'), hashedHtml, 'utf8');
+for (const rootAsset of ['favicon.svg', 'og-card.png'] as const) {
+  const bytes = await readFile(resolve(publicDir, rootAsset));
+  await writeFile(resolve(outDir, rootAsset), bytes);
+}
 await writeFile(resolve(outDir, 'asset-manifest.json'), JSON.stringify(manifest, null, 2) + '\n', 'utf8');

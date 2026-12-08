@@ -112,6 +112,8 @@ fn asset_content_type(ext: &str) -> Option<&'static str> {
         "css" => Some("text/css; charset=utf-8"),
         "woff2" => Some("font/woff2"),
         "webp" => Some("image/webp"),
+        "svg" => Some("image/svg+xml"),
+        "png" => Some("image/png"),
         _ => None,
     }
 }
@@ -351,8 +353,34 @@ async fn serve_asset(state: &AppState, path: &str, head_only: bool) -> Result<Re
         return Ok(resp);
     }
 
-    let (rel_path, ext, hashed) = if path == "/" {
-        ("index.html", "html", false)
+    if path == "/robots.txt" {
+        let robots =
+            b"User-agent: *\nAllow: /\nDisallow: /api/\nDisallow: /oauth/\nDisallow: /mcp\n";
+        let body = if head_only {
+            Body::empty()
+        } else {
+            Body::from(robots.as_slice())
+        };
+        let mut resp = Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+            .header(header::CONTENT_LENGTH, robots.len().to_string())
+            .body(body)
+            .unwrap();
+        apply_security_headers(resp.headers_mut());
+        resp.headers_mut().insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("public, max-age=86400"),
+        );
+        return Ok(resp);
+    }
+
+    let (rel_path, ext, cache_mode) = if path == "/" {
+        ("index.html", "html", "none")
+    } else if path == "/favicon.svg" || path == "/favicon.ico" {
+        ("favicon.svg", "svg", "day")
+    } else if path == "/og-card.png" {
+        ("og-card.png", "png", "day")
     } else if let Some(name) = path.strip_prefix("/assets/") {
         ensure(is_valid_asset_name(name), 404, "not_found")?;
         let ext = Path::new(name)
@@ -360,20 +388,30 @@ async fn serve_asset(state: &AppState, path: &str, head_only: bool) -> Result<Re
             .and_then(|e| e.to_str())
             .unwrap_or("");
         ensure(asset_content_type(ext).is_some(), 404, "not_found")?;
-        (name, ext, is_hashed_asset_name(name))
+        let mode = if is_hashed_asset_name(name) {
+            "immutable"
+        } else {
+            "none"
+        };
+        (name, ext, mode)
     } else {
         return Err(Problem::not_found("not_found"));
     };
 
     let ct = asset_content_type(ext).ok_or_else(|| Problem::not_found("not_found"))?;
-    let bytes = if path == "/" {
-        let mut html_candidates = vec![state.web_dir.join("index.html")];
+    let bytes = if path == "/"
+        || path == "/favicon.svg"
+        || path == "/favicon.ico"
+        || path == "/og-card.png"
+    {
+        let mut root_candidates = vec![state.web_dir.join(rel_path)];
         if let Some(parent) = state.web_dir.parent() {
-            html_candidates.push(parent.join("index.html"));
+            root_candidates.push(parent.join(rel_path));
         }
-        html_candidates.push(state.product_root.join("public/index.html"));
+        root_candidates.push(state.web_dir.join("assets").join(rel_path));
+        root_candidates.push(state.product_root.join("public").join(rel_path));
         let mut found = None;
-        for cand in html_candidates {
+        for cand in root_candidates {
             if let Ok(b) = fs::read(&cand).await {
                 found = Some(b);
                 break;
@@ -409,10 +447,15 @@ async fn serve_asset(state: &AppState, path: &str, head_only: bool) -> Result<Re
         .body(body)
         .unwrap();
     apply_security_headers(resp.headers_mut());
-    if hashed {
+    if cache_mode == "immutable" {
         resp.headers_mut().insert(
             header::CACHE_CONTROL,
             HeaderValue::from_static("public, max-age=31536000, immutable"),
+        );
+    } else if cache_mode == "day" {
+        resp.headers_mut().insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("public, max-age=86400"),
         );
     }
     Ok(resp)
