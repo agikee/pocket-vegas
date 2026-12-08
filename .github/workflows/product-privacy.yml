@@ -55,9 +55,7 @@ jobs:
           npm run typecheck
           npm run build
           if [ "${{ steps.playwright-cache.outputs.cache-hit }}" != "true" ]; then
-            npx playwright install --with-deps chromium
-          else
-            npx playwright install-deps chromium
+            npx playwright install chromium
           fi
           npm test
       - name: Clean-start check
