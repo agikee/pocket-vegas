@@ -113,6 +113,7 @@ let emailRequest: EmailRequestState | null = null;
 let resendTimer: ReturnType<typeof setTimeout> | undefined;
 let eventStream: EventSource | null = null;
 let sseConnected = false;
+const pendingOwnerEvents = new Set<string>();
 let countdownTimer: ReturnType<typeof setInterval> | undefined;
 const copyResetTimers = new WeakMap<HTMLElement, ReturnType<typeof setTimeout>>();
 
@@ -626,7 +627,10 @@ async function render(focus = false): Promise<void> {
       );
     }
   } finally {
-    if (stamp === generation) main.removeAttribute('aria-busy');
+    if (stamp === generation) {
+      main.removeAttribute('aria-busy');
+      drainPendingOwnerEvents();
+    }
   }
 }
 
@@ -2031,6 +2035,7 @@ async function refreshRequests(): Promise<boolean | undefined> {
     return undefined;
   } finally {
     polling = false;
+    drainPendingOwnerEvents();
   }
 }
 
@@ -2128,6 +2133,7 @@ async function refreshFriendship(): Promise<boolean | undefined> {
     return undefined;
   } finally {
     polling = false;
+    drainPendingOwnerEvents();
   }
 }
 
@@ -2176,6 +2182,7 @@ async function refreshAgentsLive(): Promise<boolean | undefined> {
     return undefined;
   } finally {
     polling = false;
+    drainPendingOwnerEvents();
   }
 }
 
@@ -2185,10 +2192,28 @@ function stopEventStream(): void {
     eventStream = null;
   }
   sseConnected = false;
+  pendingOwnerEvents.clear();
+}
+
+function drainPendingOwnerEvents(): void {
+  if (!state.me || polling || $('main').hasAttribute('aria-busy') || pendingOwnerEvents.size === 0) {
+    return;
+  }
+  const queued = [...pendingOwnerEvents];
+  pendingOwnerEvents.clear();
+  queueMicrotask(() => {
+    for (const kind of queued) {
+      handleOwnerEvent(kind);
+    }
+  });
 }
 
 function handleOwnerEvent(kind: string): void {
   if (!state.me) return;
+  if (polling || $('main').hasAttribute('aria-busy')) {
+    pendingOwnerEvents.add(kind);
+    return;
+  }
   if (kind === 'friends' || kind === 'friend' || kind === 'grant') {
     void refreshFriendship();
   } else if (kind === 'agents' || kind === 'agent') {
