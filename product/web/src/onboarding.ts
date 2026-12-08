@@ -382,15 +382,182 @@ export function connectorDownloadLabel(linuxOnly = false): string {
   return plat ? 'Download for ' + (platformLabels[plat] ?? plat) : 'Download setup file';
 }
 
-function cliHelpersDisclosure(idPrefix: string): string {
-  const installCmd = 'curl -fsSL ' + location.origin + '/install.sh | sh';
+export function mcpDiscoveryDisclosure(a: Agent): string {
+  const isHosted = hosted(a.host);
+  const isMuse = a.host === 'muse';
+  const intro = isMuse
+    ? 'Meta Muse supports identity checks and permitted friend settings over MCP. Practice and friend decision prompts require a local connector, OpenAI Dots, or a remote MCP agent.'
+    : isHosted
+      ? 'Your agent discovers these guided prompts and read-only context links automatically over MCP. Private option labels and personal context stay inside your agent.'
+      : 'Your agent discovers these guided prompts and read-only context links automatically over MCP. Private labels, calendars, and local files stay inside your agent.';
+
+  const prompts: Array<{ id: string; args?: string; desc: string }> = isMuse
+    ? [
+        {
+          id: 'check_readiness',
+          args: 'goal',
+          desc: 'Check connection status and confirm this connector is linked.',
+        },
+      ]
+    : [
+        {
+          id: 'practice_decision',
+          desc: 'Run a fictional dinner-spot practice in an isolated room and explain the 5-field receipt.',
+        },
+        {
+          id: 'check_readiness',
+          args: 'goal',
+          desc: 'Check connection status and return the single next step for practice or friend decisions.',
+        },
+        {
+          id: 'decide_with_friend',
+          args: 'friend, options',
+          desc: isHosted
+            ? 'Guide a numbered friend decision over HTTPS while keeping private option labels inside your agent.'
+            : 'Guide a friend decision, shared shortlist, or local free/busy meeting while keeping private context local.',
+        },
+        {
+          id: 'check_receipts',
+          desc: 'Inspect pending decision requests and released 5-field receipts with no transcript or hidden labels.',
+        },
+      ];
+
+  const resources: Array<{ uri: string; desc: string }> = isMuse
+    ? [
+        {
+          uri: 'pocketvegas://privacy/contract',
+          desc: 'Concise summary of isolated rooms, 5-field receipts, and revocable consent.',
+        },
+        {
+          uri: 'pocketvegas://connection/status',
+          desc: 'Live read-only JSON status for this paired agent connection.',
+        },
+      ]
+    : [
+        {
+          uri: 'pocketvegas://privacy/contract',
+          desc: 'Concise summary of isolated rooms, 5-field receipts, and revocable consent.',
+        },
+        {
+          uri: 'pocketvegas://connection/status',
+          desc: 'Live read-only JSON status for this paired agent connection.',
+        },
+        {
+          uri: 'pocketvegas://readiness/practice',
+          desc: 'Live read-only next step to run a practice decision.',
+        },
+        {
+          uri: 'pocketvegas://readiness/friend',
+          desc: 'Live read-only next step to coordinate a decision with a friend.',
+        },
+      ];
+
+  const promptRows = prompts
+    .map(
+      (p) =>
+        '<div class="mcp-row"><dt><code class="mcp-id" tabindex="0">' +
+        h(p.id) +
+        '</code>' +
+        (p.args ? '<span class="mcp-arg">' + h(p.args) + '</span>' : '') +
+        '</dt><dd>' +
+        h(p.desc) +
+        '</dd></div>',
+    )
+    .join('');
+
+  const resourceRows = resources
+    .map(
+      (r) =>
+        '<div class="mcp-row"><dt><code class="mcp-id" tabindex="0">' +
+        h(r.uri) +
+        '</code></dt><dd>' +
+        h(r.desc) +
+        '</dd></div>',
+    )
+    .join('');
+
   return (
-    '<details class="request-details"><summary>Terminal install, daemon &amp; diagnostics</summary>' +
-    '<div class="cli-hint-list">' +
-    commandBlock(installCmd, idPrefix + '-install-cmd') +
-    '<div class="connect-value"><span class="field-label">Background service</span><code>pocketvegas daemon install</code><p class="note">Keep the connector running to answer incoming friend requests.</p></div>' +
-    '<div class="connect-value"><span class="field-label">Diagnostics</span><code>pocketvegas doctor</code><p class="note">Check pairing, connector version, and credential isolation.</p></div>' +
-    '</div></details>'
+    '<details class="request-details mcp-discovery"><summary>Prompts &amp; resources in your agent</summary>' +
+    '<p class="note">' +
+    h(intro) +
+    '</p><h3 class="mcp-group-title">Guided prompts</h3><dl class="mcp-catalog">' +
+    promptRows +
+    '</dl><h3 class="mcp-group-title">Read-only resources</h3><dl class="mcp-catalog">' +
+    resourceRows +
+    '</dl></details>'
+  );
+}
+
+function cliHelpersDisclosure(idPrefix: string): string {
+  const rows: Array<{ key: string; label: string; cmd: string; note: string }> = [
+    {
+      key: 'list',
+      label: 'List paired connections',
+      cmd: 'pocketvegas list',
+      note: 'Show every locally paired agent connection and its config path.',
+    },
+    {
+      key: 'next-action',
+      label: 'Check next step',
+      cmd: 'pocketvegas next-action friend',
+      note: 'Print the single next step for a friend decision (or pass practice).',
+    },
+    {
+      key: 'doctor',
+      label: 'Run diagnostics',
+      cmd: 'pocketvegas doctor',
+      note: 'Check pairing, connector version, availability, and credential isolation.',
+    },
+    {
+      key: 'init-profile',
+      label: 'Set private profile',
+      cmd: 'pocketvegas init-profile',
+      note: 'Configure local private preferences kept strictly on this machine.',
+    },
+    {
+      key: 'init-availability',
+      label: 'Configure availability',
+      cmd: 'pocketvegas init-availability',
+      note: 'Choose or update how free/busy calendar checks run locally.',
+    },
+    {
+      key: 'daemon',
+      label: 'Background service',
+      cmd: 'pocketvegas daemon install',
+      note: 'Keep the connector running to answer incoming friend requests.',
+    },
+    {
+      key: 'update',
+      label: 'Update connector',
+      cmd: 'pocketvegas update',
+      note: 'Verify SHA-256 and update the local binary while keeping saved pairings.',
+    },
+  ];
+  const body = rows
+    .map((r) => {
+      const codeId = idPrefix + '-cli-' + r.key;
+      return (
+        '<div><dt><span>' +
+        h(r.label) +
+        '</span><button type="button" class="text-button" data-copy-setup="' +
+        h(codeId) +
+        '" aria-label="Copy ' +
+        h(r.cmd) +
+        '">Copy</button></dt><dd><code id="' +
+        h(codeId) +
+        '" tabindex="0">' +
+        h(r.cmd) +
+        '</code><p class="note">' +
+        h(r.note) +
+        '</p></dd></div>'
+      );
+    })
+    .join('');
+  return (
+    '<details class="request-details cli-helpers"><summary>Terminal commands &amp; diagnostics</summary>' +
+    '<dl class="availability-modes">' +
+    body +
+    '</dl></details>'
   );
 }
 
@@ -943,7 +1110,8 @@ export function connectionPanel(
       '.</p>' +
       readinessBar(a, pilot, incomingAgentId) +
       fieldValue('Agent ID', a.id) +
-      chatAccessNote(a, pilot);
+      chatAccessNote(a, pilot) +
+      mcpDiscoveryDisclosure(a);
     if (hosts[a.host] && !hosted(a.host)) {
       next += updateConnector(a) + availabilitySetupDisclosure('agent-' + a.id.slice(0, 8));
     }

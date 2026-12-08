@@ -349,7 +349,7 @@ test('landing walkthrough, two owners, native connector pairing, commands, deleg
     await a.locator('.connection-panel').innerText(),
     /check its identity, manage friends, and change the invitation permission you delegated/,
   );
-  await a.getByText('Update connector', { exact: true }).click();
+  await a.locator('summary').filter({ hasText: 'Update connector' }).click();
   const update = a.locator('details[open]').filter({ hasText: 'Update connector' });
   const download = update.getByRole('link', { name: 'Download setup file' });
   assert.equal(await download.getAttribute('href'), '/connect/pocketvegas');
@@ -1396,4 +1396,206 @@ test('signed-out deep links (#agents/link/cursor and #friends/add/@handle) survi
   );
   await invitedOwner.page.getByText('Casey Rivera').waitFor();
   assert.deepEqual(invitedOwner.pageErrors, []);
+});
+
+test('verified #agent/:id surfaces host-appropriate MCP prompts, read-only resources, and updated CLI helpers', async (t) => {
+  const stack = await startStack(t);
+  const browser = await launchBrowser(t);
+  const captureDir = process.env.PV_CAPTURE_SCREENSHOT_DIR || '';
+  const ctx = await browser.newContext({
+    viewport: { width: 1280, height: 900 },
+    permissions: ['clipboard-read', 'clipboard-write'],
+  });
+  const page = await ctx.newPage();
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+
+  async function snap(name: string): Promise<void> {
+    if (!captureDir) return;
+    await page.screenshot({ path: join(captureDir, `${name}.png`), fullPage: true });
+  }
+
+  await register(page, stack.origin, 'Morgan Ellis');
+
+  // 1. Pair & verify a local codex agent
+  await page.locator('nav a[href="#agents"]').click();
+  await page.getByRole('link', { name: 'Link an agent' }).click();
+  await page.getByLabel('Agent name').fill('Morgan Codex');
+  await page.getByRole('button', { name: 'Create pairing code' }).click();
+  await page.getByRole('dialog').waitFor();
+  const code = await page.getByLabel('One-time pairing code').inputValue();
+  const agentFile = join(stack.dir, 'connector', 'morgan-codex.json');
+  await linkConnectorDevice(stack.origin, code, agentFile);
+  await page.getByRole('button', { name: 'Check connection' }).click();
+  await page.getByRole('heading', { name: 'Paired · verification pending' }).waitFor();
+
+  const mcp = new SimpleMcpStdio(agentFile, false);
+  t.after(() => mcp.close());
+  await mcp.request('initialize', {
+    protocolVersion: '2025-11-25',
+    capabilities: {},
+    clientInfo: { name: 'playwright-discovery', version: '1.0' },
+  });
+  await mcp.callTool('connection_status');
+  await page.getByRole('heading', { name: 'Connection verified' }).waitFor({ timeout: 10000 });
+
+  // Resting state: disclosures must be collapsed by default
+  const discovery = page.locator('details.mcp-discovery');
+  const cliHelpers = page.locator('details.cli-helpers');
+  assert.equal(await discovery.count(), 1);
+  assert.equal(await discovery.getAttribute('open'), null, 'MCP discovery disclosure must be collapsed by default');
+  assert.equal(await cliHelpers.count(), 1);
+  assert.equal(await cliHelpers.getAttribute('open'), null, 'CLI helpers disclosure must be collapsed by default');
+  await assertDesignInvariants(page, 'local-agent-resting-1280');
+  await snap('local-resting-1280');
+
+  // Expand MCP discovery on local agent -> 4 prompts + 4 resources, local decide_with_friend wording
+  await discovery.locator('> summary').click();
+  assert.equal(await discovery.locator('.mcp-row').count(), 8);
+  const localText = (await discovery.textContent()) ?? '';
+  assert.match(localText, /practice_decision/);
+  assert.match(localText, /check_readiness/);
+  assert.match(localText, /decide_with_friend/);
+  assert.match(localText, /shared shortlist, or local free\/busy meeting/);
+  assert.match(localText, /check_receipts/);
+  assert.match(localText, /pocketvegas:\/\/privacy\/contract/);
+  assert.match(localText, /pocketvegas:\/\/connection\/status/);
+  assert.match(localText, /pocketvegas:\/\/readiness\/practice/);
+  assert.match(localText, /pocketvegas:\/\/readiness\/friend/);
+  await assertDesignInvariants(page, 'local-agent-mcp-expanded-1280');
+  await snap('local-mcp-expanded-1280');
+
+  // Expand Terminal commands & diagnostics -> 7 ordered commands starting with list & next-action
+  await cliHelpers.locator('> summary').click();
+  const cliCodes = await cliHelpers.locator('dd code').allTextContents();
+  assert.deepEqual(cliCodes, [
+    'pocketvegas list',
+    'pocketvegas next-action friend',
+    'pocketvegas doctor',
+    'pocketvegas init-profile',
+    'pocketvegas init-availability',
+    'pocketvegas daemon install',
+    'pocketvegas update',
+  ]);
+  assert.equal(
+    await cliHelpers.getByRole('button', { name: 'Copy pocketvegas list' }).count(),
+    1,
+  );
+  await cliHelpers.getByRole('button', { name: 'Copy pocketvegas list' }).click();
+  await cliHelpers
+    .locator('button[aria-label="Copy pocketvegas list"][data-copied="true"]')
+    .waitFor({ timeout: 5000 });
+  await assertDesignInvariants(page, 'local-agent-cli-expanded-1280');
+  await snap('local-cli-expanded-1280');
+
+  // Mobile 390px & 320px checks
+  await page.setViewportSize({ width: 390, height: 844 });
+  await assertDesignInvariants(page, 'local-agent-expanded-390');
+  await snap('local-expanded-390');
+  await page.setViewportSize({ width: 320, height: 680 });
+  await assertDesignInvariants(page, 'local-agent-expanded-320');
+  await page.setViewportSize({ width: 1280, height: 900 });
+
+  // 2. Verify remote-mcp agent via hosted token + /mcp connection_status
+  const remoteAgent = await page.evaluate(async () => {
+    const r = await fetch('/api/v1/agents', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Morgan Claude Web',
+        host: 'remote-mcp',
+        scopes: ['friends', 'requests', 'receipts'],
+      }),
+    });
+    const ag = (await r.json()) as { id: string; revision: number };
+    const m = await fetch(`/api/v1/agents/${ag.id}/hosted`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ revision: ag.revision }),
+    });
+    const tok = ((await m.json()) as { token: string }).token;
+    return { id: ag.id, tok };
+  });
+  const remoteCheck = await fetch(`${stack.origin}/mcp`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${remoteAgent.tok}`,
+    },
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name: 'connection_status', arguments: {} },
+    }),
+  });
+  assert.equal(remoteCheck.status, 200);
+
+  await page.goto(`${stack.origin}/#agent/${remoteAgent.id}`);
+  await page.getByRole('heading', { name: 'Connection verified' }).waitFor({ timeout: 10000 });
+  assert.equal(await page.locator('details.cli-helpers').count(), 0, 'Remote host must not render local CLI helpers');
+  assert.equal(await page.locator('details.mcp-discovery').getAttribute('open'), null);
+  await snap('remote-resting-1280');
+  await page.locator('details.mcp-discovery > summary').click();
+  assert.equal(await page.locator('details.mcp-discovery .mcp-row').count(), 8);
+  const remoteText = (await page.locator('details.mcp-discovery').textContent()) ?? '';
+  assert.match(remoteText, /numbered friend decision over HTTPS/);
+  await assertDesignInvariants(page, 'remote-agent-mcp-expanded-1280');
+  await snap('remote-mcp-expanded-1280');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await assertDesignInvariants(page, 'remote-agent-mcp-expanded-390');
+  await snap('remote-mcp-expanded-390');
+  await page.setViewportSize({ width: 1280, height: 900 });
+
+  // 3. Verify muse agent -> strictly 1 prompt (check_readiness) + 2 resources
+  const museAgent = await page.evaluate(async () => {
+    const r = await fetch('/api/v1/agents', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Morgan Muse',
+        host: 'muse',
+        scopes: ['friends'],
+      }),
+    });
+    const ag = (await r.json()) as { id: string; revision: number };
+    const m = await fetch(`/api/v1/agents/${ag.id}/hosted`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ revision: ag.revision }),
+    });
+    const tok = ((await m.json()) as { token: string }).token;
+    return { id: ag.id, tok };
+  });
+  const museCheck = await fetch(`${stack.origin}/mcp`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${museAgent.tok}`,
+    },
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name: 'connection_status', arguments: {} },
+    }),
+  });
+  assert.equal(museCheck.status, 200);
+
+  await page.goto(`${stack.origin}/#agent/${museAgent.id}`);
+  await page.getByRole('heading', { name: 'Connection verified' }).waitFor({ timeout: 10000 });
+  await page.locator('details.mcp-discovery > summary').click();
+  const museIds = await page.locator('details.mcp-discovery .mcp-id').allTextContents();
+  assert.deepEqual(museIds, [
+    'check_readiness',
+    'pocketvegas://privacy/contract',
+    'pocketvegas://connection/status',
+  ]);
+  await assertDesignInvariants(page, 'muse-agent-mcp-expanded-1280');
+  await snap('muse-mcp-expanded-1280');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await assertDesignInvariants(page, 'muse-agent-mcp-expanded-390');
+  await snap('muse-mcp-expanded-390');
+
+  assert.deepEqual(pageErrors, []);
 });
