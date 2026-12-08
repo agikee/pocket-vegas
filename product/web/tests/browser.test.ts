@@ -878,6 +878,7 @@ test('signed-in usability polish: checklist, invite deep link, delegate matrix, 
     { stdio: 'pipe' },
   );
   await musePage.goto(stack.origin + '/#desk');
+  await musePage.reload();
   await musePage.locator('.setup-checklist').waitFor();
   assert.equal(await musePage.locator('.checklist-count').textContent(), '1 of 3');
   assert.equal(
@@ -1532,6 +1533,7 @@ test('verified #agent/:id surfaces host-appropriate MCP prompts, read-only resou
   assert.equal(remoteCheck.status, 200);
 
   await page.goto(`${stack.origin}/#agent/${remoteAgent.id}`);
+  await page.getByRole('heading', { name: 'Morgan Claude Web' }).waitFor({ timeout: 10000 });
   await page.getByRole('heading', { name: 'Connection verified' }).waitFor({ timeout: 10000 });
   assert.equal(await page.locator('details.cli-helpers').count(), 0, 'Remote host must not render local CLI helpers');
   assert.equal(await page.locator('details.mcp-discovery').getAttribute('open'), null);
@@ -1583,6 +1585,7 @@ test('verified #agent/:id surfaces host-appropriate MCP prompts, read-only resou
   assert.equal(museCheck.status, 200);
 
   await page.goto(`${stack.origin}/#agent/${museAgent.id}`);
+  await page.getByRole('heading', { name: 'Morgan Muse' }).waitFor({ timeout: 10000 });
   await page.getByRole('heading', { name: 'Connection verified' }).waitFor({ timeout: 10000 });
   await page.locator('details.mcp-discovery > summary').click();
   const museIds = await page.locator('details.mcp-discovery .mcp-id').allTextContents();
