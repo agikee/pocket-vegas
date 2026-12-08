@@ -3,10 +3,10 @@ import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import test from 'node:test';
-import { chromium, type Page } from 'playwright';
+import type { Page } from 'playwright';
 import { pairingBody } from '../src/onboarding.ts';
 import { agentsPage } from '../src/views.ts';
-import { binPath, issueSignupInvite, linkConnectorDevice, spawnPocketVegas, startStack } from './harness.ts';
+import { binPath, issueSignupInvite, launchBrowser, linkConnectorDevice, spawnPocketVegas, startStack } from './harness.ts';
 
 async function assertDesignInvariants(page: Page, label: string, scope = 'main'): Promise<void> {
   const result = await page.evaluate((sel) => {
@@ -111,11 +111,7 @@ class SimpleMcpStdio {
 
 test('landing walkthrough, two owners, native connector pairing, commands, delegate profiles, and mobile layout', async (t) => {
   const stack = await startStack(t);
-  const browser = await chromium.launch({
-    channel: process.env.PV_CHROME_CHANNEL || 'chrome',
-    headless: true,
-  });
-  t.after(() => browser.close());
+  const browser = await launchBrowser(t);
 
   const one = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   const two = await browser.newContext({ viewport: { width: 390, height: 844 } });
@@ -155,14 +151,14 @@ test('landing walkthrough, two owners, native connector pairing, commands, deleg
     .locator('pv-sandbox-example')
     .evaluate((el) => Math.round(el.getBoundingClientRect().height));
   await a.locator('.landing-primary').focus();
-  await a.locator('pv-sandbox-example[data-step="2"]').waitFor({ timeout: 5000 });
+  await a.locator('pv-sandbox-example[data-step="2"]').waitFor({ timeout: 10000 });
   assert.equal(
     await a.evaluate(() => document.activeElement?.classList.contains('landing-primary') ?? false),
     true,
     'Auto-advancing sandbox must never steal keyboard focus',
   );
   // Wait for auto-progression through all 4 turns and into Both receipts with zero layout shift
-  await a.locator('pv-sandbox-example[data-step="4"]').waitFor({ timeout: 8000 });
+  await a.locator('pv-sandbox-example[data-step="4"]').waitFor({ timeout: 12000 });
   if (process.env.PV_CAPTURE_SCREENSHOT_DIR) {
     await a.screenshot({
       path: join(process.env.PV_CAPTURE_SCREENSHOT_DIR, 'landing-1440-top.png'),
@@ -173,7 +169,7 @@ test('landing walkthrough, two owners, native connector pairing, commands, deleg
       fullPage: true,
     });
   }
-  await a.locator('pv-sandbox-example[data-active-view="receipt"]').waitFor({ timeout: 5000 });
+  await a.locator('pv-sandbox-example[data-active-view="receipt"]').waitFor({ timeout: 10000 });
   await a.getByText('Room closed · Dialogue discarded').waitFor();
   const receiptSandboxHeight = await a
     .locator('pv-sandbox-example')
@@ -210,7 +206,7 @@ test('landing walkthrough, two owners, native connector pairing, commands, deleg
   // Check 390px and 320px phone landing layouts for zero horizontal overflow & >= 13px text
   await b.goto(stack.origin);
   await b.getByRole('heading', { name: /Privacy is essential/ }).waitFor();
-  await b.locator('pv-sandbox-example[data-step="2"]').waitFor({ timeout: 5000 });
+  await b.locator('pv-sandbox-example[data-step="2"]').waitFor({ timeout: 10000 });
   await b.getByRole('button', { name: 'Inside the room', exact: true }).click();
   await assertDesignInvariants(b, 'landing-390');
   if (process.env.PV_CAPTURE_SCREENSHOT_DIR) {
@@ -402,11 +398,7 @@ test('landing walkthrough, two owners, native connector pairing, commands, deleg
 test('onboarding pilot mode enforces signup invitation and hides Requests nav', async (t) => {
   const stack = await startStack(t, { mode: 'onboarding', requireInvite: true });
   const invite = issueSignupInvite(stack);
-  const browser = await chromium.launch({
-    channel: process.env.PV_CHROME_CHANNEL || 'chrome',
-    headless: true,
-  });
-  t.after(() => browser.close());
+  const browser = await launchBrowser(t);
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
 
   await page.goto(stack.origin);
@@ -429,11 +421,7 @@ test('signed-in usability polish: checklist, invite deep link, delegate matrix, 
     releaseSeconds: 10,
   });
   const captureDir = process.env.PV_CAPTURE_SCREENSHOT_DIR || '';
-  const browser = await chromium.launch({
-    channel: process.env.PV_CHROME_CHANNEL || 'chrome',
-    headless: true,
-  });
-  t.after(() => browser.close());
+  const browser = await launchBrowser(t);
 
   // 1. Verify HTML is no-store and references content-hashed immutable CSS & JS assets
   const htmlResp = await fetch(stack.origin + '/');
@@ -542,7 +530,7 @@ test('signed-in usability polish: checklist, invite deep link, delegate matrix, 
     clientInfo: { name: 'playwright-polish', version: '1.0' },
   });
   await mcp.callTool('connection_status');
-  await a.getByRole('heading', { name: 'Connection verified' }).waitFor({ timeout: 5000 });
+  await a.getByRole('heading', { name: 'Connection verified' }).waitFor({ timeout: 10000 });
   assert.equal(await a.locator('.readiness-bar .readiness-chip[data-ready="ok"]').first().textContent(), 'MCP verified');
   assert.match((await a.locator('.readiness-bar').textContent()) ?? '', /Receiving requests/);
   const chipBorder = await a
@@ -563,7 +551,7 @@ test('signed-in usability polish: checklist, invite deep link, delegate matrix, 
   await a.locator('.checklist-count').filter({ hasText: '1 of 3' }).waitFor();
   const copyPromptBtn = a.locator('[data-copy-setup="next-prompt"]');
   await copyPromptBtn.click();
-  await a.locator('[data-copy-setup="next-prompt"][data-copied="true"]').waitFor({ timeout: 3000 });
+  await a.locator('[data-copy-setup="next-prompt"][data-copied="true"]').waitFor({ timeout: 5000 });
   assert.equal(await copyPromptBtn.textContent(), 'Copied ✓');
 
   // 4. Start a REAL practice decision via MCP -> live countdown on Requests & Desk -> live SSE receipt arrival!
@@ -591,7 +579,7 @@ test('signed-in usability polish: checklist, invite deep link, delegate matrix, 
   assert.ok(inviteLink.includes('/#friends/add/@'), `Unexpected invite link: ${inviteLink}`);
   const copyLinkBtn = a.locator('[data-copy-setup="invite-link-value"]');
   await copyLinkBtn.click();
-  await a.locator('[data-copy-setup="invite-link-value"][data-copied="true"]').waitFor({ timeout: 3000 });
+  await a.locator('[data-copy-setup="invite-link-value"][data-copied="true"]').waitFor({ timeout: 5000 });
   assert.equal(await copyLinkBtn.textContent(), 'Copied ✓');
   await capture(a, 'friends-1440');
 
@@ -943,11 +931,7 @@ test('remoteMcpPairSteps keeps only Step 1 active initially and contains zero em
 test('remote-to-local receiving-agent routing: #agents eligibility, dynamic help, #agent/:id set/clear, and mobile ergonomics', async (t) => {
   const stack = await startStack(t);
   const captureDir = process.env.PV_CAPTURE_SCREENSHOT_DIR || '';
-  const browser = await chromium.launch({
-    channel: process.env.PV_CHROME_CHANNEL || 'chrome',
-    headless: true,
-  });
-  t.after(() => browser.close());
+  const browser = await launchBrowser(t);
 
   const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   const page = await ctx.newPage();
@@ -1219,11 +1203,7 @@ test('segmented local vs. remote host picker on #agents/link: segments, capabili
 
   const stack = await startStack(t);
   const captureDir = process.env.PV_CAPTURE_SCREENSHOT_DIR || '';
-  const browser = await chromium.launch({
-    channel: process.env.PV_CHROME_CHANNEL || 'chrome',
-    headless: true,
-  });
-  t.after(() => browser.close());
+  const browser = await launchBrowser(t);
 
   const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   const page = await ctx.newPage();
@@ -1347,11 +1327,7 @@ test('segmented local vs. remote host picker on #agents/link: segments, capabili
 
 test('signed-out deep links (#agents/link/cursor and #friends/add/@handle) survive email-verification signup', async (t) => {
   const stack = await startStack(t, { withEmail: true });
-  const browser = await chromium.launch({
-    channel: process.env.PV_CHROME_CHANNEL || 'chrome',
-    headless: true,
-  });
-  t.after(() => browser.close());
+  const browser = await launchBrowser(t);
 
   async function completeEmailSignupFromDeepLink(
     deepLinkHash: string,

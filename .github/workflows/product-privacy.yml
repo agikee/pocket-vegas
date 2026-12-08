@@ -11,7 +11,7 @@ permissions:
 jobs:
   privacy:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: product
@@ -28,6 +28,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y postgresql-16 bubblewrap
           echo /usr/lib/postgresql/16/bin >> "$GITHUB_PATH"
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
       - name: Rust formatting and lints
         run: |
           cargo fmt --check
@@ -36,17 +37,18 @@ jobs:
         run: |
           cargo build --workspace
           cargo test --workspace -- --test-threads=1
-      - name: Typecheck and build web console
+      - name: Typecheck, build, and browser-test web console
         working-directory: product/web
         run: |
           npm ci --no-audit --no-fund
           npm run typecheck
           npm run build
+          npx playwright install --with-deps chromium
+          npm test
       - name: Clean-start check
         run: python3 test/clean-start.py
       - name: Isolated two-seat E2E privacy verification (with Linux bubblewrap & strict seccomp)
         run: |
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
           PV_REQUIRE_BWRAP=1 python3 test/isolated-e2e.py
       - name: Zero tracked JS source audit
         working-directory: .

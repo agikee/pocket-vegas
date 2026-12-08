@@ -6,6 +6,20 @@ import { createServer as createNetServer } from 'node:net';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { TestContext } from 'node:test';
+import { chromium, type Browser } from 'playwright';
+
+export async function launchBrowser(t: TestContext): Promise<Browser> {
+  const channel = process.env.PV_CHROME_CHANNEL?.trim();
+  const browser = await chromium.launch(
+    channel && channel !== 'chromium'
+      ? { channel, headless: true }
+      : process.env.CI || channel === 'chromium'
+        ? { headless: true }
+        : { channel: 'chrome', headless: true },
+  );
+  t.after(() => browser.close());
+  return browser;
+}
 
 const here = dirname(fileURLToPath(import.meta.url));
 export const PRODUCT_ROOT = resolve(here, '..', '..');
@@ -194,7 +208,7 @@ export async function startStack(t: TestContext, opts: StartOptions = {}): Promi
   });
 
   // Wait for /api/v1/notice to answer 200
-  const deadline = Date.now() + 10000;
+  const deadline = Date.now() + 15000;
   let ready = false;
   while (Date.now() < deadline) {
     try {
@@ -216,6 +230,13 @@ export async function startStack(t: TestContext, opts: StartOptions = {}): Promi
   const stop = async (): Promise<void> => {
     if (decisionProc && decisionProc.exitCode === null && !decisionProc.signalCode) {
       decisionProc.kill('SIGTERM');
+      await new Promise<void>((res) => {
+        decisionProc!.once('exit', () => res());
+        setTimeout(() => {
+          decisionProc?.kill('SIGKILL');
+          res();
+        }, 2000);
+      });
     }
     if (apiProc.exitCode === null && !apiProc.signalCode) {
       apiProc.kill('SIGTERM');

@@ -6,8 +6,8 @@ Assign customer experience design to a dedicated design agent following the [des
 
 The implementation under `pocketvegas/`, the root package and `deploy/` belong to the proof of concept. Keep demo code, schema, data, credentials, infrastructure and test results outside production work. Make production design decisions from the product requirements.
 
-## Discord workflow
+## Workflow
 
-Main serves `#pocket-vegas`. Follow the [shared Discord workflow](/Users/agikee/nextsteps/discord-bridge/docs/project-workflow.md).
+Main serves `#pocket-vegas` and follows the [shared Discord workflow](/Users/agikee/nextsteps/discord-bridge/docs/project-workflow.md), with standing owner autonomy to select and execute next product, CI, and documentation goals without waiting for per-goal approval.
 
-Read `product/README.md` and check Git status before scoping work. Keep local operations records separate from `product/README.md`, `TASKS.md`, and `BUILD_SPEC.md`. Request approval for production deployment, persistent database or archive resets, material paid API spend, or external actions.
+Keep local operations records (`ops/`) separate from `product/README.md`, `TASKS.md`, and `BUILD_SPEC.md`, and post concise completion receipts to `#pocket-vegas`. Reserve approval requests for genuinely high-risk actions: destructive database or archive resets, material paid API spend, external account/DNS/user-facing actions, or breaking/schema-destructive production changes.

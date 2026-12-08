@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
-import { chromium, type Page } from 'playwright';
-import { startStack } from './harness.ts';
+import type { Page } from 'playwright';
+import { launchBrowser, startStack } from './harness.ts';
 
 test('email signup, password reset, and owner-confirmed deletion scrub tokens from screen and address bar', async (t) => {
   const stack = await startStack(t, { withEmail: true });
@@ -66,11 +66,7 @@ test('email signup, password reset, and owner-confirmed deletion scrub tokens fr
   const first = await enroll('jordan');
   const second = await enroll('robin');
 
-  const browser = await chromium.launch({
-    channel: process.env.PV_CHROME_CHANNEL || 'chrome',
-    headless: true,
-  });
-  t.after(() => browser.close());
+  const browser = await launchBrowser(t);
 
   const desktop = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   const phone = await browser.newPage({ viewport: { width: 320, height: 720 } });
