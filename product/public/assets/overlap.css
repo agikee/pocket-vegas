@@ -311,11 +311,23 @@ body:has(.nav[hidden]) .topbar .container {
   margin-left: auto;
   color: var(--text);
   font-size: var(--text-ui);
-  font-weight: 650;
-  text-underline-offset: 4px;
+  font-weight: 590;
+  text-decoration: none;
   min-height: 44px;
+  padding: 0 15px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.03);
   display: inline-flex;
   align-items: center;
+  transition:
+    background-color 160ms var(--ease-out),
+    border-color 160ms var(--ease-out);
+}
+
+.entry-switch:hover {
+  background: rgba(255, 255, 255, 0.075);
+  border-color: rgba(255, 255, 255, 0.28);
 }
 
 .profile {
@@ -916,18 +928,28 @@ select option {
   display: flex;
   align-items: flex-start;
   gap: 10px;
-  border: 1px solid var(--control-line);
-  padding: 12px;
-  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(11, 16, 18, 0.56);
+  padding: 12px 14px;
+  border-radius: 8px;
   margin-top: 8px;
   cursor: pointer;
   font-size: var(--text-body);
   font-weight: 560;
+  transition:
+    border-color 160ms var(--ease-out),
+    background-color 160ms var(--ease-out);
+}
+
+.option:hover {
+  border-color: rgba(255, 255, 255, 0.24);
+  background: rgba(255, 255, 255, 0.03);
 }
 
 .option:has(input:checked) {
-  background: var(--success-surface);
-  border-color: var(--accent);
+  background: rgba(158, 222, 208, 0.09);
+  border-color: rgba(158, 222, 208, 0.42);
+  color: var(--text);
 }
 
 .option input {
@@ -1004,21 +1026,33 @@ select option {
 
 .choices {
   display: flex;
-  align-items: start;
+  align-items: stretch;
   flex-wrap: wrap;
-  gap: 0 22px;
-  margin: 8px 0;
+  gap: 10px;
+  margin: 12px 0 4px;
 }
 
 .choices .option {
   margin: 0;
   align-items: center;
   min-height: 44px;
-  background: transparent;
-  border: 0;
-  border-radius: 6px;
-  padding: 6px 12px;
-  font-weight: 520;
+  padding: 9px 15px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 8px;
+  background: rgba(11, 16, 18, 0.56);
+  font-size: var(--text-ui);
+  font-weight: 560;
+}
+
+.choices .option:hover {
+  border-color: rgba(255, 255, 255, 0.24);
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.choices .option:has(input:checked) {
+  background: rgba(158, 222, 208, 0.09);
+  border-color: rgba(158, 222, 208, 0.42);
+  color: var(--text);
 }
 
 .choices .option input {
@@ -1894,23 +1928,26 @@ td {
   align-items: flex-start;
   gap: 10px;
   min-height: 48px;
-  padding: 11px 12px;
-  border: 1px solid var(--rule);
-  border-radius: 6px;
-  background: var(--raised);
+  padding: 12px 13px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 8px;
+  background: rgba(11, 16, 18, 0.56);
   cursor: pointer;
   transition:
     border-color 160ms var(--ease-out),
-    background-color 160ms var(--ease-out);
+    background-color 160ms var(--ease-out),
+    box-shadow 160ms var(--ease-out);
 }
 
 .field-toggle:hover {
-  border-color: var(--control-line);
+  border-color: rgba(255, 255, 255, 0.22);
+  background: rgba(255, 255, 255, 0.03);
 }
 
 .field-toggle:has(input:checked) {
-  background: var(--success-surface);
-  border-color: var(--accent);
+  background: rgba(158, 222, 208, 0.08);
+  border-color: rgba(158, 222, 208, 0.36);
+  box-shadow: inset 0 1px 0 rgba(158, 222, 208, 0.12);
 }
 
 .field-toggle input {
@@ -1986,10 +2023,11 @@ td {
 
 .visibility-summary {
   min-width: 0;
-  border: 1px solid var(--rule);
-  border-radius: 7px;
-  background: var(--raised);
-  padding: 18px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 10px;
+  background: linear-gradient(180deg, rgba(22, 31, 35, 0.82) 0%, rgba(15, 22, 25, 0.94) 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  padding: 18px 20px;
 }
 
 .visibility-summary .small-title {
@@ -2726,10 +2764,13 @@ td {
 
 /* Requests & meetings */
 .request-panel {
-  border: 1px solid var(--rule);
-  border-radius: 8px;
-  background: var(--violet-surface);
-  padding: 20px;
+  border: 1px solid rgba(203, 184, 249, 0.26);
+  border-radius: 10px;
+  background: linear-gradient(135deg, rgba(36, 31, 52, 0.94) 0%, rgba(19, 18, 28, 0.98) 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(203, 184, 249, 0.16),
+    0 12px 32px -18px rgba(0, 0, 0, 0.6);
+  padding: 20px 22px;
 }
 
 .request-panel .note {
@@ -2749,9 +2790,25 @@ td {
 }
 
 .request-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   font-size: var(--text-meta);
   font-weight: 620;
-  color: var(--muted);
+  color: var(--warning);
+}
+
+.request-status::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+  flex: none;
+}
+
+.request-status[data-status="approved"] {
+  color: var(--accent);
 }
 
 .request-meta {
@@ -2788,11 +2845,17 @@ td {
 
 .report-line {
   border-top: 1px solid var(--rule);
-  padding: 14px 0;
+  padding: 14px 10px;
+  margin-inline: -10px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
+  transition: background-color 160ms var(--ease-out);
+}
+
+.report-line:hover {
+  background: rgba(255, 255, 255, 0.03);
 }
 
 .report-line:last-child {
@@ -2880,6 +2943,16 @@ td {
 
 .entry-form {
   max-width: 560px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 10px;
+  background: linear-gradient(180deg, rgba(22, 31, 35, 0.86) 0%, rgba(16, 23, 26, 0.94) 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  padding: 24px 26px 26px;
+}
+
+.entry-form > .field:first-child,
+.entry-form > .entry-fields:first-child {
+  margin-top: 0;
 }
 
 .entry-form > .field {
@@ -2931,11 +3004,19 @@ td {
   align-items: center;
   gap: 7px;
   margin-top: 4px;
-  border: 1px solid var(--control-line);
-  border-radius: 5px;
-  background: var(--raised);
-  padding-inline-start: 11px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 8px;
+  background: rgba(11, 16, 18, 0.72);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.28);
+  padding-inline-start: 13px;
   font-weight: 450;
+  transition:
+    border-color 160ms var(--ease-out),
+    box-shadow 160ms var(--ease-out);
+}
+
+.public-handle .handle-input:hover {
+  border-color: rgba(255, 255, 255, 0.24);
 }
 
 .public-handle .handle-input > span {
@@ -2953,8 +3034,9 @@ td {
 }
 
 .handle-input:focus-within {
-  outline: 3px solid var(--focus);
-  outline-offset: 2px;
+  border-color: rgba(158, 222, 208, 0.65);
+  box-shadow: 0 0 0 3px rgba(158, 222, 208, 0.16);
+  outline: 0;
 }
 
 .handle-input input:focus-visible {
@@ -3081,12 +3163,16 @@ td {
   justify-content: center;
   gap: 12px;
   padding: 10px 14px;
-  border: 1px solid #8e918f;
-  border-radius: 4px;
-  background: #131314;
-  color: #e3e3e3;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.04);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  color: var(--text);
   font-size: var(--text-ui);
-  font-weight: 560;
+  font-weight: 580;
+  transition:
+    background-color 160ms var(--ease-out),
+    border-color 160ms var(--ease-out);
 }
 
 .entry-form .google-login img {
@@ -3094,7 +3180,8 @@ td {
 }
 
 .entry-form .google-login:hover {
-  background: #262727;
+  background: rgba(255, 255, 255, 0.085);
+  border-color: rgba(255, 255, 255, 0.28);
 }
 
 .auth-divider {
@@ -3110,7 +3197,7 @@ td {
 .auth-divider::after {
   content: "";
   flex: 1;
-  border-top: 1px solid var(--rule);
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
 }
 
 .google-identity,
@@ -3165,6 +3252,17 @@ td {
 
 .account-action .form-foot {
   justify-content: flex-start;
+}
+
+.settings-layout .side > [data-logout] {
+  width: 100%;
+  margin-top: 14px;
+}
+
+.settings-layout .account-removal {
+  margin-top: 20px;
+  border-top: 1px solid var(--rule);
+  padding-top: 8px;
 }
 
 .account-removal {
@@ -3685,6 +3783,11 @@ dialog[open] {
     padding: 15px;
   }
 
+  .report-line {
+    padding-inline: 0;
+    margin-inline: 0;
+  }
+
   .field-grid {
     grid-template-columns: 1fr;
   }
@@ -3826,6 +3929,10 @@ dialog[open] {
 
   .paper-panel {
     padding: 16px;
+  }
+
+  .entry-form {
+    padding: 18px 16px 20px;
   }
 
   .report-line {

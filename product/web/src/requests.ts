@@ -181,7 +181,9 @@ function requestCard(r: RequestRow): string {
   return (
     '<article class="request-panel"><div class="request-head"><h3>' +
     h(r.friend) +
-    '</h3><span class="request-status">' +
+    '</h3><span class="request-status" data-status="' +
+    h(r.status) +
+    '">' +
     h(statusBadge) +
     '</span></div>' +
     timing +
