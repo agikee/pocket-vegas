@@ -134,6 +134,13 @@ code[tabindex]:focus-visible {
   outline-offset: 4px;
 }
 
+.field :is(input, select, textarea):focus-visible,
+.connect-copy input:focus-visible {
+  outline: 0;
+  border-color: var(--focus);
+  box-shadow: 0 0 0 3px rgba(140, 255, 225, 0.24);
+}
+
 ::selection {
   color: var(--on-action);
   background: var(--accent);
@@ -287,8 +294,10 @@ body:has(.nav[hidden]) .topbar .container {
   transition: background-color 160ms var(--ease-out);
 }
 
-.nav a:hover::before {
-  background: rgba(255, 255, 255, 0.06);
+@media (hover: hover) {
+  .nav a:hover::before {
+    background: rgba(255, 255, 255, 0.06);
+  }
 }
 
 .nav a:hover,
@@ -1811,8 +1820,15 @@ td {
   display: grid;
   justify-items: start;
   gap: 12px;
-  padding: 14px 0;
-  border-block: 1px solid var(--rule);
+  padding: 16px 18px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 10px;
+  background: linear-gradient(180deg, rgba(22, 31, 35, 0.84) 0%, rgba(15, 22, 25, 0.94) 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+
+.side .search-match .primary {
+  width: 100%;
 }
 
 #person-match:not(:empty) {
@@ -1820,8 +1836,33 @@ td {
 }
 
 .incoming-friend {
-  padding: 14px 0;
-  border-block-start: 1px solid var(--rule);
+  padding: 18px 20px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 10px;
+  background: linear-gradient(180deg, rgba(22, 31, 35, 0.84) 0%, rgba(15, 22, 25, 0.94) 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+
+.incoming-friend + .incoming-friend {
+  margin-top: 12px;
+}
+
+@media (hover: hover) {
+  .friend-table tbody tr {
+    transition: background-color 160ms var(--ease-out);
+  }
+
+  .friend-table tbody tr:hover {
+    background: rgba(255, 255, 255, 0.025);
+  }
+
+  .agent-entry {
+    transition: background-color 160ms var(--ease-out);
+  }
+
+  .agent-entry:hover {
+    background: rgba(255, 255, 255, 0.025);
+  }
 }
 
 .incoming-friend .flat-item {
@@ -2388,9 +2429,10 @@ td {
 
 .connect-value code {
   display: block;
-  background: var(--raised);
-  border: 1px solid var(--rule);
-  border-radius: 4px;
+  background: rgba(11, 16, 18, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 8px;
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.28);
   padding: 9px 11px;
   font-family: var(--mono);
   font-size: var(--text-meta);
@@ -2432,10 +2474,18 @@ td {
   font-family: var(--mono);
   font-size: var(--text-body);
   line-height: 1.25;
-  border: 1px solid var(--control-line);
-  background: var(--raised);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(11, 16, 18, 0.72);
   color: var(--text);
-  border-radius: 5px;
+  border-radius: 8px;
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.28);
+  transition:
+    border-color 160ms var(--ease-out),
+    box-shadow 160ms var(--ease-out);
+}
+
+.connect-copy input:hover {
+  border-color: rgba(255, 255, 255, 0.24);
 }
 
 .connect-copy .secondary {
@@ -2512,6 +2562,17 @@ td {
 .pair-step:first-child {
   border-top: 0;
   padding-top: 4px;
+}
+
+.pair-step[data-step-state="active"] {
+  background: rgba(158, 222, 208, 0.035);
+  margin-inline: -16px;
+  padding-inline: 16px;
+  border-radius: 8px;
+}
+
+.pair-step[data-step-state="active"]:first-child {
+  padding-top: 12px;
 }
 
 .pair-step .step-title {
@@ -2627,9 +2688,10 @@ td {
 .json-block {
   margin: 0;
   padding: 10px 12px;
-  border: 1px solid var(--rule);
-  border-radius: 4px;
-  background: var(--raised);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 8px;
+  background: rgba(11, 16, 18, 0.72);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.28);
   overflow-x: auto;
   max-width: 100%;
 }
@@ -2681,9 +2743,10 @@ td {
 
 .availability-modes dd code {
   display: block;
-  background: var(--raised);
-  border: 1px solid var(--rule);
-  border-radius: 4px;
+  background: rgba(11, 16, 18, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 8px;
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.28);
   padding: 8px 10px;
   font-family: var(--mono);
   font-size: var(--text-meta);
@@ -3305,7 +3368,7 @@ td {
 .host-authorization main {
   width: min(33rem, calc(100% - 2.5rem));
   margin-inline: auto;
-  padding-block: clamp(32px, 8vh, 80px);
+  padding-block: clamp(36px, 8vh, 84px);
 }
 
 .host-authorization h1 {
@@ -3322,7 +3385,12 @@ td {
 }
 
 .host-authorization .paper-panel {
-  border-top: 3px solid var(--accent);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 12px;
+  padding: 26px 28px;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.07),
+    0 20px 56px -20px rgba(0, 0, 0, 0.65);
 }
 
 .host-authorization .field input {
@@ -3933,6 +4001,15 @@ dialog[open] {
 
   .entry-form {
     padding: 18px 16px 20px;
+  }
+
+  .host-authorization .paper-panel {
+    padding: 20px 18px;
+  }
+
+  .pair-step[data-step-state="active"] {
+    margin-inline: -12px;
+    padding-inline: 12px;
   }
 
   .report-line {
