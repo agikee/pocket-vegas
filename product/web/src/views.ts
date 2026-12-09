@@ -993,25 +993,14 @@ export function agentsPage(
   const acceptedFriends = s.friends.filter((f) => f.state === 'accepted');
   const canDelegateAccess = acceptedFriends.length > 0 || Boolean(a?.accessFriend);
   const accessEnabled = Boolean(a?.scopes.includes('access'));
-  return (
-    heading(
-      a ? a.name : 'Link an agent',
-      a
-        ? a.host && a.host !== 'generic'
-          ? hostName(a.host) + ' connection'
-          : 'Manage this connection and its permissions.'
-        : 'Choose your app and what it can do on your behalf.',
-      link('All agents', 'agents'),
-    ) +
-    (a ? connectionPanel(a, pilot, s.me.incomingAgentId) : '') +
-    (a ? connectionRoutingSection(s, a) : '') +
+  const agentForm =
     '<form class="paper-panel set-up" data-op="agent" data-id="' +
     (a?.id ?? '') +
     '" data-revision="' +
     (a?.revision ?? '') +
     '">' +
     (a
-      ? ''
+      ? '<h2 class="panel-title">Permissions &amp; settings</h2>'
       : hostSelect(selectedHost) +
         '<p class="note host-note" id="host-note">' +
         h(hostNote(selectedHost)) +
@@ -1103,7 +1092,32 @@ export function agentsPage(
         '>' +
         h(hostSubmitLabel(selectedHost)) +
         '</button>') +
-    '</div></form>'
+    '</div></form>';
+  const linkAside =
+    '<aside class="side link-aside"><h2 class="panel-title">How linking works</h2>' +
+    '<dl class="link-facts">' +
+    '<div><dt>One-time setup</dt><dd>Pairing codes expire in 10 minutes. Remote MCP also supports OAuth 2.1 or revocable 90-day Bearer tokens.</dd></div>' +
+    '<div><dt>Bounded permissions</dt><dd>This agent can only perform the actions you check here. Update or restrict scopes anytime.</dd></div>' +
+    '<div><dt>Instant revocation</dt><dd>Disconnect any connection from Agents to stop its credential immediately.</dd></div>' +
+    '</dl></aside>';
+  return (
+    heading(
+      a ? a.name : 'Link an agent',
+      a
+        ? a.host && a.host !== 'generic'
+          ? hostName(a.host) + ' connection'
+          : 'Manage this connection and its permissions.'
+        : 'Choose your app and what it can do on your behalf.',
+      link('All agents', 'agents'),
+    ) +
+    (a
+      ? '<div class="agent-workspace"><div class="agent-workspace-main">' +
+        connectionPanel(a, pilot, s.me.incomingAgentId) +
+        connectionRoutingSection(s, a) +
+        '</div>' +
+        agentForm +
+        '</div>'
+      : '<div class="columns link-workspace">' + agentForm + linkAside + '</div>')
   );
 }
 

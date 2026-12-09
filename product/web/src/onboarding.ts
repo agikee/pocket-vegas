@@ -1,5 +1,5 @@
 import type { Agent, AppState } from './types.ts';
-import { h, icon, link, time } from './ui.ts';
+import { agentTile, h, icon, link, time } from './ui.ts';
 import { agentHostCapabilities, ownerNextAction, supportsAgentAction } from './readiness.ts';
 
 interface HostEntry {
@@ -160,10 +160,14 @@ export function hostSelect(selected = 'codex'): string {
     '<div class="host-segments" role="group" aria-label="Connection type" data-host-segments>' +
     '<button type="button" class="host-segment" data-host-segment="local" aria-pressed="' +
     String(activeGroup === 'local') +
-    '"><strong>Local CLI &amp; IDE</strong><span>Single-binary connector</span></button>' +
+    '">' +
+    agentTile(false) +
+    '<span class="host-segment-copy"><strong>Local CLI &amp; IDE</strong><span>Single-binary connector</span></span></button>' +
     '<button type="button" class="host-segment" data-host-segment="remote" aria-pressed="' +
     String(activeGroup === 'remote') +
-    '"><strong>Remote web &amp; mobile MCP</strong><span>HTTPS OAuth 2.1 or Bearer</span></button>' +
+    '">' +
+    agentTile(true) +
+    '<span class="host-segment-copy"><strong>Remote web &amp; mobile MCP</strong><span>HTTPS OAuth 2.1 or Bearer</span></span></button>' +
     '</div>' +
     '<p class="note segment-summary" data-segment-summary>' +
     h(segmentSummary(activeGroup)) +
@@ -1119,7 +1123,11 @@ export function connectionPanel(
       h(time(a.verifiedAt)) +
       '.</p>' +
       readinessBar(a, pilot, incomingAgentId) +
-      fieldValue('Agent ID', a.id) +
+      '<div class="connect-value"><div class="command-label"><span class="field-label">Agent ID</span>' +
+      '<button type="button" class="text-button" data-copy-setup="agent-id-copy" aria-label="Copy agent ID">Copy</button>' +
+      '</div><code id="agent-id-copy" tabindex="0">' +
+      h(a.id) +
+      '</code></div>' +
       chatAccessNote(a, pilot) +
       mcpDiscoveryDisclosure(a);
     if (hosts[a.host] && !hosted(a.host)) {

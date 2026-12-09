@@ -611,6 +611,10 @@ test('signed-in usability polish: checklist, invite deep link, delegate matrix, 
     .evaluate((el) => getComputedStyle(el).borderTopWidth);
   assert.equal(chipBorder, '0px', '.readiness-chip must be unboxed typographic status');
   await assertDesignInvariants(a, 'agent-manage-1440');
+  const copyAgentIdBtn = a.locator('[data-copy-setup="agent-id-copy"]');
+  await copyAgentIdBtn.click();
+  await a.locator('[data-copy-setup="agent-id-copy"][data-copied="true"]').waitFor({ timeout: 5000 });
+  assert.equal(await copyAgentIdBtn.textContent(), 'Copied ✓');
   await capture(a, 'agent-manage-1440');
   await a.setViewportSize({ width: 390, height: 844 });
   await capture(a, 'agent-manage-390');
