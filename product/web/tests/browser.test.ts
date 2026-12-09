@@ -550,6 +550,20 @@ test('signed-in usability polish: checklist, invite deep link, delegate matrix, 
   await a.locator('#new-password').fill('long-enough-passphrase');
   await a.locator('#password-help[data-valid="ok"]').waitFor();
   assert.equal(await a.locator('#password-help').textContent(), '✓ 12+ characters');
+  const pwToggle = a.locator('[data-toggle-password="new-password"]');
+  await pwToggle.click();
+  assert.equal(await a.locator('#new-password').getAttribute('type'), 'text');
+  assert.equal(await pwToggle.getAttribute('aria-pressed'), 'true');
+  assert.equal(await pwToggle.textContent(), 'Hide');
+  await assertDesignInvariants(a, 'signup-password-toggle-1440');
+  await capture(a, 'signup-password-toggle-1440');
+  await a.setViewportSize({ width: 390, height: 844 });
+  await assertDesignInvariants(a, 'signup-password-toggle-390');
+  await capture(a, 'signup-password-toggle-390');
+  await pwToggle.click();
+  assert.equal(await a.locator('#new-password').getAttribute('type'), 'password');
+  assert.equal(await pwToggle.textContent(), 'Show');
+  await a.setViewportSize({ width: 1440, height: 900 });
   await assertDesignInvariants(a, 'signup-validation-1440');
   await capture(a, 'signup-validation-1440');
   await a.setViewportSize({ width: 390, height: 844 });
@@ -673,9 +687,18 @@ test('signed-in usability polish: checklist, invite deep link, delegate matrix, 
   await a.locator('[data-copy-setup="next-prompt"][data-copied="true"]').waitFor({ timeout: 5000 });
   assert.equal(await copyPromptBtn.textContent(), 'Copied ✓');
 
+  // 3b. Actionable "No receipts yet" empty state on #requests when practice-ready agent is verified
+  await a.locator('nav a[href="#requests"]').click();
+  const reqPracticeBtn = a.locator('[data-copy-setup="requests-practice-prompt"]');
+  await reqPracticeBtn.waitFor({ timeout: 10000 });
+  await reqPracticeBtn.click();
+  await a.locator('[data-copy-setup="requests-practice-prompt"][data-copied="true"]').waitFor({ timeout: 5000 });
+  assert.equal(await reqPracticeBtn.textContent(), 'Copied ✓');
+  await assertDesignInvariants(a, 'requests-practice-empty-1440');
+  await capture(a, 'requests-practice-empty-1440');
+
   // 4. Start a REAL practice decision via MCP -> live countdown on Requests & Desk -> live SSE receipt arrival!
   const practicePromise = mcp.callTool('practice_decision', {});
-  await a.locator('nav a[href="#requests"]').click();
   await a.locator('[data-release-at]').waitFor({ timeout: 10000 });
   const countdownText = (await a.locator('[data-countdown-text]').textContent()) ?? '';
   assert.match(countdownText, /^Decision releases in \d+s|^Releasing decision…/);
@@ -1805,6 +1828,147 @@ test('verified #agent/:id surfaces host-appropriate MCP prompts, read-only resou
   await page.setViewportSize({ width: 390, height: 844 });
   await assertDesignInvariants(page, 'muse-agent-mcp-expanded-390');
   await snap('muse-mcp-expanded-390');
+
+  assert.deepEqual(pageErrors, []);
+});
+
+test('friends client-side filter, / keyboard shortcut, and requests segmented filter ergonomics', async (t) => {
+  const stack = await startStack(t);
+  const browser = await launchBrowser(t);
+  const captureDir = process.env.PV_CAPTURE_SCREENSHOT_DIR || '';
+
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const page = await ctx.newPage();
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+
+  await register(page, stack.origin, 'Quinn Harper');
+
+  const fourFriends = [
+    {
+      id: 'f1',
+      state: 'accepted',
+      direction: 'sent',
+      peer: { name: 'Ada Lovelace', handle: 'ada_love' },
+      outgoing: { invite: true },
+      incoming: { invite: true },
+    },
+    {
+      id: 'f2',
+      state: 'accepted',
+      direction: 'sent',
+      peer: { name: 'Grace Hopper', handle: 'grace_h' },
+      outgoing: { invite: true },
+      incoming: { invite: false },
+    },
+    {
+      id: 'f3',
+      state: 'accepted',
+      direction: 'received',
+      peer: { name: 'Linus Torvalds', handle: 'linus_t' },
+      outgoing: { invite: false },
+      incoming: { invite: true },
+    },
+    {
+      id: 'f4',
+      state: 'accepted',
+      direction: 'sent',
+      peer: { name: 'Margaret Hamilton', handle: 'margaret_h' },
+      outgoing: { invite: true },
+      incoming: { invite: true },
+    },
+  ];
+  const sampleRequests = [
+    {
+      id: 'req-open-1',
+      proposal: '11111111-2222-3333-4444-555555555555',
+      friend: 'Ada Lovelace',
+      status: 'approved',
+      direction: 'sent',
+      optionCount: 3,
+      releaseAt: new Date(Date.now() + 55000).toISOString(),
+    },
+  ];
+  const sampleReceipts = [
+    {
+      id: 'rec-1',
+      proposal: 'aaaaaaaa-1111-2222-3333-444444444444',
+      friend: 'Grace Hopper',
+      option: 2,
+      outcome: 'agreed',
+    },
+    {
+      id: 'rec-2',
+      proposal: 'bbbbbbbb-1111-2222-3333-444444444444',
+      friend: 'Margaret Hamilton',
+      option: 1,
+      outcome: 'agreed',
+    },
+  ];
+
+  await page.route('**/api/v1/friends', (route) =>
+    route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(fourFriends) }),
+  );
+  await page.route('**/api/v1/decision-changes', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        requests: {
+          order: sampleRequests.map((_, idx) => -1 - idx),
+          changed: sampleRequests.map((row, idx) => ({ tag: `req-${idx}`, row })),
+        },
+        receipts: {
+          order: sampleReceipts.map((_, idx) => -1 - idx),
+          changed: sampleReceipts.map((row, idx) => ({ tag: `rec-${idx}`, row })),
+        },
+      }),
+    }),
+  );
+
+  // 1. Friends filter (>= 4 friends) + "/" keyboard focus + live count + zero-match + Escape clear
+  await page.locator('nav a[href="#friends"]').click();
+  await page.locator('[data-friend-filter]').waitFor({ timeout: 10000 });
+  await page.locator('h1').click();
+  await page.keyboard.press('/');
+  const focusedId = await page.evaluate(() => document.activeElement?.id ?? '');
+  assert.equal(focusedId, 'friend-filter-input', '"/" shortcut must focus friend filter input');
+  await page.locator('[data-friend-filter]').fill('grace');
+  assert.equal(await page.locator('[data-friend-filter-count]').textContent(), '1 of 4');
+  assert.equal(await page.locator('table.friend-table tbody tr:not([hidden])').count(), 1);
+  await assertDesignInvariants(page, 'friends-filter-1440');
+  if (captureDir) {
+    await page.screenshot({ path: join(captureDir, 'friends-filter-1440.png'), fullPage: true });
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+  await assertDesignInvariants(page, 'friends-filter-390');
+  if (captureDir) {
+    await page.screenshot({ path: join(captureDir, 'friends-filter-390.png'), fullPage: true });
+  }
+  await page.setViewportSize({ width: 1440, height: 900 });
+
+  await page.locator('[data-friend-filter]').fill('zzz_nomatch');
+  await page.locator('[data-friend-filter-empty]:not([hidden])').waitFor();
+  await page.keyboard.press('Escape');
+  assert.equal(await page.locator('[data-friend-filter]').inputValue(), '');
+  assert.equal(await page.locator('table.friend-table tbody tr:not([hidden])').count(), 4);
+
+  // 2. Requests segmented filter (All / Open / Receipts)
+  await page.locator('nav a[href="#requests"]').click();
+  await page.locator('[data-requests-filter="all"]').waitFor({ timeout: 10000 });
+  await assertDesignInvariants(page, 'requests-filter-1440');
+  if (captureDir) {
+    await page.screenshot({ path: join(captureDir, 'requests-filter-1440.png'), fullPage: true });
+  }
+  await page.locator('[data-requests-filter="open"]').click();
+  assert.equal(await page.locator('[data-requests-section="open"]').isVisible(), true);
+  assert.equal(await page.locator('[data-requests-section="receipts"]').isVisible(), false);
+  await page.locator('[data-requests-filter="receipts"]').click();
+  assert.equal(await page.locator('[data-requests-section="open"]').isVisible(), false);
+  assert.equal(await page.locator('[data-requests-section="receipts"]').isVisible(), true);
+  await page.locator('[data-requests-filter="all"]').click();
+  assert.equal(await page.locator('[data-requests-section="open"]').isVisible(), true);
+  assert.equal(await page.locator('[data-requests-section="receipts"]').isVisible(), true);
 
   assert.deepEqual(pageErrors, []);
 });

@@ -2,6 +2,7 @@ import type { Friend, MeetingRow, Receipt, RequestRow, SignedInState } from './t
 import { hosted, nextActionPanel } from './onboarding.ts';
 import { receiptLine, h, icon, link, heading, empty, submit, friendLabel, time } from './ui.ts';
 import { meetingAdvice } from './decision-help.ts';
+import { agentHostCapabilities } from './readiness.ts';
 
 export function formatReceiptText(r: Receipt & { releasedAt?: string | null }): string {
   const lines = [
@@ -286,6 +287,34 @@ export function requestsPage(s: SignedInState, controls: boolean): string {
       !receipts.some((v) => v.id === r.id),
   );
   const generic = !meetings.length || open.length > 0 || receipts.length > 0;
+  const showFilter = (open.length > 0 && receipts.length > 0) || receipts.length >= 3;
+  const filterBar = showFilter
+    ? '<div class="requests-filter" role="group" aria-label="Filter requests">' +
+      '<button type="button" class="requests-filter-btn" data-requests-filter="all" aria-pressed="true">All <span class="filter-num">' +
+      (open.length + receipts.length) +
+      '</span></button>' +
+      '<button type="button" class="requests-filter-btn" data-requests-filter="open" aria-pressed="false">Open <span class="filter-num">' +
+      open.length +
+      '</span></button>' +
+      '<button type="button" class="requests-filter-btn" data-requests-filter="receipts" aria-pressed="false">Receipts <span class="filter-num">' +
+      receipts.length +
+      '</span></button></div>'
+    : '';
+  const practiceReady =
+    receipts.length === 0 &&
+    open.length === 0 &&
+    s.agents.some(
+      (a) =>
+        a.state === 'linked' &&
+        Boolean(a.verifiedAt) &&
+        agentHostCapabilities(a.host).practice &&
+        a.scopes.includes('requests') &&
+        a.scopes.includes('receipts'),
+    );
+  const practiceEmptyAction = practiceReady
+    ? '<div class="empty-practice-action"><span class="sr-only" id="requests-practice-prompt">Pick a dinner spot with the practice agent.</span>' +
+      '<button type="button" class="secondary" data-copy-setup="requests-practice-prompt">Copy practice prompt</button></div>'
+    : '';
   return (
     heading(
       'Requests',
@@ -295,11 +324,12 @@ export function requestsPage(s: SignedInState, controls: boolean): string {
     '<div class="columns"><div class="stack">' +
     meetingList(meetings, false, s.requests, s.friends) +
     (generic
-      ? '<section><h2 class="panel-title">Open requests</h2>' +
+      ? filterBar +
+        '<section data-requests-section="open"><h2 class="panel-title">Open requests</h2>' +
         (open.length
           ? open.map(requestCard).join('')
           : empty('No open requests', 'When an agent sends a proposal, you’ll see it here.')) +
-        '</section><section><h2 class="panel-title">Decision receipts</h2>' +
+        '</section><section data-requests-section="receipts"><h2 class="panel-title">Decision receipts</h2>' +
         (receipts.length
           ? receipts
               .map((r) => {
@@ -319,7 +349,11 @@ export function requestsPage(s: SignedInState, controls: boolean): string {
                 );
               })
               .join('')
-          : empty('No receipts yet', 'After a decision, both owners can see the outcome here.')) +
+          : empty(
+              'No receipts yet',
+              'After a decision, both owners can see the outcome here.',
+              practiceEmptyAction,
+            )) +
         '</section>'
       : '') +
     '</div><aside class="side">' +

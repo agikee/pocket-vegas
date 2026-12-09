@@ -79,7 +79,8 @@ export function accountActionPage(
         formHtml(
           'password-reset',
           '<div class="field password-field"><div class="password-label"><label for="reset-password">New password</label><span class="note" id="reset-help">At least 12 characters</span></div>' +
-            '<input id="reset-password" name="password" type="password" autocomplete="new-password" minlength="12" required aria-describedby="reset-help"></div>' +
+            '<div class="password-wrap"><input id="reset-password" name="password" type="password" autocomplete="new-password" minlength="12" required aria-describedby="reset-help">' +
+            '<button type="button" class="password-toggle" data-toggle-password="reset-password" aria-pressed="false" aria-label="Show password">Show</button></div></div>' +
             submit('Save new password'),
         ),
       );

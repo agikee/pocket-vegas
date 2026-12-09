@@ -594,6 +594,7 @@ async function render(focus = false): Promise<void> {
         }
       } else if (view === 'requests') {
         main.innerHTML = requestsPage(signed, id === 'agent');
+        if (id !== 'agent') applyRequestsFilter(main);
       } else {
         main.innerHTML = empty('Page unavailable', 'Return to your desk.', link('Open desk', 'desk'));
       }
@@ -1099,6 +1100,50 @@ function addProfileField(form: HTMLFormElement): boolean {
   return true;
 }
 
+let requestsFilter: 'all' | 'open' | 'receipts' = 'all';
+
+function applyRequestsFilter(root: ParentNode): void {
+  const buttons = [...root.querySelectorAll<HTMLButtonElement>('[data-requests-filter]')];
+  if (!buttons.length) {
+    requestsFilter = 'all';
+    return;
+  }
+  for (const btn of buttons) {
+    btn.setAttribute('aria-pressed', String(btn.dataset.requestsFilter === requestsFilter));
+  }
+  const openSection = root.querySelector<HTMLElement>('[data-requests-section="open"]');
+  const receiptsSection = root.querySelector<HTMLElement>('[data-requests-section="receipts"]');
+  if (openSection) openSection.hidden = requestsFilter === 'receipts';
+  if (receiptsSection) receiptsSection.hidden = requestsFilter === 'open';
+}
+
+function applyFriendFilter(input: HTMLInputElement): void {
+  const section = input.closest('section') ?? document;
+  const rows = [...section.querySelectorAll<HTMLTableRowElement>('tbody tr[data-friend-search]')];
+  if (!rows.length) return;
+  const raw = input.value.trim();
+  const needle = raw.replace(/^@+/, '').toLowerCase();
+  let shown = 0;
+  for (const row of rows) {
+    const hay = row.dataset.friendSearch ?? '';
+    const match = !needle || hay.includes(needle);
+    row.hidden = !match;
+    if (match) shown += 1;
+  }
+  const countEl = section.querySelector<HTMLElement>('[data-friend-filter-count]');
+  if (countEl) {
+    countEl.textContent = needle ? String(shown) + ' of ' + String(rows.length) : '';
+  }
+  const table = section.querySelector<HTMLElement>('table.friend-table');
+  const emptyBox = section.querySelector<HTMLElement>('[data-friend-filter-empty]');
+  const emptyText = section.querySelector<HTMLElement>('[data-friend-filter-empty-text]');
+  if (table) table.hidden = shown === 0;
+  if (emptyBox) emptyBox.hidden = shown > 0;
+  if (emptyText && shown === 0) {
+    emptyText.textContent = 'No friends match "' + raw + '".';
+  }
+}
+
 const shareCode = (value: string): boolean =>
   /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value.trim());
 
@@ -1148,8 +1193,8 @@ function updateLiveValidation(input: HTMLInputElement, blurred: boolean): void {
     }
     return;
   }
-  if (input.id === 'new-password') {
-    const help = $opt<HTMLElement>('password-help');
+  if (input.id === 'new-password' || input.id === 'reset-password') {
+    const help = $opt<HTMLElement>(input.id === 'reset-password' ? 'reset-help' : 'password-help');
     if (!help) return;
     const len = input.value.length;
     if (len === 0) {
@@ -1171,6 +1216,10 @@ document.addEventListener('input', (event) => {
   const input = event.target;
   if (!(input instanceof HTMLInputElement || input instanceof HTMLSelectElement)) return;
   if (input instanceof HTMLInputElement) {
+    if (input.hasAttribute('data-friend-filter')) {
+      applyFriendFilter(input);
+      return;
+    }
     updateLiveValidation(input, false);
   }
   const form = input.form;
@@ -1546,6 +1595,40 @@ document.addEventListener('submit', async (event) => {
 
 document.addEventListener('keydown', (event) => {
   const target = event.target;
+  if (
+    event.key === 'Escape' &&
+    target instanceof HTMLInputElement &&
+    target.hasAttribute('data-friend-filter') &&
+    target.value
+  ) {
+    event.preventDefault();
+    target.value = '';
+    applyFriendFilter(target);
+    return;
+  }
+  if (
+    event.key === '/' &&
+    !event.ctrlKey &&
+    !event.metaKey &&
+    !event.altKey &&
+    !document.querySelector('dialog[open]')
+  ) {
+    const editable =
+      target instanceof HTMLInputElement ||
+      target instanceof HTMLTextAreaElement ||
+      target instanceof HTMLSelectElement ||
+      (target instanceof HTMLElement && target.isContentEditable);
+    if (!editable) {
+      const searchTarget =
+        document.querySelector<HTMLInputElement>('[data-friend-filter]') ??
+        document.querySelector<HTMLInputElement>('form[data-op="find-friend"] input[name="query"]');
+      if (searchTarget) {
+        event.preventDefault();
+        searchTarget.focus();
+        return;
+      }
+    }
+  }
   if (!(target instanceof HTMLButtonElement) || !target.dataset.hostSegment) return;
   if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
   const group = target.closest<HTMLElement>('[data-host-segments]');
@@ -1593,6 +1676,34 @@ document.addEventListener('click', async (event) => {
     return;
   }
   try {
+    if (el instanceof HTMLButtonElement && el.dataset.togglePassword) {
+      const input = $opt<HTMLInputElement>(el.dataset.togglePassword);
+      if (input) {
+        const showing = input.type === 'password';
+        input.type = showing ? 'text' : 'password';
+        el.setAttribute('aria-pressed', String(showing));
+        el.setAttribute('aria-label', showing ? 'Hide password' : 'Show password');
+        el.textContent = showing ? 'Hide' : 'Show';
+      }
+      return;
+    }
+    if (el instanceof HTMLButtonElement && el.hasAttribute('data-clear-friend-filter')) {
+      const input = document.querySelector<HTMLInputElement>('[data-friend-filter]');
+      if (input) {
+        input.value = '';
+        applyFriendFilter(input);
+        input.focus();
+      }
+      return;
+    }
+    if (el instanceof HTMLButtonElement && el.dataset.requestsFilter) {
+      const next = el.dataset.requestsFilter;
+      if (next === 'all' || next === 'open' || next === 'receipts') {
+        requestsFilter = next;
+        applyRequestsFilter($('main'));
+      }
+      return;
+    }
     if (el instanceof HTMLButtonElement && el.dataset.hostSegment) {
       const form = el.closest<HTMLFormElement>('form[data-op="agent"]');
       const seg = el.dataset.hostSegment;
@@ -2139,6 +2250,7 @@ async function refreshRequests(): Promise<boolean | undefined> {
     const wasInside = Boolean(focused && current.contains(focused) && focused.matches(controls));
     current.replaceWith(fresh);
     if (view === 'requests') {
+      applyRequestsFilter($('main'));
       const hint = $('main').querySelector<HTMLElement>('.owner-next');
       const updated = template.content.querySelector<HTMLElement>('.owner-next');
       if (hint && updated && !hint.isEqualNode(updated)) {

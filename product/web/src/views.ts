@@ -186,7 +186,10 @@ export function signup(
       h(activeIdentity.email) +
       '</strong></p>'
     : '';
-  const password = field('Password', 'password', 'password', 'autocomplete="current-password" required');
+  const password =
+    '<div class="field password-field"><div class="password-label"><label for="login-password">Password</label></div>' +
+    '<div class="password-wrap"><input id="login-password" name="password" type="password" autocomplete="current-password" required>' +
+    '<button type="button" class="password-toggle" data-toggle-password="login-password" aria-pressed="false" aria-label="Show password">Show</button></div></div>';
   let form: string;
   if (emailStart) {
     form =
@@ -220,7 +223,8 @@ export function signup(
       if (!google) {
         form +=
           '<div class="field password-field"><div class="password-label"><label for="new-password">Password</label><span class="note" id="password-help">At least 12 characters</span></div>' +
-          '<input id="new-password" name="password" type="password" minlength="12" autocomplete="new-password" required aria-describedby="password-help"></div>';
+          '<div class="password-wrap"><input id="new-password" name="password" type="password" minlength="12" autocomplete="new-password" required aria-describedby="password-help">' +
+          '<button type="button" class="password-toggle" data-toggle-password="new-password" aria-pressed="false" aria-label="Show password">Show</button></div></div>';
       }
       if (notice.signupInvitation && !verifiedEmail) {
         form += field(
@@ -308,12 +312,26 @@ function friendTable(s: SignedInState, onFriends = false): string {
     '"><i aria-hidden="true"></i>' +
     (g.invite ? 'Allowed' : 'Off') +
     '</span>';
+  const filterBar =
+    onFriends && list.length >= 4
+      ? '<div class="friend-filter-bar"><label class="sr-only" for="friend-filter-input">Filter friends by name or handle</label>' +
+        '<input id="friend-filter-input" type="search" class="friend-filter-input" data-friend-filter placeholder="Filter friends by name or @handle" autocomplete="off" spellcheck="false">' +
+        '<span class="friend-filter-count" data-friend-filter-count aria-live="polite"></span></div>'
+      : '';
+  const filterEmpty =
+    onFriends && list.length >= 4
+      ? '<div class="empty-state friend-filter-empty" data-friend-filter-empty hidden><p class="note" data-friend-filter-empty-text></p>' +
+        '<button type="button" class="text-button" data-clear-friend-filter>Clear filter</button></div>'
+      : '';
   return (
+    filterBar +
     '<table class="friend-table"><thead><tr><th>Friend</th><th>They can ask you</th><th>You can ask them</th><th><span class="sr-only">Manage</span></th></tr></thead><tbody>' +
     list
       .map(
         (f, i) =>
-          '<tr><td><a class="person entry-link" href="#friend/' +
+          '<tr data-friend-search="' +
+          h((f.peer.name + ' ' + (f.peer.handle ?? '')).toLowerCase()) +
+          '"><td><a class="person entry-link" href="#friend/' +
           f.id +
           '">' +
           avatar(f.peer.name, i) +
@@ -327,7 +345,8 @@ function friendTable(s: SignedInState, onFriends = false): string {
           '</td></tr>',
       )
       .join('') +
-    '</tbody></table>'
+    '</tbody></table>' +
+    filterEmpty
   );
 }
 
