@@ -237,6 +237,40 @@ const go = (path: string): void => {
   else location.hash = path;
 };
 
+function syncNavCounts(): void {
+  const signedIn = Boolean(state.me);
+  const incomingFriends = signedIn
+    ? (state.friends ?? []).filter((f) => f.state === 'pending' && f.direction === 'received').length
+    : 0;
+  let openRequests = 0;
+  if (signedIn && !pilot()) {
+    const ids = new Set<string>();
+    for (const r of state.requests ?? []) {
+      if (r.status === 'pending' || r.status === 'approved') ids.add(r.id);
+    }
+    for (const m of state.meetings ?? []) {
+      if (m.status === 'pending' || m.status === 'approved') ids.add(m.id);
+    }
+    openRequests = ids.size;
+  }
+  const update = (key: 'friends' | 'requests', count: number, singular: string, plural: string): void => {
+    const badge = document.querySelector<HTMLElement>('[data-nav-count="' + key + '"]');
+    const navLink = badge?.closest<HTMLAnchorElement>('a');
+    if (!badge) return;
+    if (count > 0) {
+      badge.textContent = String(count);
+      badge.hidden = false;
+      if (navLink) navLink.title = count + ' ' + (count === 1 ? singular : plural);
+    } else {
+      badge.textContent = '';
+      badge.hidden = true;
+      if (navLink) navLink.removeAttribute('title');
+    }
+  };
+  update('friends', incomingFriends, 'incoming friend request', 'incoming friend requests');
+  update('requests', openRequests, 'open request', 'open requests');
+}
+
 function setIdentity(me: Owner | null): void {
   const brand = document.querySelector<HTMLAnchorElement>('.wordmark');
   if (brand) {
@@ -262,6 +296,7 @@ function setIdentity(me: Owner | null): void {
       icon('down');
     $('profile').setAttribute('aria-label', me.name + '’s account settings');
   }
+  syncNavCounts();
 }
 
 async function loadDecisions(previous: AppState = {}): Promise<LoadedDecisions> {
@@ -391,17 +426,20 @@ async function render(focus = false): Promise<void> {
       (view === 'account' &&
         ['delete', 'deletion-email', 'deleted', 'expired'].includes(section ?? ''));
     if (me && view !== 'terms' && !openingSignupLink && !accountAction) {
-      const needsDecisions = !onboarding && ['desk', 'requests', 'signup', 'login'].includes(view);
+      const sameOwner = Boolean(state.me && state.me.id === me.id);
+      const needsDecisions =
+        !onboarding &&
+        (['desk', 'requests', 'signup', 'login'].includes(view) || !sameOwner);
       const [agents, friends, decisions] = await Promise.all([
         api<Agent[]>('/agents'),
         api<Friend[]>('/friends'),
         needsDecisions
-          ? loadDecisions()
+          ? loadDecisions(sameOwner ? state : {})
           : Promise.resolve<LoadedDecisions>({
-              tags: { requests: [], receipts: [] },
-              meetings: [],
-              requests: [],
-              receipts: [],
+              tags: sameOwner ? (state.tags ?? { requests: [], receipts: [] }) : { requests: [], receipts: [] },
+              meetings: sameOwner ? (state.meetings ?? []) : [],
+              requests: sameOwner ? (state.requests ?? []) : [],
+              receipts: sameOwner ? (state.receipts ?? []) : [],
             }),
       ]);
       next = { ...next, agents, friends, ...decisions };
@@ -1067,6 +1105,30 @@ async function lookupFriendHandle(form: HTMLFormElement, query: string): Promise
   }
 }
 
+const DIRTY_OPS = new Set([
+  'grant',
+  'friend-profile',
+  'default-rules',
+  'consent',
+  'incoming-agent',
+  'change-handle',
+]);
+
+function markFormDirty(form: HTMLFormElement): void {
+  form.dataset.edited = 'true';
+  const op = form.dataset.op ?? '';
+  const tracked = DIRTY_OPS.has(op) || (op === 'agent' && Boolean(form.dataset.id));
+  if (!tracked) return;
+  const foot = form.querySelector<HTMLElement>('.form-foot');
+  if (!foot || foot.querySelector('[data-unsaved-cue]')) return;
+  const cue = document.createElement('span');
+  cue.className = 'unsaved-cue';
+  cue.dataset.unsavedCue = 'true';
+  cue.setAttribute('role', 'status');
+  cue.textContent = 'Unsaved changes';
+  foot.append(cue);
+}
+
 function addProfileField(form: HTMLFormElement): boolean {
   const input = formInput(form, 'newField');
   if (!input) return false;
@@ -1098,7 +1160,7 @@ function addProfileField(form: HTMLFormElement): boolean {
   input.value = '';
   input.setCustomValidity('');
   updateProfilePreview(form);
-  form.dataset.edited = 'true';
+  markFormDirty(form);
   input.focus();
   return true;
 }
@@ -1227,7 +1289,7 @@ document.addEventListener('input', (event) => {
   }
   const form = input.form;
   if (!form) return;
-  form.dataset.edited = 'true';
+  markFormDirty(form);
   if (form.dataset.op === 'friend-profile') {
     formInput(form, 'newField')?.setCustomValidity('');
     if (input instanceof HTMLInputElement && input.name === 'profileField') {
@@ -1266,6 +1328,7 @@ document.addEventListener('change', (event) => {
   const input = event.target;
   if (!(input instanceof HTMLInputElement || input instanceof HTMLSelectElement)) return;
   const form = input.form;
+  if (form) markFormDirty(form);
   if (
     input.name === 'handle' &&
     ['signup', 'change-handle'].includes(form?.dataset.op ?? '')
@@ -1818,6 +1881,29 @@ document.addEventListener('click', async (event) => {
       }
       return;
     }
+    if (el.dataset.copyHandle) {
+      const cue = el.querySelector<HTMLElement>('[data-handle-cue]');
+      try {
+        await navigator.clipboard.writeText(el.dataset.copyHandle);
+        el.dataset.copied = 'true';
+        if (cue) cue.textContent = 'Handle copied ✓';
+        const prev = copyResetTimers.get(el);
+        if (prev) clearTimeout(prev);
+        copyResetTimers.set(
+          el,
+          setTimeout(() => {
+            if (el.isConnected) {
+              if (cue) cue.textContent = 'Copy handle';
+              delete el.dataset.copied;
+            }
+          }, 2200),
+        );
+        announce('Handle copied to clipboard.');
+      } catch {
+        announce('Unable to copy handle to clipboard.');
+      }
+      return;
+    }
     if (el.dataset.copyReceipt) {
       const r = state.receipts?.find((item) => item.id === el.dataset.copyReceipt);
       if (!r) return;
@@ -2303,6 +2389,7 @@ async function refreshRequests(): Promise<boolean | undefined> {
       (m) => !(state.meetings ?? []).some((old) => old.id === m.id && old.status === m.status),
     );
     state = { ...state, ...decisions };
+    syncNavCounts();
     const signed = asSignedIn(state);
     if (!signed) return;
     const template = document.createElement('template');
@@ -2403,6 +2490,7 @@ async function refreshFriendship(): Promise<boolean | undefined> {
     const before = state.friends;
     if (JSON.stringify(friends) === JSON.stringify(before)) return false;
     state = { ...state, friends };
+    syncNavCounts();
     const signed = asSignedIn(state);
     if (!signed) return;
     const fresh = document.createElement('template');

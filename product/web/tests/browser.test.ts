@@ -2109,6 +2109,195 @@ test('mobile #friends add jump, inline #agents check connection, and resilient l
   assert.deepEqual(pageErrors, []);
 });
 
+test('topbar pending counts, dirty form Unsaved changes cue, and 1-click #friend/:id handle copy work cleanly', async (t) => {
+  const stack = await startStack(t);
+  const browser = await launchBrowser(t);
+  const captureDir = process.env.PV_CAPTURE_SCREENSHOT_DIR || '';
+  const ctx = await browser.newContext({
+    viewport: { width: 1440, height: 900 },
+    permissions: ['clipboard-read', 'clipboard-write'],
+  });
+  const page = await ctx.newPage();
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+
+  async function snap(name: string): Promise<void> {
+    if (!captureDir) return;
+    await page.evaluate(() => {
+      document.documentElement.style.scrollBehavior = 'auto';
+      window.scrollTo(0, 0);
+    });
+    await page.screenshot({ path: join(captureDir, `${name}.png`), fullPage: true, animations: 'disabled' });
+  }
+
+  await register(page, stack.origin, 'Taylor Brooks');
+
+  // With 0 pending invites and 0 open requests, nav count spans stay hidden
+  assert.equal(await page.locator('[data-nav-count="friends"]').isHidden(), true);
+  assert.equal(await page.locator('[data-nav-count="requests"]').isHidden(), true);
+
+  // Route 1 incoming pending friend, 1 accepted friend, and 1 open request (+ matching meeting ID to verify dedupe)
+  const acceptedFriendId = '11111111-1111-4111-8111-111111111111';
+  const openId = '22222222-2222-4222-8222-222222222222';
+  await page.route('**/api/v1/friends', (route) => {
+    if (route.request().method() !== 'GET') return route.continue();
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify([
+        {
+          id: acceptedFriendId,
+          state: 'accepted',
+          direction: 'received',
+          peer: { name: 'Ada Lovelace', handle: 'ada_lovelace' },
+          outgoing: { invite: true, revision: 1 },
+          incoming: { invite: true },
+        },
+        {
+          id: '11111111-2222-4333-8444-555555555555',
+          state: 'pending',
+          direction: 'received',
+          peer: { name: 'Grace Hopper', handle: 'grace_hopper' },
+          outgoing: { invite: false, revision: 1 },
+          incoming: { invite: false },
+        },
+        {
+          id: '11111111-3333-4444-8555-666666666666',
+          state: 'pending',
+          direction: 'sent',
+          peer: { name: 'Alan Turing', handle: 'alan_turing' },
+          outgoing: { invite: false, revision: 1 },
+          incoming: { invite: false },
+        },
+      ]),
+    });
+  });
+  await page.route(`**/api/v1/friends/${acceptedFriendId}/profile`, (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        fields: ['dining_preferences', 'cuisine', 'budget'],
+        dailyLimit: 24,
+        revision: 1,
+        inheritsDefault: true,
+      }),
+    }),
+  );
+  await page.route('**/api/v1/decision-changes', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        requests: {
+          order: [-1],
+          changed: [
+            {
+              tag: 'req-open-1',
+              row: {
+                id: openId,
+                friend: 'Ada Lovelace',
+                status: 'approved',
+                direction: 'outgoing',
+                releaseAt: new Date(Date.now() + 5 * 60 * 1000).toISOString(),
+                optionCount: 3,
+              },
+            },
+          ],
+        },
+        receipts: { order: [], changed: [] },
+      }),
+    }),
+  );
+  await page.route('**/api/v1/meetings', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify([
+        {
+          id: openId,
+          friend: 'Ada Lovelace',
+          status: 'approved',
+          direction: 'outgoing',
+          releaseAt: new Date(Date.now() + 5 * 60 * 1000).toISOString(),
+        },
+      ]),
+    }),
+  );
+
+  // 1. Quiet topbar pending-action counts (1440px & 320px single-row fit + dedupe)
+  await page.reload();
+  await page.getByRole('heading', { name: /Taylor’s desk/ }).waitFor({ timeout: 10000 });
+  assert.equal(await page.locator('[data-nav-count="friends"]').textContent(), '1');
+  assert.equal(await page.locator('[data-nav-count="requests"]').textContent(), '1');
+  assert.equal(await page.locator('[data-nav-count="friends"]').isVisible(), true);
+  assert.equal(await page.locator('[data-nav-count="requests"]').isVisible(), true);
+  await assertDesignInvariants(page, 'nav-counts-1440');
+  await snap('nav-counts-1440');
+
+  await page.setViewportSize({ width: 320, height: 680 });
+  await assertDesignInvariants(page, 'nav-counts-320');
+  await snap('nav-counts-320');
+  await page.setViewportSize({ width: 1440, height: 900 });
+
+  // 2. Calm "Unsaved changes" cue on #settings (and clears on save)
+  await page.locator('nav a[href="#settings"]').click();
+  await page.getByRole('heading', { name: 'Settings', exact: true }).waitFor();
+  assert.equal(await page.locator('[data-unsaved-cue]').count(), 0);
+  const defaultRulesForm = page.locator('form[data-op="default-rules"]');
+  await defaultRulesForm.locator('input[name="profileField"]').first().click();
+  await defaultRulesForm.locator('[data-unsaved-cue]').waitFor({ state: 'visible' });
+  assert.equal(await defaultRulesForm.locator('[data-unsaved-cue]').textContent(), 'Unsaved changes');
+  const consentForm = page.locator('form[data-op="consent"]');
+  await consentForm.locator('input[name="consent"][value="off"]').check();
+  await consentForm.locator('[data-unsaved-cue]').waitFor({ state: 'visible' });
+  await assertDesignInvariants(page, 'dirty-cue-settings-1440');
+  await snap('dirty-cue-settings-1440');
+
+  // Saving clears the Unsaved changes cue
+  await defaultRulesForm.getByRole('button', { name: 'Save default rules' }).click();
+  await page.getByText('Default sharing rules saved.').waitFor({ timeout: 10000 });
+  assert.equal(await page.locator('form[data-op="default-rules"] [data-unsaved-cue]').count(), 0);
+
+  // Non-tracked forms (e.g. #agents/link creation) must NOT show Unsaved changes
+  await page.locator('nav a[href="#agents"]').click();
+  await page.getByRole('link', { name: 'Link an agent' }).click();
+  await page.getByLabel('Agent name').fill('Test Agent');
+  assert.equal(await page.locator('[data-unsaved-cue]').count(), 0);
+
+  // 3. 1-click copy @handle + dirty cue on #friend/:id
+  await page.goto(`${stack.origin}/#friend/${acceptedFriendId}`);
+  await page.getByRole('heading', { name: 'Ada Lovelace', exact: true }).waitFor({ timeout: 10000 });
+  const handleBtn = page.locator('button[data-copy-handle="@ada_lovelace"]');
+  assert.equal(await handleBtn.isVisible(), true);
+
+  // Capture 390px before clicking copy so resting "Copy handle" is verified cleanly
+  await page.setViewportSize({ width: 390, height: 844 });
+  await assertDesignInvariants(page, 'friend-handle-copy-390');
+  await snap('friend-handle-copy-390');
+
+  // Toggle permissions on #friend/:id at 390px -> verify Unsaved changes cue wraps cleanly
+  const grantForm = page.locator('form[data-op="grant"]');
+  await grantForm.locator('input[name="invite"]').click();
+  await grantForm.locator('[data-unsaved-cue]').waitFor({ state: 'visible' });
+  const profileForm = page.locator('form[data-op="friend-profile"]');
+  await profileForm.locator('input[name="profileField"]').first().click();
+  await profileForm.locator('[data-unsaved-cue]').waitFor({ state: 'visible' });
+  await assertDesignInvariants(page, 'dirty-cue-friend-390');
+  await snap('dirty-cue-friend-390');
+
+  // Desktop 1440px click 1-click Copy handle -> clipboard + live confirmation + toast
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await handleBtn.click();
+  await page.locator('button[data-copy-handle="@ada_lovelace"][data-copied="true"]').waitFor({ timeout: 5000 });
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), '@ada_lovelace');
+  await page.getByText('Handle copied to clipboard.').waitFor({ timeout: 5000 });
+  await assertDesignInvariants(page, 'friend-handle-copy-1440');
+  await snap('friend-handle-copy-1440');
+
+  assert.deepEqual(pageErrors, []);
+});
+
 test('formatReceiptText formats 5-field receipts cleanly with zero em-dashes', () => {
   const agreed = formatReceiptText({
     id: '8a71e03a-1111-4222-8333-444444444444',

@@ -830,13 +830,22 @@ export function friendDetail(s: SignedInState, id: string | undefined): string {
     s.notice.mode === 'onboarding'
       ? '<p class="note availability-note">Permissions are saved. Private requests are unavailable on this installation.</p>'
       : '';
+  const handleControl = f.peer.handle
+    ? '<button type="button" class="desk-handle-btn" data-copy-handle="@' +
+      h(f.peer.handle) +
+      '" aria-label="Copy handle @' +
+      h(f.peer.handle) +
+      '"><span class="desk-handle-tag">@' +
+      h(f.peer.handle) +
+      '</span><span class="desk-handle-cue" data-handle-cue>Copy handle</span></button>'
+    : '';
   return (
     link('All friends', 'friends', 'back') +
     '<div class="welcome desk-heading"><h1 tabindex="-1">' +
     h(f.peer.name) +
-    '</h1><span class="desk-handle">@' +
-    h(f.peer.handle ?? '') +
-    '</span></div>' +
+    '</h1>' +
+    handleControl +
+    '</div>' +
     unavailable +
     '<div class="directions"><form class="direction" data-op="grant" data-id="' +
     h(f.id) +

@@ -316,6 +316,26 @@ body:has(.nav[hidden]) .topbar .container {
   background: var(--accent);
 }
 
+.nav-count {
+  margin-left: 6px;
+  font-size: var(--text-meta);
+  font-weight: 660;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+.nav-count[hidden] {
+  display: none;
+}
+
+.nav-count-friends {
+  color: var(--accent);
+}
+
+.nav-count-requests {
+  color: var(--violet);
+}
+
 .entry-switch {
   margin-left: auto;
   color: var(--text);
@@ -1209,6 +1229,7 @@ select option {
 
 .form-foot {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
   gap: 10px;
@@ -1220,6 +1241,36 @@ select option {
 .form-foot.left,
 .direction .form-foot,
 .settings-layout .form-foot {
+  justify-content: flex-start;
+}
+
+.unsaved-cue {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: var(--text-meta);
+  font-weight: 560;
+  color: var(--warning);
+}
+
+.unsaved-cue::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--warning);
+  flex: none;
+}
+
+.form-foot.left .unsaved-cue,
+.direction .form-foot .unsaved-cue,
+.settings-layout .form-foot .unsaved-cue {
+  margin-left: auto;
+}
+
+.columns .side .form-foot .unsaved-cue {
+  width: 100%;
+  margin-left: 0;
   justify-content: flex-start;
 }
 
@@ -4062,6 +4113,10 @@ dialog[open] {
     height: 2px;
   }
 
+  .nav-count {
+    margin-left: 4px;
+  }
+
   .welcome {
     align-items: start;
     gap: 8px;
@@ -4195,6 +4250,12 @@ dialog[open] {
     width: 100%;
     padding-left: 51px;
     justify-content: flex-start;
+  }
+
+  .form-foot.left .unsaved-cue,
+  .direction .form-foot .unsaved-cue,
+  .settings-layout .form-foot .unsaved-cue {
+    margin-left: 0;
   }
 
   .field-grid {
