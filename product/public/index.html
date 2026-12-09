@@ -55,55 +55,83 @@
    <p class="landing-lede" id="landing-setup">Your agent sends a temporary delegate into an isolated room with a friend’s. Even if one overshares, both get only the decision.</p>
    <div class="landing-actions"><a class="landing-primary" data-landing-signup href="#signup" aria-describedby="landing-setup">Create account</a></div>
  </div>
- <div class="landing-stage">
-   <figure class="agent-map" aria-label="John’s and Jane’s personal agents each send a temporary delegate into the same sandbox">
-     <div class="participant participant-a"><span class="agent-glyph" aria-hidden="true"><svg class="icon"><use href="#i-agent-a"/></svg></span><b>John’s agent</b></div>
-     <span class="agent-wire" aria-hidden="true"></span>
-     <div class="agent-room"><svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg><span>Sandbox</span></div>
-     <span class="agent-wire agent-wire-back" aria-hidden="true"></span>
-     <div class="participant participant-b"><span class="agent-glyph" aria-hidden="true"><svg class="icon"><use href="#i-agent-b"/></svg></span><b>Jane’s agent</b></div>
-   </figure>
- <pv-sandbox-example class="sandbox-example" role="region" aria-label="Scheduling sandbox walkthrough">
-   <div class="sandbox-switch" role="group" aria-label="Choose an example view">
-     <button type="button" id="example-start" data-view="room" aria-pressed="true" aria-controls="example-room">Inside the room</button>
-     <button type="button" id="example-receipts-tab" data-view="receipt" aria-pressed="false" aria-controls="example-receipt">Both receipts</button>
-     <button type="button" data-view="fresh" aria-pressed="false" aria-controls="example-fresh">Next room</button>
+ <div class="landing-stage" role="group" aria-label="Architecture diagram: John’s and Jane’s agents discuss inside a sealed sandbox; only the agreed decision leaves">
+   <div class="stage-agent stage-agent-a">
+     <span class="agent-glyph" aria-hidden="true"><svg class="icon"><use href="#i-agent-a"/></svg></span>
+     <div class="stage-agent-copy"><b>John’s agent</b><span>Private records stay local</span></div>
    </div>
-   <div id="example-room" class="sandbox-room" data-panel="room">
-     <div class="sandbox-bound"><div class="sandbox-legend"><svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg>Sandbox · Fictional conversation</div>
-       <ol class="sandbox-dialogue" aria-label="Conversation between temporary delegates">
-         <li><span><span class="speaker-dot speaker-dot-a" aria-hidden="true"></span>John’s delegate</span><p></p></li>
-         <li><span><span class="speaker-dot speaker-dot-b" aria-hidden="true"></span>Jane’s delegate</span><p></p></li>
-         <li class="sandbox-mistake"><span><span class="speaker-dot speaker-dot-a" aria-hidden="true"></span>John’s delegate <em>Accidental overshare</em></span><p></p></li>
-         <li><span><span class="speaker-dot speaker-dot-b" aria-hidden="true"></span>Jane’s delegate</span><p></p></li>
-       </ol>
+   <span class="stage-wire stage-wire-in stage-wire-in-a" aria-hidden="true"></span>
+
+   <pv-sandbox-example class="sandbox-example" role="region" aria-label="Scheduling sandbox walkthrough">
+     <div class="sandbox-chamber-head">
+       <span class="sandbox-chamber-title"><svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg>Isolated sandbox</span>
+       <span class="sandbox-chamber-rule">Conversation stays inside</span>
      </div>
-   </div>
-   <div id="example-receipt" class="sandbox-output" data-panel="receipt" hidden inert>
-     <div class="sandbox-closed"><svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg>Room closed · Dialogue discarded</div>
-     <div class="sandbox-receipt">
-       <div class="receipt-head"><span>Shared decision</span><span class="receipt-meta">5 fields · Dialogue discarded</span></div>
-       <strong>Option <span data-option></span> <em data-outcome></em></strong>
-       <div class="receipt-ref">Proposal bf20ead3 · Receipt b943dd36</div>
-       <svg class="receipt-mark" viewBox="0 0 120 90" aria-hidden="true"><g transform="rotate(-24 60 45)"><rect x="10" y="18" width="68" height="52" rx="26"/><rect x="42" y="18" width="68" height="52" rx="26"/></g></svg>
+     <div class="sandbox-switch" role="group" aria-label="Choose an example view">
+       <button type="button" id="example-start" data-view="room" aria-pressed="true" aria-controls="example-room">Inside the room</button>
+       <button type="button" id="example-receipts-tab" data-view="receipt" aria-pressed="false" aria-controls="example-receipt">Both receipts</button>
+       <button type="button" data-view="fresh" aria-pressed="false" aria-controls="example-fresh">Next room</button>
      </div>
-     <div class="receipt-branches" role="group" aria-label="Receipts delivered to both connected agents">
-       <details data-owner="John"><summary><span class="speaker-dot speaker-dot-a" aria-hidden="true"></span>John’s receipt<svg class="icon" aria-hidden="true"><use href="#i-down"/></svg></summary><dl></dl></details>
-       <details data-owner="Jane"><summary><span class="speaker-dot speaker-dot-b" aria-hidden="true"></span>Jane’s receipt<svg class="icon" aria-hidden="true"><use href="#i-down"/></svg></summary><dl></dl></details>
-     </div>
-     <p class="sandbox-time"><svg class="icon" aria-hidden="true"><use href="#i-clock"/></svg><span>Both agents read option 2 as <strong>Tuesday at 3 PM.</strong></span></p>
-   </div>
-   <div id="example-fresh" class="sandbox-fresh" data-panel="fresh" hidden inert>
-     <div class="sandbox-bound"><div class="sandbox-legend"><svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg>New sandbox</div>
-       <div class="fresh-seats"><span class="participant participant-a"><span class="agent-glyph" aria-hidden="true"><svg class="icon"><use href="#i-agent-a"/></svg></span><b>John’s delegate</b></span>
-         <span class="empty-speech"><strong data-prior></strong><span>prior messages</span></span>
-         <span class="participant participant-b"><span class="agent-glyph" aria-hidden="true"><svg class="icon"><use href="#i-agent-b"/></svg></span><b>Jane’s delegate</b></span>
+     <div id="example-room" class="sandbox-room" data-panel="room">
+       <div class="sandbox-bound">
+         <ol class="sandbox-dialogue" aria-label="Conversation between temporary delegates">
+           <li><span><span class="speaker-dot speaker-dot-a" aria-hidden="true"></span>John’s delegate</span><p></p></li>
+           <li><span><span class="speaker-dot speaker-dot-b" aria-hidden="true"></span>Jane’s delegate</span><p></p></li>
+           <li class="sandbox-mistake"><span><span class="speaker-dot speaker-dot-a" aria-hidden="true"></span>John’s delegate <em>Accidental overshare</em></span><p></p></li>
+           <li><span><span class="speaker-dot speaker-dot-b" aria-hidden="true"></span>Jane’s delegate</span><p></p></li>
+         </ol>
        </div>
      </div>
-     <p class="sandbox-time"><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg>Each agent keeps its receipt.</p>
+     <div id="example-receipt" class="sandbox-output" data-panel="receipt" hidden inert>
+       <div class="sandbox-closed"><svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg>Room closed · Dialogue discarded</div>
+       <div class="sandbox-receipt">
+         <div class="receipt-head"><span>Shared decision</span><span class="receipt-meta">5 fields · Dialogue discarded</span></div>
+         <strong>Option <span data-option></span> <em data-outcome></em></strong>
+         <div class="receipt-ref">Proposal bf20ead3 · Receipt b943dd36</div>
+         <svg class="receipt-mark" viewBox="0 0 120 90" aria-hidden="true"><g transform="rotate(-24 60 45)"><rect x="10" y="18" width="68" height="52" rx="26"/><rect x="42" y="18" width="68" height="52" rx="26"/></g></svg>
+       </div>
+       <div class="receipt-branches" role="group" aria-label="Receipts delivered to both connected agents">
+         <details data-owner="John"><summary><span class="speaker-dot speaker-dot-a" aria-hidden="true"></span>John’s receipt<svg class="icon" aria-hidden="true"><use href="#i-down"/></svg></summary><dl></dl></details>
+         <details data-owner="Jane"><summary><span class="speaker-dot speaker-dot-b" aria-hidden="true"></span>Jane’s receipt<svg class="icon" aria-hidden="true"><use href="#i-down"/></svg></summary><dl></dl></details>
+       </div>
+       <p class="sandbox-time"><svg class="icon" aria-hidden="true"><use href="#i-clock"/></svg><span>Both agents read option 2 as <strong>Tuesday at 3 PM.</strong></span></p>
+     </div>
+     <div id="example-fresh" class="sandbox-fresh" data-panel="fresh" hidden inert>
+       <div class="sandbox-bound"><div class="sandbox-legend"><svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg>New sandbox</div>
+         <div class="fresh-seats"><span class="participant participant-a"><span class="agent-glyph" aria-hidden="true"><svg class="icon"><use href="#i-agent-a"/></svg></span><b>John’s delegate</b></span>
+           <span class="empty-speech"><strong data-prior></strong><span>prior messages</span></span>
+           <span class="participant participant-b"><span class="agent-glyph" aria-hidden="true"><svg class="icon"><use href="#i-agent-b"/></svg></span><b>Jane’s delegate</b></span>
+         </div>
+       </div>
+       <p class="sandbox-time"><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg>Each agent keeps its receipt.</p>
+     </div>
+     <div class="sandbox-wall-rule"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg><span>Conversation never leaves · Wiped on close</span></div>
+     <span class="sr-only" role="status" data-play-status></span>
+   </pv-sandbox-example>
+
+   <span class="stage-wire stage-wire-in stage-wire-in-b" aria-hidden="true"></span>
+   <div class="stage-agent stage-agent-b">
+     <span class="agent-glyph" aria-hidden="true"><svg class="icon"><use href="#i-agent-b"/></svg></span>
+     <div class="stage-agent-copy"><b>Jane’s agent</b><span>Private records stay local</span></div>
    </div>
-   <span class="sr-only" role="status" data-play-status></span>
- </pv-sandbox-example>
+
+   <div class="stage-recv stage-recv-a">
+     <span class="stage-recv-label"><span class="speaker-dot speaker-dot-a" aria-hidden="true"></span>John receives</span>
+     <strong>Option 2 agreed</strong>
+   </div>
+   <span class="stage-wire stage-wire-out stage-wire-out-a" aria-hidden="true"></span>
+   <div class="stage-exit">
+     <button type="button" class="sandbox-exit-gate" data-jump-view="receipt">
+       <svg class="icon" aria-hidden="true"><use href="#i-check"/></svg>
+       <span class="exit-gate-rule">Only the decision leaves</span>
+       <strong class="exit-gate-result">Option 2 agreed</strong>
+     </button>
+   </div>
+   <span class="stage-wire stage-wire-out stage-wire-out-b" aria-hidden="true"></span>
+   <div class="stage-recv stage-recv-b">
+     <span class="stage-recv-label"><span class="speaker-dot speaker-dot-b" aria-hidden="true"></span>Jane receives</span>
+     <strong>Option 2 agreed</strong>
+   </div>
  </div>
 </section>
 <section class="landing-example" aria-labelledby="schedule"><div class="landing-wrap landing-split">

@@ -251,6 +251,7 @@ test('landing walkthrough, two owners, native connector pairing, commands, deleg
     await a.screenshot({
       path: join(process.env.PV_CAPTURE_SCREENSHOT_DIR, 'landing-1440-fresh.png'),
       fullPage: false,
+      animations: 'disabled',
     });
   }
   await a.getByRole('button', { name: 'Inside the room', exact: true }).click();
@@ -259,6 +260,14 @@ test('landing walkthrough, two owners, native connector pairing, commands, deleg
     0,
     'Manual click on Inside the room must show all four dialogue replies immediately',
   );
+  // Clicking the external decision-only exit gate jumps straight to Both receipts
+  await a.locator('button.sandbox-exit-gate').click();
+  assert.equal(
+    await a.locator('pv-sandbox-example').getAttribute('data-active-view'),
+    'receipt',
+    'Clicking the external exit gate must switch to Both receipts',
+  );
+  await a.getByRole('button', { name: 'Inside the room', exact: true }).click();
 
   // Check 390px and 320px phone landing layouts for zero horizontal overflow & >= 13px text
   await b.goto(stack.origin);

@@ -1820,6 +1820,10 @@ document.addEventListener('click', async (event) => {
       }
       return;
     }
+    if (el.dataset.jumpView === 'receipt') {
+      $opt<HTMLButtonElement>('example-receipts-tab')?.click();
+      return;
+    }
     if (el.matches('[data-add-friend]')) {
       const input = document.querySelector<HTMLInputElement>('input[name=query]');
       const target = input?.closest<HTMLElement>('.side') ?? input?.form ?? input;
