@@ -78,8 +78,12 @@ export function friendLabel(friend: Friend, people: Friend[]): string {
 export const avatar = (name: string, i = 0): string =>
   '<span class="avatar av' + (i % 3) + '" aria-hidden="true">' + h(initials(name)) + '</span>';
 
-export const bot =
-  '<span class="bot-tile" aria-hidden="true"><svg class="bot" viewBox="0 0 32 32"><path d="M8 4h4v4h8V4h4v4h-2v3h4v3h3v9h-3v3h-5v3h-3v-3h-5v3h-3v-3H6v-3H3v-9h3v-3h4V8H8z"/><path fill="#eee68f" d="M9 15h4v4H9zm11 0h4v4h-4z"/></svg></span>';
+export const agentTile = (remote = false): string =>
+  '<span class="agent-tile ' +
+  (remote ? 'remote' : 'local') +
+  '" aria-hidden="true"><svg class="icon" aria-hidden="true"><use href="#i-' +
+  (remote ? 'agent-b' : 'agent-a') +
+  '"></use></svg></span>';
 
 export function consent(notice: Notice, active: 'on' | 'off' | null): string {
   const processor = h(notice.processor || 'external model');

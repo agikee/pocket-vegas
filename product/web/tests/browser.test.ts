@@ -677,6 +677,13 @@ test('signed-in usability polish: checklist, invite deep link, delegate matrix, 
   await a.locator('nav a[href="#desk"]').click();
   await a.getByRole('heading', { name: 'Latest decision' }).waitFor();
   await a.locator('.desk-aside .setup-checklist .checklist-count').filter({ hasText: '2 of 3' }).waitFor();
+  const deskProgress = await a.locator('.desk-aside .checklist-progress').getAttribute('data-progress');
+  assert.equal(deskProgress, '2');
+  await assertDesignInvariants(a, 'desk-post-practice-1440');
+  const deskCopyBtn = a.locator('.ticket [data-copy-receipt]').first();
+  await deskCopyBtn.click();
+  await a.locator('.ticket [data-copy-receipt][data-copied="true"]').first().waitFor({ timeout: 5000 });
+  assert.equal(await deskCopyBtn.textContent(), 'Copied ✓');
   await capture(a, 'desk-post-practice-1440');
 
   // 5. Shareable invite link (#friends/add/@handle) + Copy link feedback + deep-link lookup + live SSE acceptance!
@@ -1530,6 +1537,7 @@ test('verified #agent/:id surfaces host-appropriate MCP prompts, read-only resou
 
   // 1. Pair & verify a local codex agent
   await page.locator('nav a[href="#agents"]').click();
+  await page.getByRole('heading', { name: 'Agents', exact: true }).waitFor();
   await page.getByRole('link', { name: 'Link an agent' }).click();
   await page.getByLabel('Agent name').fill('Morgan Codex');
   await page.getByRole('button', { name: 'Create pairing code' }).click();

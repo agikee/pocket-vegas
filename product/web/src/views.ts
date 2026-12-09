@@ -20,7 +20,7 @@ import {
   check,
   field,
   avatar,
-  bot,
+  agentTile,
   consent,
   time,
   friendLabel,
@@ -327,22 +327,37 @@ function friendTable(s: SignedInState, onFriends = false): string {
 }
 
 function receiptCard(r: Receipt): string {
+  const summary = receiptLine(r);
   return (
-    '<article class="ticket"><div class="ticket-visual"><span class="confirmed">' +
+    '<article class="ticket"><div class="ticket-visual"><div class="ticket-top"><span class="confirmed">' +
     icon('check') +
-    'Released</span><img class="ticket-art" src="/assets/overlap.webp" width="840" height="507" alt=""><div class="ticket-info">' +
-    '<h3 class="ticket-day">' +
-    h(receiptLine(r)) +
+    'Released</span><span class="ticket-meta">5 fields · Dialogue discarded</span></div>' +
+    '<svg class="ticket-watermark" viewBox="0 0 180 130" aria-hidden="true"><g transform="rotate(-28 90 65)" fill="none" stroke="currentColor" stroke-width="2">' +
+    '<rect x="20" y="29" width="88" height="64" rx="32"/><rect x="64" y="29" width="88" height="64" rx="32"/></g></svg>' +
+    '<div class="ticket-info"><h3 class="ticket-day">' +
+    h(summary) +
     '</h3><p class="ticket-person">With ' +
     h(r.friend) +
+    '</p><p class="ticket-ref">Proposal ' +
+    h(r.proposal.slice(0, 8)) +
+    ' · Receipt ' +
+    h(r.id.slice(0, 8)) +
     '</p></div></div>' +
     '<div class="ticket-bottom"><p>' +
     icon('lock') +
-    'Only the outcome is shared</p><button class="text-button" data-receipt="' +
+    'Only the outcome is shared</p><div class="ticket-actions">' +
+    '<button type="button" class="text-button" data-copy-receipt="' +
+    h(r.id) +
+    '" aria-label="Copy receipt for ' +
+    h(summary) +
+    ' with ' +
+    h(r.friend) +
+    '">Copy receipt</button>' +
+    '<button type="button" class="text-button" data-receipt="' +
     h(r.id) +
     '">View receipt ' +
     icon('arrow') +
-    '</button></div></article>'
+    '</button></div></div></article>'
   );
 }
 
@@ -356,7 +371,7 @@ function deskAgents(s: SignedInState): string {
           .map(
             (a) =>
               '<div class="desk-connection">' +
-              bot +
+              agentTile(hosted(a.host)) +
               '<div><a class="entry-link" href="#agent/' +
               h(a.id) +
               '">' +
@@ -367,7 +382,8 @@ function deskAgents(s: SignedInState): string {
               '</p></div></div>',
           )
           .join('') + link('Manage connections', 'agents')
-      : '<p class="note">Link an agent under Agents to start decisions.</p>') +
+      : '<p class="note">No agent connected yet. Pair a local or remote MCP agent to start decisions.</p>' +
+        link('Link an agent', 'agents/link')) +
     '</section>'
   );
 }
@@ -467,7 +483,9 @@ function setupChecklist(s: SignedInState, compact: boolean): string {
     doneCount +
     ' of 3</span>' +
     icon('down') +
-    '</summary><ol class="checklist-steps">' +
+    '</summary><div class="checklist-progress" data-progress="' +
+    doneCount +
+    '" aria-hidden="true"><span></span></div><ol class="checklist-steps">' +
     stepRow(1, 'Connect your agent', step1Done, step1Body) +
     stepRow(2, 'Try a practice room', step2Done, step2Body) +
     stepRow(3, 'Add a friend', step3Done, step3Body) +
@@ -938,7 +956,7 @@ export function agentsPage(
                 '<article class="agent-entry" data-agent-row="' +
                 h(a.id) +
                 '"><div class="agent-entry-top">' +
-                bot +
+                agentTile(hosted(a.host)) +
                 '<div class="grow"><h3>' +
                 h(a.name) +
                 '</h3><div class="agent-status-row"><span class="dot-label ' +
