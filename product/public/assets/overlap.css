@@ -390,6 +390,61 @@ body:has(.nav[hidden]) .topbar .container {
   color: var(--violet);
 }
 
+/* Resilient live-updates status bar */
+.live-status {
+  background: linear-gradient(180deg, rgba(46, 36, 20, 0.96) 0%, rgba(30, 24, 15, 0.98) 100%);
+  border-bottom: 1px solid rgba(246, 211, 153, 0.24);
+  color: #f6d399;
+}
+
+.live-status[hidden] {
+  display: none;
+}
+
+.live-status-inner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding-block: 4px;
+  font-size: var(--text-meta);
+}
+
+.live-status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #f6d399;
+  box-shadow: 0 0 0 3px rgba(246, 211, 153, 0.16);
+  flex-shrink: 0;
+}
+
+.live-status-text {
+  flex: 1;
+  min-width: 0;
+  font-weight: 560;
+}
+
+.live-status-action {
+  color: #fff6e5;
+  font-size: var(--text-meta);
+  font-weight: 640;
+  flex-shrink: 0;
+  padding-inline: 8px;
+}
+
+.live-status-action:hover:not(:disabled) {
+  color: #ffffff;
+}
+
+.secondary.mobile-add-friend {
+  display: none;
+}
+
+.columns .side {
+  scroll-margin-top: 84px;
+}
+
 /* Main container & headings */
 main {
   padding-top: 40px;
@@ -2385,6 +2440,28 @@ td {
   min-width: 0;
 }
 
+.agent-entry-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 14px;
+  flex-shrink: 0;
+}
+
+.agent-entry-actions .text-button {
+  color: var(--muted);
+  font-size: var(--text-meta);
+  font-weight: 580;
+  text-decoration: none;
+}
+
+@media (hover: hover) {
+  .agent-entry-actions .text-button:hover:not(:disabled) {
+    color: var(--accent);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+}
+
 .agent-entry .agent-status-row {
   display: flex;
   flex-wrap: wrap;
@@ -4003,6 +4080,14 @@ dialog[open] {
     margin-top: 4px;
   }
 
+  .secondary.mobile-add-friend {
+    display: inline-flex;
+  }
+
+  .columns .side {
+    scroll-margin-top: 112px;
+  }
+
   .columns,
   .entry-layout,
   .desk-pair,
@@ -4100,6 +4185,16 @@ dialog[open] {
   .report-line {
     padding-inline: 0;
     margin-inline: 0;
+  }
+
+  .agent-entry-top {
+    flex-wrap: wrap;
+  }
+
+  .agent-entry-actions {
+    width: 100%;
+    padding-left: 51px;
+    justify-content: flex-start;
   }
 
   .field-grid {
@@ -4290,6 +4385,10 @@ dialog[open] {
 
   .share-code-row .secondary {
     width: 100%;
+  }
+
+  .agent-entry-actions {
+    padding-left: 0;
   }
 
   .dialog-head {

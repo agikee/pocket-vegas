@@ -643,7 +643,11 @@ export function friendsPage(s: SignedInState): string {
     '</section>';
   const activeOnly = pending.length > 0 && !s.friends.some((f) => f.state === 'accepted');
   return (
-    heading('Friends', 'Find someone by handle and choose who may send you requests.') +
+    heading(
+      'Friends',
+      'Find someone by handle and choose who may send you requests.',
+      '<button type="button" class="secondary mobile-add-friend" data-add-friend>Add a friend</button>',
+    ) +
     '<div class="columns"><div class="stack" id="friend-list">' +
     (activeOnly ? invitations : list + invitations) +
     '</div><aside class="side">' +
@@ -998,9 +1002,16 @@ export function agentsPage(
                     (hosted(a.host) ? 'Receiving numbered decisions' : 'Receiving requests') +
                     '</span>'
                   : '') +
-                '</div></div>' +
+                '</div></div><div class="agent-entry-actions">' +
+                (!a.verifiedAt && a.state !== 'expired'
+                  ? '<button type="button" class="text-button" data-check-agent="' +
+                    h(a.id) +
+                    '" aria-label="Check connection for ' +
+                    h(a.name) +
+                    '">Check connection</button>'
+                  : '') +
                 link('Manage', 'agent/' + a.id) +
-                '</div>' +
+                '</div></div>' +
                 agentScopes(a, permitted) +
                 '</article>',
             )

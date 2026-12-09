@@ -647,7 +647,7 @@ test('signed-in usability polish: checklist, invite deep link, delegate matrix, 
   const pairingCode = await a.getByLabel('One-time pairing code').inputValue();
   const agentFile = join(stack.dir, 'connector', 'cedar-polish.json');
   await linkConnectorDevice(stack.origin, pairingCode, agentFile);
-  await a.getByRole('button', { name: 'Check connection' }).click();
+  await a.getByRole('dialog').getByRole('button', { name: 'Check connection' }).click();
   await a.getByRole('heading', { name: 'Paired · verification pending' }).waitFor();
 
   // Trigger connection_status via MCP -> verify live SSE updates #agent/:id to "Connection verified" without clicking!
@@ -1617,7 +1617,7 @@ test('verified #agent/:id surfaces host-appropriate MCP prompts, read-only resou
   const code = await page.getByLabel('One-time pairing code').inputValue();
   const agentFile = join(stack.dir, 'connector', 'morgan-codex.json');
   await linkConnectorDevice(stack.origin, code, agentFile);
-  await page.getByRole('button', { name: 'Check connection' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Check connection' }).click();
   await page.getByRole('heading', { name: 'Paired · verification pending' }).waitFor();
 
   const mcp = new SimpleMcpStdio(agentFile, false);
@@ -1969,6 +1969,142 @@ test('friends client-side filter, / keyboard shortcut, and requests segmented fi
   await page.locator('[data-requests-filter="all"]').click();
   assert.equal(await page.locator('[data-requests-section="open"]').isVisible(), true);
   assert.equal(await page.locator('[data-requests-section="receipts"]').isVisible(), true);
+
+  assert.deepEqual(pageErrors, []);
+});
+
+test('mobile #friends add jump, inline #agents check connection, and resilient live-status banner work cleanly', async (t) => {
+  const stack = await startStack(t);
+  const browser = await launchBrowser(t);
+  const captureDir = process.env.PV_CAPTURE_SCREENSHOT_DIR || '';
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const page = await ctx.newPage();
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+
+  async function snap(name: string): Promise<void> {
+    if (!captureDir) return;
+    await page.evaluate(() => {
+      document.documentElement.style.scrollBehavior = 'auto';
+      window.scrollTo(0, 0);
+    });
+    await page.screenshot({ path: join(captureDir, `${name}.png`), fullPage: true, animations: 'disabled' });
+  }
+
+  await register(page, stack.origin, 'Jordan Reyes');
+
+  // Live-status bar must stay hidden on healthy signed-in load
+  assert.equal(await page.locator('#live-status').isHidden(), true, '#live-status must stay hidden when online');
+
+  // 1. Mobile #friends header "Add a friend" quick-jump
+  await page.locator('nav a[href="#friends"]').click();
+  await page.getByRole('heading', { name: 'Friends', exact: true }).waitFor();
+  const mobileAddBtn = page.locator('button.mobile-add-friend');
+  assert.equal(await mobileAddBtn.isVisible(), false, 'mobile Add a friend button must be hidden on desktop');
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  assert.equal(await mobileAddBtn.isVisible(), true, 'mobile Add a friend button must be visible at 390px');
+  await assertDesignInvariants(page, 'friends-mobile-add-390');
+  await snap('friends-mobile-add-390');
+  await mobileAddBtn.click();
+  const focusedName = await page.evaluate(() => (document.activeElement as HTMLInputElement | null)?.name ?? '');
+  assert.equal(focusedName, 'query', 'clicking mobile Add a friend must focus handle lookup input');
+
+  await page.setViewportSize({ width: 320, height: 680 });
+  await assertDesignInvariants(page, 'friends-mobile-add-320');
+  await snap('friends-mobile-add-320');
+  await page.setViewportSize({ width: 1440, height: 900 });
+
+  // 2. Inline "Check connection" on unverified #agents rows
+  const remoteAgent = await page.evaluate(async () => {
+    const r = await fetch('/api/v1/agents', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Jordan Claude',
+        host: 'remote-mcp',
+        scopes: ['friends', 'requests', 'receipts'],
+      }),
+    });
+    const ag = (await r.json()) as { id: string; revision: number };
+    const m = await fetch(`/api/v1/agents/${ag.id}/hosted`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ revision: ag.revision }),
+    });
+    const tok = ((await m.json()) as { token: string }).token;
+    return { id: ag.id, tok };
+  });
+
+  await page.goto(`${stack.origin}/#agents`);
+  await page.reload();
+  const agentRow = page.locator(`[data-agent-row="${remoteAgent.id}"]`);
+  await agentRow.waitFor({ timeout: 10000 });
+  const inlineCheck = agentRow.locator(`button[data-check-agent="${remoteAgent.id}"]`);
+  assert.equal(await inlineCheck.isVisible(), true, 'unverified agent row must show inline Check connection');
+
+  await assertDesignInvariants(page, 'agents-inline-check-1440');
+  await snap('agents-inline-check-1440');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await assertDesignInvariants(page, 'agents-inline-check-390');
+  await snap('agents-inline-check-390');
+  await page.setViewportSize({ width: 320, height: 680 });
+  await assertDesignInvariants(page, 'agents-inline-check-320');
+  await page.setViewportSize({ width: 1440, height: 900 });
+
+  // Click while still unverified -> stays pending with clear announcement
+  await inlineCheck.click();
+  await page.getByText('Still waiting for Jordan Claude to connect.').waitFor({ timeout: 5000 });
+  assert.equal(await inlineCheck.isVisible(), true);
+
+  // Verify via real /mcp connection_status -> row flips to verified and inline Check connection disappears
+  const mcpRes = await fetch(`${stack.origin}/mcp`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${remoteAgent.tok}`,
+    },
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name: 'connection_status', arguments: {} },
+    }),
+  });
+  assert.equal(mcpRes.status, 200);
+  await inlineCheck.click({ timeout: 1500 }).catch(() => {});
+  await inlineCheck.waitFor({ state: 'detached', timeout: 10000 });
+  await agentRow.getByText(/Connection verified/).waitFor({ timeout: 5000 });
+
+  // 3. Resilient live-status bar on #desk when offline -> recovers on Reconnect
+  await page.locator('nav a[href="#desk"]').click();
+  await page.getByRole('heading', { name: /Jordan’s desk/ }).waitFor();
+  await ctx.setOffline(true);
+  await page.evaluate(() => window.dispatchEvent(new Event('offline')));
+  const liveStatus = page.locator('#live-status');
+  await liveStatus.waitFor({ state: 'visible', timeout: 5000 });
+  assert.equal(await page.locator('#live-status-text').textContent(), 'Offline. Waiting for network...');
+  await assertDesignInvariants(page, 'live-status-offline-1440');
+  await snap('live-status-offline-1440');
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await assertDesignInvariants(page, 'live-status-offline-390');
+  await snap('live-status-offline-390');
+  await page.setViewportSize({ width: 320, height: 680 });
+  await assertDesignInvariants(page, 'live-status-offline-320');
+  await page.setViewportSize({ width: 1440, height: 900 });
+
+  // Returning online auto-recovers and hides #live-status
+  await ctx.setOffline(false);
+  await liveStatus.waitFor({ state: 'hidden', timeout: 10000 });
+  await page.getByText('Back online.').waitFor({ timeout: 5000 });
+
+  // Manual Reconnect button also recovers immediately when banner is shown
+  await page.evaluate(() => window.dispatchEvent(new Event('offline')));
+  await liveStatus.waitFor({ state: 'visible', timeout: 5000 });
+  await page.locator('button[data-reconnect-live]').click();
+  await liveStatus.waitFor({ state: 'hidden', timeout: 10000 });
+  await page.getByText('Back online.').waitFor({ timeout: 5000 });
 
   assert.deepEqual(pageErrors, []);
 });

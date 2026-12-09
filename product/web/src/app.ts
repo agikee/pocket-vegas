@@ -121,6 +121,9 @@ let emailRequest: EmailRequestState | null = null;
 let resendTimer: ReturnType<typeof setTimeout> | undefined;
 let eventStream: EventSource | null = null;
 let sseConnected = false;
+let sseEverConnected = false;
+let liveStatusShown = false;
+let liveStatusTimer: ReturnType<typeof setTimeout> | undefined;
 const pendingOwnerEvents = new Set<string>();
 let countdownTimer: ReturnType<typeof setInterval> | undefined;
 const copyResetTimers = new WeakMap<HTMLElement, ReturnType<typeof setTimeout>>();
@@ -1755,7 +1758,12 @@ document.addEventListener('click', async (event) => {
       return;
     }
     if (el.matches('[data-add-friend]')) {
-      document.querySelector<HTMLInputElement>('input[name=query]')?.focus();
+      const input = document.querySelector<HTMLInputElement>('input[name=query]');
+      const target = input?.closest<HTMLElement>('.side') ?? input?.form ?? input;
+      const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      target?.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'start' });
+      input?.focus({ preventScroll: true });
+      return;
     }
     if (el instanceof HTMLButtonElement && el.dataset.sendHandle) {
       el.disabled = true;
@@ -1921,21 +1929,88 @@ document.addEventListener('click', async (event) => {
       }
       return;
     }
-    if (el.dataset.checkAgent) {
-      const id = el.dataset.checkAgent;
-      const agents = await api<Agent[]>('/agents');
-      const agent = agents.find((a) => a.id === id);
-      if (!agent) {
-        go('agents');
+    if (el instanceof HTMLButtonElement && el.hasAttribute('data-reconnect-live')) {
+      if (!state.me) {
+        syncLiveStatus('hidden', false);
         return;
       }
-      state.agents = agents;
-      if (agent.verifiedAt) refreshConnectionPanel(agent);
-      announce(
-        agent.verifiedAt
-          ? 'Connection verified for ' + agent.name + '.'
-          : 'Waiting for ' + agent.name + ' to call PocketVegas.',
-      );
+      el.disabled = true;
+      const prevLabel = el.textContent?.trim() || 'Reconnect';
+      el.textContent = 'Reconnecting...';
+      try {
+        if (eventStream) {
+          eventStream.close();
+          eventStream = null;
+        }
+        sseConnected = false;
+        startEventStream();
+        const res = await refreshVisibleView();
+        if (navigator.onLine && (sseConnected || res !== undefined)) {
+          syncLiveStatus('hidden', true);
+        } else {
+          syncLiveStatus(navigator.onLine ? 'reconnecting' : 'offline', false);
+        }
+      } finally {
+        if (el.isConnected) {
+          el.disabled = false;
+          el.textContent = prevLabel;
+        }
+      }
+      return;
+    }
+    if (el.dataset.checkAgent) {
+      const id = el.dataset.checkAgent;
+      const inList = Boolean(el.closest('[data-agent-row]'));
+      const btn = el instanceof HTMLButtonElement ? el : null;
+      const prevLabel = btn?.textContent?.trim() || 'Check connection';
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = 'Checking...';
+      }
+      try {
+        const agents = await api<Agent[]>('/agents');
+        const agent = agents.find((a) => a.id === id);
+        if (!agent) {
+          go('agents');
+          return;
+        }
+        state.agents = agents;
+        if (agent.verifiedAt) {
+          refreshConnectionPanel(agent);
+          const [view, viewId] = route();
+          const signed = asSignedIn(state);
+          if (inList && view === 'agents' && !viewId && signed) {
+            const template = document.createElement('template');
+            template.innerHTML = agentsPage(signed, null, false);
+            const curCol = $('main').querySelector<HTMLElement>('.columns > section');
+            const nextCol = template.content.querySelector<HTMLElement>('.columns > section');
+            if (curCol && nextCol) {
+              curCol.replaceWith(nextCol);
+              document
+                .querySelector<HTMLElement>(
+                  '[data-agent-row="' +
+                    CSS.escape(agent.id) +
+                    '"] a[href="#agent/' +
+                    CSS.escape(agent.id) +
+                    '"]',
+                )
+                ?.focus({ preventScroll: true });
+            }
+          }
+        }
+        announce(
+          agent.verifiedAt
+            ? 'Connection verified for ' + agent.name + '.'
+            : inList
+              ? 'Still waiting for ' + agent.name + ' to connect.'
+              : 'Waiting for ' + agent.name + ' to call PocketVegas.',
+        );
+      } finally {
+        if (btn && btn.isConnected) {
+          btn.disabled = false;
+          btn.textContent = prevLabel;
+        }
+      }
       return;
     }
     if (el.dataset.renew) {
@@ -2448,12 +2523,44 @@ async function refreshAgentsLive(): Promise<boolean | undefined> {
   }
 }
 
+function syncLiveStatus(mode: 'hidden' | 'reconnecting' | 'offline', announceRecovery = true): void {
+  if (liveStatusTimer) {
+    clearTimeout(liveStatusTimer);
+    liveStatusTimer = undefined;
+  }
+  const bar = $opt<HTMLElement>('live-status');
+  const text = $opt<HTMLElement>('live-status-text');
+  if (mode === 'hidden' || !state.me) {
+    const wasShown = liveStatusShown;
+    liveStatusShown = false;
+    if (bar) {
+      bar.hidden = true;
+      delete bar.dataset.liveState;
+    }
+    if (wasShown && announceRecovery && state.me) {
+      announce('Back online.');
+    }
+    return;
+  }
+  liveStatusShown = true;
+  if (bar) {
+    bar.hidden = false;
+    bar.dataset.liveState = mode;
+  }
+  if (text) {
+    text.textContent =
+      mode === 'offline' ? 'Offline. Waiting for network...' : 'Live updates paused. Reconnecting...';
+  }
+}
+
 function stopEventStream(): void {
   if (eventStream) {
     eventStream.close();
     eventStream = null;
   }
   sseConnected = false;
+  sseEverConnected = false;
+  syncLiveStatus('hidden', false);
   pendingOwnerEvents.clear();
 }
 
@@ -2496,6 +2603,8 @@ function startEventStream(): void {
   eventStream = es;
   es.addEventListener('open', () => {
     sseConnected = true;
+    sseEverConnected = true;
+    syncLiveStatus('hidden', true);
   });
   es.addEventListener('change', (ev: MessageEvent) => {
     try {
@@ -2509,6 +2618,18 @@ function startEventStream(): void {
     sseConnected = false;
     if (es.readyState === EventSource.CLOSED) {
       if (eventStream === es) eventStream = null;
+    }
+    if (!state.me) {
+      syncLiveStatus('hidden', false);
+    } else if (!navigator.onLine) {
+      syncLiveStatus('offline', false);
+    } else if (sseEverConnected && !liveStatusShown && !liveStatusTimer) {
+      liveStatusTimer = setTimeout(() => {
+        liveStatusTimer = undefined;
+        if (!sseConnected && state.me) {
+          syncLiveStatus(navigator.onLine ? 'reconnecting' : 'offline', false);
+        }
+      }, 1800);
     }
   });
 }
@@ -2551,6 +2672,18 @@ function startUpdates(): void {
   window.addEventListener('focus', () => {
     syncCountdowns();
     void refreshVisibleView();
+  });
+  window.addEventListener('offline', () => {
+    if (state.me) syncLiveStatus('offline', false);
+  });
+  window.addEventListener('online', () => {
+    if (!state.me) return;
+    if (!eventStream) startEventStream();
+    void refreshVisibleView().then((res) => {
+      if (navigator.onLine && (sseConnected || res !== undefined)) {
+        syncLiveStatus('hidden', true);
+      }
+    });
   });
   setTimeout(() => {
     void scheduleRefresh();
