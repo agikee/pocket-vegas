@@ -535,18 +535,61 @@ test('signed-in usability polish: checklist, invite deep link, delegate matrix, 
     }
   }
 
-  // 2. Register Owner A (desktop) -> verify 3-step checklist starts at "0 of 3"
+  // 1b. Verify live inline signup validation (#public-handle & #new-password) + #terms reading sheet
+  await a.goto(`${stack.origin}/#signup`);
+  await a.locator('#public-handle').waitFor();
+  await a.locator('#public-handle').fill('pv_reserved');
+  await a.locator('#handle-help[data-valid="warn"]').waitFor();
+  assert.match((await a.locator('#handle-help').textContent()) ?? '', /pv_ prefix is reserved/);
+  await a.locator('#public-handle').fill('aster_demo');
+  await a.locator('#handle-help[data-valid="ok"]').waitFor();
+  assert.equal(await a.locator('#handle-help').textContent(), '✓ Looks good (@aster_demo)');
+  await a.locator('#new-password').fill('shortpass');
+  await a.locator('#password-help[data-valid="progress"]').waitFor();
+  assert.equal(await a.locator('#password-help').textContent(), '9 of 12 characters');
+  await a.locator('#new-password').fill('long-enough-passphrase');
+  await a.locator('#password-help[data-valid="ok"]').waitFor();
+  assert.equal(await a.locator('#password-help').textContent(), '✓ 12+ characters');
+  await assertDesignInvariants(a, 'signup-validation-1440');
+  await capture(a, 'signup-validation-1440');
+  await a.setViewportSize({ width: 390, height: 844 });
+  await assertDesignInvariants(a, 'signup-validation-390');
+  await capture(a, 'signup-validation-390');
+  await a.setViewportSize({ width: 1440, height: 900 });
+
+  await a.goto(`${stack.origin}/#terms`);
+  await a.locator('.policy-document').waitFor();
+  await assertDesignInvariants(a, 'terms-1440');
+  await capture(a, 'terms-1440');
+  await a.setViewportSize({ width: 390, height: 844 });
+  await assertDesignInvariants(a, 'terms-390');
+  await capture(a, 'terms-390');
+  await a.setViewportSize({ width: 1440, height: 900 });
+
+  // 2. Register Owner A (desktop) -> verify 3-step checklist starts at "0 of 3" & 1-click Desk invite copy
   await register(a, stack.origin, 'Aster Rhodes');
   await a.locator('.setup-checklist').waitFor();
   assert.equal(await a.locator('.checklist-count').textContent(), '0 of 3');
   await capture(a, 'desk-new-1440');
+  const deskInviteBtn = a.locator('button.desk-handle-btn[data-copy-invite]');
+  await deskInviteBtn.click();
+  await a.locator('button.desk-handle-btn[data-copied="true"]').waitFor({ timeout: 5000 });
+  assert.equal(await deskInviteBtn.locator('[data-invite-cue]').textContent(), 'Invite link copied ✓');
+  await assertDesignInvariants(a, 'desk-handle-copy-1440');
+  await capture(a, 'desk-handle-copy-1440');
 
-  // Capture phone new desk at 390px and 320px
+  // Capture phone new desk at 390px and 320px (including 1-click Desk invite copy)
   await register(b, stack.origin, 'Robin Vale');
   await b.locator('.setup-checklist').waitFor();
   await capture(b, 'desk-new-390');
+  await b.locator('button.desk-handle-btn[data-copy-invite]').click();
+  await b.locator('button.desk-handle-btn[data-copied="true"]').waitFor({ timeout: 5000 });
+  await assertDesignInvariants(b, 'desk-handle-copy-390');
+  await capture(b, 'desk-handle-copy-390');
   await b.setViewportSize({ width: 320, height: 680 });
+  await assertDesignInvariants(b, 'desk-handle-copy-320');
   await capture(b, 'desk-new-320');
+  await capture(b, 'desk-handle-copy-320');
   await b.setViewportSize({ width: 390, height: 844 });
 
   // 3. With 0 accepted friends, per-friend delegation is deferred and recommended defaults allow 1-click pairing
@@ -1139,7 +1182,9 @@ test('remote-to-local receiving-agent routing: #agents eligibility, dynamic help
 
   // 4. Inspect #agents: eligibility, auto-selected remote receiver, unboxed row status, dynamic #receiving-help
   await page.goto(`${stack.origin}/#agents`);
+  await page.reload();
   await page.getByRole('heading', { name: 'Agents' }).waitFor();
+  await page.locator(`[data-agent-row="${remoteAgent.id}"]`).waitFor({ timeout: 10000 });
   const options = await page
     .locator('form[data-op="incoming-agent"] select[name="agent"] option')
     .allTextContents();

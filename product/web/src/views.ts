@@ -55,14 +55,19 @@ const fieldNames: Record<string, string> = {
 };
 
 function publicHandle(value = '', signupMode = false): string {
+  const defaultHelp =
+    (signupMode ? 'Friends can find you by this handle. You can change it in Settings. ' : '') +
+    'Use 3-40 letters, numbers or underscores. Start with a letter.';
   return (
     '<div class="field public-handle"><label for="public-handle">Public handle</label><div class="handle-input"><span aria-hidden="true">@</span>' +
     '<input id="public-handle" name="handle" type="text" required maxlength="41" placeholder="yourname" autocomplete="off" autocapitalize="none" spellcheck="false" value="' +
     h(value) +
     '" aria-describedby="handle-help"></div>' +
-    '<p id="handle-help" class="note">' +
-    (signupMode ? 'Friends can find you by this handle. You can change it in Settings. ' : '') +
-    'Use 3–40 letters, numbers or underscores. Start with a letter.</p></div>'
+    '<p id="handle-help" class="note" data-default-help="' +
+    h(defaultHelp) +
+    '">' +
+    h(defaultHelp) +
+    '</p></div>'
   );
 }
 
@@ -522,12 +527,17 @@ export function desk(s: SignedInState): string {
   const result = pendingStrip + decision + latest;
   const checklist = setupChecklist(s, Boolean(result));
   const firstName = s.me.name.split(/\s+/)[0] ?? s.me.name;
+  const inviteUrl = location.origin + '/#friends/add/@' + s.me.handle;
   return (
     '<div class="welcome desk-heading"><h1 tabindex="-1">' +
     h(firstName) +
-    '’s desk</h1><span class="desk-handle">@' +
+    '’s desk</h1><button type="button" class="desk-handle-btn" data-copy-invite="' +
+    h(inviteUrl) +
+    '" aria-label="Copy invite link for @' +
     h(s.me.handle) +
-    '</span></div><div class="desk-pair receipt-section"><div class="desk-lead">' +
+    '"><span class="desk-handle-tag">@' +
+    h(s.me.handle) +
+    '</span><span class="desk-handle-cue" data-invite-cue>Copy invite link</span></button></div><div class="desk-pair receipt-section"><div class="desk-lead">' +
     (result || checklist || '<section class="desk-setup">' + nextActionPanel(s) + '</section>') +
     '</div><aside class="desk-aside">' +
     (receipt ? resultGuide(receipt) : '') +

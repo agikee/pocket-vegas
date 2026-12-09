@@ -1102,9 +1102,77 @@ function addProfileField(form: HTMLFormElement): boolean {
 const shareCode = (value: string): boolean =>
   /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value.trim());
 
+function updateLiveValidation(input: HTMLInputElement, blurred: boolean): void {
+  if (input.id === 'public-handle') {
+    const help = $opt<HTMLElement>('handle-help');
+    if (!help) return;
+    const defaultText = help.dataset.defaultHelp ?? help.textContent ?? '';
+    const clean = input.value.trim().replace(/^@+/, '');
+    if (!clean) {
+      help.textContent = defaultText;
+      delete help.dataset.valid;
+      return;
+    }
+    if (/^pv_/i.test(clean)) {
+      help.textContent = 'The pv_ prefix is reserved. Choose another handle.';
+      help.dataset.valid = 'warn';
+      return;
+    }
+    if (!/^[a-zA-Z]/.test(clean)) {
+      help.textContent = 'Start with a letter.';
+      help.dataset.valid = 'warn';
+      return;
+    }
+    if (!/^[a-zA-Z0-9_]+$/.test(clean)) {
+      help.textContent = 'Use only letters, numbers, or underscores.';
+      help.dataset.valid = 'warn';
+      return;
+    }
+    if (clean.length > 40) {
+      help.textContent = 'Use 40 characters or fewer.';
+      help.dataset.valid = 'warn';
+      return;
+    }
+    if (clean.length >= 3) {
+      help.textContent = '✓ Looks good (@' + clean + ')';
+      help.dataset.valid = 'ok';
+      return;
+    }
+    if (blurred) {
+      const need = 3 - clean.length;
+      help.textContent = 'Add ' + need + ' more ' + (need === 1 ? 'character.' : 'characters.');
+      help.dataset.valid = 'warn';
+    } else {
+      help.textContent = defaultText;
+      delete help.dataset.valid;
+    }
+    return;
+  }
+  if (input.id === 'new-password') {
+    const help = $opt<HTMLElement>('password-help');
+    if (!help) return;
+    const len = input.value.length;
+    if (len === 0) {
+      help.textContent = 'At least 12 characters';
+      delete help.dataset.valid;
+      return;
+    }
+    if (len >= 12) {
+      help.textContent = '✓ 12+ characters';
+      help.dataset.valid = 'ok';
+      return;
+    }
+    help.textContent = len + ' of 12 characters';
+    help.dataset.valid = blurred ? 'warn' : 'progress';
+  }
+}
+
 document.addEventListener('input', (event) => {
   const input = event.target;
   if (!(input instanceof HTMLInputElement || input instanceof HTMLSelectElement)) return;
+  if (input instanceof HTMLInputElement) {
+    updateLiveValidation(input, false);
+  }
   const form = input.form;
   if (!form) return;
   form.dataset.edited = 'true';
@@ -1132,6 +1200,13 @@ document.addEventListener('input', (event) => {
     form.querySelector('[role=alert]')?.remove();
     const btn = form.querySelector<HTMLButtonElement>('[type=submit]');
     if (btn) btn.textContent = shareCode(input.value) ? 'Send request' : 'Find person';
+  }
+});
+
+document.addEventListener('focusout', (event) => {
+  const input = event.target;
+  if (input instanceof HTMLInputElement) {
+    updateLiveValidation(input, true);
   }
 });
 
@@ -1601,6 +1676,29 @@ document.addEventListener('click', async (event) => {
       );
       announce(announcement);
     };
+    if (el.dataset.copyInvite) {
+      const cue = el.querySelector<HTMLElement>('[data-invite-cue]');
+      try {
+        await navigator.clipboard.writeText(el.dataset.copyInvite);
+        el.dataset.copied = 'true';
+        if (cue) cue.textContent = 'Invite link copied ✓';
+        const prev = copyResetTimers.get(el);
+        if (prev) clearTimeout(prev);
+        copyResetTimers.set(
+          el,
+          setTimeout(() => {
+            if (el.isConnected) {
+              if (cue) cue.textContent = 'Copy invite link';
+              delete el.dataset.copied;
+            }
+          }, 2200),
+        );
+        announce('Invite link copied to clipboard.');
+      } catch {
+        announce('Unable to copy invite link to clipboard.');
+      }
+      return;
+    }
     if (el.dataset.copyReceipt) {
       const r = state.receipts?.find((item) => item.id === el.dataset.copyReceipt);
       if (!r) return;
