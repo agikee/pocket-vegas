@@ -1306,6 +1306,134 @@ export function agentsPage(
   );
 }
 
+function trustPosturePanel(s: SignedInState): string {
+  const me = s.me;
+  const verified = s.agents.filter((a) => a.state === 'linked' && Boolean(a.verifiedAt));
+  const localCount = verified.filter((a) => !hosted(a.host)).length;
+  const remoteCount = verified.length - localCount;
+  const pendingCount = s.agents.filter((a) => !a.verifiedAt && a.state !== 'expired').length;
+
+  let agentsState: string;
+  let agentsDetail: string;
+  let agentsAction: string;
+  if (verified.length === 0 && pendingCount === 0) {
+    agentsState = '<span class="state-label">None linked</span>';
+    agentsDetail = 'Pair a local or remote MCP agent to start.';
+    agentsAction = link('Link an agent', 'agents/link');
+  } else if (verified.length === 0) {
+    agentsState =
+      '<span class="state-label warn">' + h(pendingCount) + ' pending verification</span>';
+    agentsDetail = 'Complete pairing in your agent app.';
+    agentsAction = link('Manage agents', 'agents');
+  } else {
+    const breakdown = [
+      localCount > 0 ? localCount + ' local' : '',
+      remoteCount > 0 ? remoteCount + ' remote' : '',
+    ]
+      .filter(Boolean)
+      .join(', ');
+    agentsState = '<span class="state-label on">' + h(verified.length) + ' verified</span>';
+    agentsDetail = breakdown + (pendingCount > 0 ? ' · ' + pendingCount + ' pending' : '');
+    agentsAction = link('Manage agents', 'agents');
+  }
+
+  const eligible = s.agents.filter(canReceiveRequests);
+  const receiver = eligible.find((a) => a.id === me.incomingAgentId);
+  let receiverState: string;
+  let receiverDetail: string;
+  let receiverAction: string;
+  if (s.notice.mode === 'onboarding') {
+    receiverState = '<span class="state-label">Unavailable in pilot</span>';
+    receiverDetail = 'Private requests are off on this installation.';
+    receiverAction = link('Manage agents', 'agents');
+  } else if (receiver) {
+    receiverState = '<span class="state-label on">' + h(receiver.name) + '</span>';
+    receiverDetail = hosted(receiver.host)
+      ? 'Remote MCP · numbered decisions'
+      : 'Local connector · decisions and meetings';
+    receiverAction = link('Manage receiver', 'agent/' + receiver.id);
+  } else if (eligible.length > 0) {
+    receiverState = '<span class="state-label">None selected</span>';
+    receiverDetail = 'Choose a receiver so friends can send requests.';
+    receiverAction = link('Choose receiver', 'agents');
+  } else {
+    receiverState = '<span class="state-label">Not configured</span>';
+    receiverDetail = 'Link a decision-ready agent to receive requests.';
+    receiverAction = link('Link an agent', 'agents/link');
+  }
+
+  const accepted = s.friends.filter((f) => f.state === 'accepted');
+  const allowedCount = accepted.filter((f) => f.outgoing.invite).length;
+  let friendsState: string;
+  let friendsDetail: string;
+  let friendsAction: string;
+  if (accepted.length === 0) {
+    friendsState = '<span class="state-label">No friends yet</span>';
+    friendsDetail = 'Invite a friend by handle to set sharing rules.';
+    friendsAction = link('Open Friends', 'friends');
+  } else if (allowedCount === 0) {
+    friendsState =
+      '<span class="state-label">0 of ' + h(accepted.length) + ' allowed</span>';
+    friendsDetail = 'Incoming requests are off for all accepted friends.';
+    friendsAction = link('Manage friends', 'friends');
+  } else {
+    friendsState =
+      '<span class="state-label on">' +
+      h(allowedCount) +
+      ' of ' +
+      h(accepted.length) +
+      ' allowed</span>';
+    friendsDetail = 'Directional per-friend rules and daily caps active.';
+    friendsAction = link('Manage friends', 'friends');
+  }
+
+  const processor = s.notice.processor || 'External model';
+  const renew = me.consent.version !== s.notice.version;
+  let consentState: string;
+  let consentDetail: string;
+  if (renew) {
+    consentState = '<span class="state-label warn">Review needed</span>';
+    consentDetail = 'Updated notice requires your choice below.';
+  } else if (me.consent.allowed) {
+    consentState = '<span class="state-label on">On</span>';
+    consentDetail = processor + ' · withdrawable anytime below.';
+  } else {
+    consentState = '<span class="state-label">Off</span>';
+    consentDetail = 'No external model calls permitted.';
+  }
+
+  const item = (label: string, state: string, detail: string, action: string): string =>
+    '<div class="trust-posture-item"><dt>' +
+    h(label) +
+    '</dt><dd>' +
+    state +
+    '<span class="posture-detail">' +
+    h(detail) +
+    '</span>' +
+    action +
+    '</dd></div>';
+
+  return (
+    '<section class="trust-posture" aria-labelledby="trust-posture-title">' +
+    '<div class="trust-posture-head"><div>' +
+    '<h2 class="panel-title" id="trust-posture-title">A2A trust posture</h2>' +
+    '<p class="note">Live summary of which agents, friends, and processors can act for you.</p>' +
+    '</div>' +
+    link('Security architecture', 'security') +
+    '</div><dl class="trust-posture-grid">' +
+    item('Verified agents', agentsState, agentsDetail, agentsAction) +
+    item('Incoming receiver', receiverState, receiverDetail, receiverAction) +
+    item('Friends allowed to ask', friendsState, friendsDetail, friendsAction) +
+    item(
+      'External model processing',
+      consentState,
+      consentDetail,
+      '<button type="button" class="text-button" data-focus-consent>Review preference</button>',
+    ) +
+    '</dl></section>'
+  );
+}
+
 export function settings(s: SignedInState): string {
   const me = s.me;
   const agreement = me.agreement;
@@ -1318,7 +1446,9 @@ export function settings(s: SignedInState): string {
   const defaultKeys = [...new Set([...DEFAULT_PROFILE_KEYS, ...defaults.fields])];
   return (
     heading('Settings', 'Manage your account and privacy preferences.') +
-    '<div class="columns settings-layout"><div class="stack"><section class="paper-panel"><h2 class="panel-title">Public handle</h2>' +
+    '<div class="columns settings-layout"><div class="stack">' +
+    trustPosturePanel(s) +
+    '<section class="paper-panel"><h2 class="panel-title">Public handle</h2>' +
     '<button type="button" class="desk-handle-btn settings-handle-btn" data-copy-handle="@' +
     h(me.handle) +
     '" aria-label="Copy handle @' +

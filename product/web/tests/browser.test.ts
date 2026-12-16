@@ -2420,6 +2420,7 @@ test('topbar pending counts, dirty form Unsaved changes cue, and 1-click #friend
 
   // Non-tracked forms (e.g. #agents/link creation) must NOT show Unsaved changes
   await page.locator('nav a[href="#agents"]').click();
+  await page.getByRole('heading', { name: 'Agents', exact: true }).waitFor();
   await page.getByRole('link', { name: 'Link an agent' }).click();
   await page.getByLabel('Agent name').fill('Test Agent');
   assert.equal(await page.locator('[data-unsaved-cue]').count(), 0);
@@ -3393,6 +3394,197 @@ test('Decision receipt modal shows 5-field exit boundary proof and Copy JSON acr
       });
     }
   }
+
+  assert.deepEqual(pageErrors, []);
+});
+
+test('#settings renders live A2A Trust & Access Posture summary with jump links and responsive ergonomics (issue #15)', async (t) => {
+  const stack = await startStack(t);
+  const browser = await launchBrowser(t);
+  const captureDir = process.env.PV_CAPTURE_SCREENSHOT_DIR || '';
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const page = await ctx.newPage();
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+
+  await register(page, stack.origin, 'Jordan Park');
+  await page.locator('nav a[href="#settings"]').click();
+  await page.getByRole('heading', { name: 'Settings', exact: true }).waitFor();
+
+  // 1. Fresh/empty posture: zero agents, zero friends.
+  const posture = page.locator('section.trust-posture');
+  await posture.waitFor({ state: 'visible' });
+  const emptyText = (await posture.textContent()) ?? '';
+  assert.match(emptyText, /A2A trust posture/);
+  assert.match(emptyText, /None linked/);
+  assert.match(emptyText, /Not configured/);
+  assert.match(emptyText, /No friends yet/);
+  assert.equal(await posture.locator('a[href="#security"]').count(), 1);
+  assert.equal(await posture.locator('a[href="#friends"]').count(), 1);
+  assert.ok((await posture.locator('a[href="#agents/link"]').count()) >= 1);
+
+  await assertDesignInvariants(page, 'settings-posture-empty-1440');
+  if (captureDir) {
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await page.screenshot({
+      path: join(captureDir, 'settings-posture-empty-1440.png'),
+      fullPage: false,
+      animations: 'disabled',
+    });
+  }
+
+  // 2. Populated posture: 1 local + 1 remote verified agent, active incoming receiver,
+  // 2 accepted friends (1 allowed, 1 off), external model processing consent On.
+  const localId = '11111111-2222-4333-8444-555555555551';
+  const remoteId = '11111111-2222-4333-8444-555555555552';
+  const nowIso = new Date().toISOString();
+
+  await page.route('**/api/v1/agents', (route) => {
+    if (route.request().method() !== 'GET') return route.continue();
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify([
+        {
+          id: localId,
+          name: 'Jordan Codex',
+          host: 'codex',
+          state: 'linked',
+          revision: 2,
+          scopes: ['friends', 'requests', 'receipts'],
+          accessFields: [],
+          verifiedAt: nowIso,
+          isolationVerified: true,
+          sourceReady: true,
+        },
+        {
+          id: remoteId,
+          name: 'Claude Web',
+          host: 'remote-mcp',
+          state: 'linked',
+          revision: 2,
+          scopes: ['friends', 'requests', 'receipts'],
+          accessFields: [],
+          verifiedAt: nowIso,
+        },
+      ]),
+    });
+  });
+
+  await page.route('**/api/v1/friends', (route) => {
+    if (route.request().method() !== 'GET') return route.continue();
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify([
+        {
+          id: 'fr-1',
+          state: 'accepted',
+          direction: 'sent',
+          revision: 1,
+          peer: { name: 'Maya Chen', handle: 'maya' },
+          outgoing: { invite: true, revision: 1 },
+          incoming: { invite: true, revision: 1 },
+        },
+        {
+          id: 'fr-2',
+          state: 'accepted',
+          direction: 'received',
+          revision: 1,
+          peer: { name: 'Sam Patel', handle: 'sam' },
+          outgoing: { invite: false, revision: 1 },
+          incoming: { invite: true, revision: 1 },
+        },
+      ]),
+    });
+  });
+
+  await page.route('**/api/v1/me', async (route) => {
+    if (route.request().method() !== 'GET') return route.continue();
+    const upstream = await route.fetch();
+    const data = (await upstream.json()) as Record<string, unknown>;
+    data.incomingAgentId = localId;
+    const consentObj = (data.consent ?? {}) as Record<string, unknown>;
+    data.consent = { ...consentObj, allowed: true, effectiveAt: nowIso };
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify(data),
+    });
+  });
+
+  // Reload #settings so live state reflects the populated posture.
+  await page.reload({ waitUntil: 'networkidle' });
+  await page.getByRole('heading', { name: 'Settings', exact: true }).waitFor();
+  await posture.waitFor({ state: 'visible' });
+
+  const populatedText = (await posture.textContent()) ?? '';
+  assert.match(populatedText, /2 verified/);
+  assert.match(populatedText, /1 local, 1 remote/);
+  assert.match(populatedText, /Jordan Codex/);
+  assert.match(populatedText, /Local connector · decisions and meetings/);
+  assert.match(populatedText, /1 of 2 allowed/);
+  assert.match(populatedText, /Directional per-friend rules and daily caps active\./);
+  assert.match(populatedText, /withdrawable anytime below\./);
+  assert.equal(await posture.locator('a[href="#agents"]').count(), 1);
+  assert.equal(await posture.locator(`a[href="#agent/${localId}"]`).count(), 1);
+  assert.equal(await posture.locator('a[href="#friends"]').count(), 1);
+  assert.equal(await posture.locator('a[href="#security"]').count(), 1);
+  assert.ok(!populatedText.includes('—'), 'em-dash found in trust posture summary');
+
+  // Verify Review preference button focuses the consent radio without altering hash route.
+  await posture.locator('button[data-focus-consent]').click();
+  assert.equal(new URL(page.url()).hash, '#settings');
+  const focusedName = await page.evaluate(() => (document.activeElement as HTMLInputElement | null)?.name ?? '');
+  assert.equal(focusedName, 'consent');
+
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await assertDesignInvariants(page, 'settings-posture-populated-1440');
+  if (captureDir) {
+    await page.screenshot({
+      path: join(captureDir, 'settings-posture-populated-1440.png'),
+      fullPage: false,
+      animations: 'disabled',
+    });
+  }
+
+  // Verify responsive ergonomics (0 inline styles, 0px overflow, >= 44px tap targets) at 1440, 390, 320.
+  for (const [width, height, snapName] of [
+    [1440, 900, ''],
+    [390, 844, 'settings-posture-390'],
+    [320, 680, 'settings-posture-320'],
+  ] as const) {
+    await page.setViewportSize({ width, height });
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await assertDesignInvariants(page, snapName || 'settings-posture-1440-metrics');
+    const metrics = await page.evaluate(() => {
+      const panel = document.querySelector('section.trust-posture');
+      const inlineStyles = panel ? panel.querySelectorAll('[style]').length : 0;
+      const overflowPx = Math.max(0, document.documentElement.scrollWidth - window.innerWidth);
+      const minTapPx = Math.min(
+        ...Array.from(document.querySelectorAll<HTMLElement>('section.trust-posture a, section.trust-posture button'))
+          .filter((el) => el.offsetParent !== null)
+          .map((el) => el.getBoundingClientRect().height),
+      );
+      return { inlineStyles, overflowPx, minTapPx };
+    });
+    assert.equal(metrics.inlineStyles, 0, `inline style found in trust posture at ${width}px`);
+    assert.equal(metrics.overflowPx, 0, `horizontal overflow ${metrics.overflowPx}px at ${width}px`);
+    assert.ok(metrics.minTapPx >= 43.5, `tap target ${metrics.minTapPx}px < 44px at ${width}px`);
+    if (captureDir && snapName) {
+      await page.screenshot({
+        path: join(captureDir, `${snapName}.png`),
+        fullPage: false,
+        animations: 'disabled',
+      });
+    }
+  }
+
+  // Verify Security architecture jump link routes cleanly to #security.
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await posture.locator('a[href="#security"]').click();
+  await page.getByRole('heading', { name: 'Security & A2A architecture', exact: true }).waitFor();
+  assert.equal(new URL(page.url()).hash, '#security');
 
   assert.deepEqual(pageErrors, []);
 });

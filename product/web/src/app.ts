@@ -1977,6 +1977,16 @@ document.addEventListener('click', async (event) => {
       input?.focus({ preventScroll: true });
       return;
     }
+    if (el.matches('[data-focus-consent]')) {
+      const form = document.querySelector<HTMLFormElement>('form[data-op="consent"]');
+      const choice =
+        form?.querySelector<HTMLInputElement>('input[name="consent"]:checked') ??
+        form?.querySelector<HTMLInputElement>('input[name="consent"]');
+      const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      form?.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'start' });
+      choice?.focus({ preventScroll: true });
+      return;
+    }
     if (el instanceof HTMLButtonElement && el.dataset.sendHandle) {
       el.disabled = true;
       try {
