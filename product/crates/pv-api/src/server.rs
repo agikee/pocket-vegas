@@ -137,9 +137,14 @@ fn json_response(
         }
     }
     if status == 429 {
-        let secs = retry_after.unwrap_or(1);
-        if let Ok(hv) = HeaderValue::from_str(&secs.to_string()) {
-            resp.headers_mut().insert(header::RETRY_AFTER, hv);
+        if let Some(secs) = retry_after {
+            let secs = secs.max(1);
+            if let Ok(hv) = HeaderValue::from_str(&secs.to_string()) {
+                resp.headers_mut().insert(header::RETRY_AFTER, hv);
+            }
+        } else if !resp.headers().contains_key(header::RETRY_AFTER) {
+            resp.headers_mut()
+                .insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
         }
     }
     resp
@@ -527,7 +532,11 @@ async fn read_body_limited(body: Body, max_bytes: usize) -> Result<Vec<u8>> {
     while let Some(frame) = stream.frame().await {
         let frame = frame.map_err(|_| Problem::bad_request("invalid_json"))?;
         if let Ok(data) = frame.into_data() {
-            ensure(out.len() + data.len() <= max_bytes, 413, "body_too_large")?;
+            ensure(
+                out.len().saturating_add(data.len()) <= max_bytes,
+                413,
+                "body_too_large",
+            )?;
             out.extend_from_slice(&data);
         }
     }
@@ -594,10 +603,15 @@ async fn dispatch_inner(
             || pathname.starts_with("/oauth/")
             || pathname == "/mcp")
     {
+        let max_body = if pathname.starts_with("/oauth/") {
+            8192
+        } else {
+            16384
+        };
         let raw_body = if matches!(method, Method::GET | Method::OPTIONS) {
             vec![]
         } else {
-            read_body_limited(req.into_body(), 16384).await?
+            read_body_limited(req.into_body(), max_body).await?
         };
         match handle_hosted_route(
             state, method_str, &pathname, &query, &headers, &raw_body, &remote,
@@ -679,8 +693,13 @@ async fn dispatch_inner(
             .get(header::CONTENT_TYPE)
             .and_then(|v| v.to_str().ok())
             .and_then(|s| s.split(';').next())
+            .map(str::trim)
             .unwrap_or("");
-        ensure(ct == "application/json", 415, "json_required")?;
+        ensure(
+            ct.eq_ignore_ascii_case("application/json"),
+            415,
+            "json_required",
+        )?;
         let raw = read_body_limited(req.into_body(), 16384).await?;
         serde_json::from_slice(&raw).map_err(|_| Problem::bad_request("invalid_json"))?
     };

@@ -4742,3 +4742,376 @@ async fn http_security_headers_coop_corp_permissions_and_hsts() {
         "same-origin"
     );
 }
+
+#[tokio::test]
+async fn oauth_and_mcp_hardening_retry_after_limits_and_error_hygiene() {
+    let env = TestEnv::start(55655, AppMode::Full, false, false).await;
+    let http = Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+
+    // Provision a hosted remote-mcp bearer token for authenticated /mcp checks
+    let mut owner = ApiClient::new(&env.origin, None);
+    owner.signup("Hardening Owner", "harden_owner").await;
+    let agent = owner
+        .ok(
+            "POST",
+            "/agents",
+            Some(json!({ "name": "Remote MCP", "host": "remote-mcp", "scopes": ["friends"] })),
+        )
+        .await;
+    let agent_id = agent["id"].as_str().unwrap();
+    let minted = owner
+        .ok(
+            "POST",
+            &format!("/agents/{agent_id}/hosted"),
+            Some(json!({ "revision": 1 })),
+        )
+        .await;
+    let mcp_token = minted["token"].as_str().unwrap().to_string();
+
+    // 1. Oversized request bodies return clean 413 body_too_large without panic or detail leakage
+    let oversized_oauth = "a".repeat(9000);
+    let reg_413 = http
+        .post(format!("{}/oauth/register", env.origin))
+        .header("Content-Type", "application/json")
+        .body(format!(r#"{{"client_name":"{oversized_oauth}"}}"#))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reg_413.status().as_u16(), 413);
+    assert_eq!(
+        reg_413.json::<Value>().await.unwrap(),
+        json!({ "error": "body_too_large" })
+    );
+
+    let tok_413 = http
+        .post(format!("{}/oauth/token", env.origin))
+        .header("Content-Type", "application/x-www-form-urlencoded")
+        .body(format!(
+            "grant_type=authorization_code&code={oversized_oauth}"
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(tok_413.status().as_u16(), 413);
+    assert_eq!(
+        tok_413.json::<Value>().await.unwrap(),
+        json!({ "error": "body_too_large" })
+    );
+
+    let oversized_mcp = "b".repeat(17000);
+    let mcp_413 = http
+        .post(format!("{}/mcp", env.origin))
+        .header("Origin", "https://claude.ai")
+        .header("Authorization", format!("Bearer {mcp_token}"))
+        .header("Content-Type", "application/json")
+        .body(format!(
+            r#"{{"jsonrpc":"2.0","id":1,"method":"ping","params":{{"pad":"{oversized_mcp}"}}}}"#
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(mcp_413.status().as_u16(), 413);
+    assert_eq!(
+        mcp_413.json::<Value>().await.unwrap(),
+        json!({ "error": "body_too_large" })
+    );
+
+    // 2. Malformed JSON, Content-Type hygiene, and structured OAuth errors on /oauth/register & /oauth/token
+    let reg_415 = http
+        .post(format!("{}/oauth/register", env.origin))
+        .header("Content-Type", "text/plain")
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reg_415.status().as_u16(), 415);
+    assert_eq!(
+        reg_415.json::<Value>().await.unwrap(),
+        json!({ "error": "json_required" })
+    );
+
+    let reg_bad_json = http
+        .post(format!("{}/oauth/register", env.origin))
+        .header("Content-Type", "application/json")
+        .body("{not-valid-json")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reg_bad_json.status().as_u16(), 400);
+    assert_eq!(
+        reg_bad_json.json::<Value>().await.unwrap(),
+        json!({ "error": "invalid_client_metadata" })
+    );
+
+    let reg_non_obj = http
+        .post(format!("{}/oauth/register", env.origin))
+        .header("Content-Type", "application/json")
+        .body("[\"not-an-object\"]")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reg_non_obj.status().as_u16(), 400);
+    assert_eq!(
+        reg_non_obj.json::<Value>().await.unwrap(),
+        json!({ "error": "invalid_client_metadata" })
+    );
+
+    // Case-insensitive Content-Type with charset succeeds
+    let reg_ok = http
+        .post(format!("{}/oauth/register", env.origin))
+        .header("Content-Type", "APPLICATION/JSON; charset=utf-8")
+        .body(r#"{"client_name":"Case Test","redirect_uris":["https://claude.ai/api/mcp/auth_callback"]}"#)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reg_ok.status().as_u16(), 201);
+
+    let tok_415 = http
+        .post(format!("{}/oauth/token", env.origin))
+        .header("Content-Type", "application/json")
+        .body(r#"{"grant_type":"authorization_code"}"#)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(tok_415.status().as_u16(), 415);
+    assert_eq!(
+        tok_415.json::<Value>().await.unwrap(),
+        json!({ "error": "form_required" })
+    );
+
+    let tok_bad_form = http
+        .post(format!("{}/oauth/token", env.origin))
+        .header(
+            "Content-Type",
+            "APPLICATION/X-WWW-FORM-URLENCODED; charset=UTF-8",
+        )
+        .body("{{{garbage")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(tok_bad_form.status().as_u16(), 400);
+    assert_eq!(
+        tok_bad_form.json::<Value>().await.unwrap(),
+        json!({ "error": "unsupported_grant_type" })
+    );
+
+    // 3. Malformed JSON and invalid JSON-RPC envelopes on /mcp return spec-compliant JSON-RPC 2.0 errors + CORS
+    let mcp_415 = http
+        .post(format!("{}/mcp", env.origin))
+        .header("Origin", "https://claude.ai")
+        .header("Authorization", format!("Bearer {mcp_token}"))
+        .header("Content-Type", "text/plain")
+        .body("ping")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(mcp_415.status().as_u16(), 415);
+    assert_eq!(
+        mcp_415
+            .headers()
+            .get("access-control-allow-origin")
+            .unwrap(),
+        "https://claude.ai"
+    );
+    assert_eq!(
+        mcp_415.json::<Value>().await.unwrap(),
+        json!({ "error": "json_required" })
+    );
+
+    let mcp_parse_err = http
+        .post(format!("{}/mcp", env.origin))
+        .header("Origin", "https://claude.ai")
+        .header("Authorization", format!("Bearer {mcp_token}"))
+        .header("Content-Type", "application/json")
+        .body("{not-json")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(mcp_parse_err.status().as_u16(), 400);
+    assert_eq!(
+        mcp_parse_err
+            .headers()
+            .get("access-control-allow-origin")
+            .unwrap(),
+        "https://claude.ai"
+    );
+    assert_eq!(
+        mcp_parse_err.json::<Value>().await.unwrap(),
+        json!({
+            "jsonrpc": "2.0",
+            "id": null,
+            "error": { "code": -32700, "message": "Parse error" }
+        })
+    );
+
+    for invalid_rpc in [
+        json!([1, 2, 3]),
+        json!({}),
+        json!({ "jsonrpc": "1.0", "id": 1, "method": "ping" }),
+        json!({ "jsonrpc": "2.0", "id": 1 }),
+        json!({ "jsonrpc": "2.0", "id": {}, "method": "ping" }),
+    ] {
+        let r = http
+            .post(format!("{}/mcp", env.origin))
+            .header("Origin", "https://claude.ai")
+            .header("Authorization", format!("Bearer {mcp_token}"))
+            .json(&invalid_rpc)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            r.status().as_u16(),
+            400,
+            "expected 400 Invalid Request for {invalid_rpc}"
+        );
+        assert_eq!(
+            r.json::<Value>().await.unwrap(),
+            json!({
+                "jsonrpc": "2.0",
+                "id": null,
+                "error": { "code": -32600, "message": "Invalid Request" }
+            })
+        );
+    }
+
+    // Valid notification (jsonrpc: "2.0" + method, no id) returns 202 Accepted
+    let mcp_notif = http
+        .post(format!("{}/mcp", env.origin))
+        .header("Authorization", format!("Bearer {mcp_token}"))
+        .json(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(mcp_notif.status().as_u16(), 202);
+
+    // Invalid params type & unknown tool return -32602 without echoing untrusted input
+    let bad_params: Value = http
+        .post(format!("{}/mcp", env.origin))
+        .header("Authorization", format!("Bearer {mcp_token}"))
+        .json(&json!({ "jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": "bad" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        bad_params,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 7,
+            "error": { "code": -32602, "message": "Invalid params" }
+        })
+    );
+
+    let unknown_tool: Value = http
+        .post(format!("{}/mcp", env.origin))
+        .header("Authorization", format!("Bearer {mcp_token}"))
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 8,
+            "method": "tools/call",
+            "params": { "name": "<script>alert(1)</script>", "arguments": {} }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        unknown_tool,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 8,
+            "error": { "code": -32602, "message": "Unknown tool" }
+        })
+    );
+
+    // 4. Rate limiting on /oauth/register, /oauth/token, and /mcp returns 429 + numeric Retry-After (> 0)
+    let assert_numeric_retry_after = |headers: &reqwest::header::HeaderMap, endpoint: &str| {
+        let raw = headers
+            .get("retry-after")
+            .unwrap_or_else(|| panic!("{endpoint} 429 missing Retry-After header"))
+            .to_str()
+            .unwrap();
+        let secs: u64 = raw
+            .parse()
+            .unwrap_or_else(|_| panic!("{endpoint} Retry-After must be numeric, got: {raw}"));
+        assert!(secs >= 1, "{endpoint} Retry-After must be >= 1, got {secs}");
+    };
+
+    let mut hit_reg_429 = false;
+    for _ in 0..35 {
+        let r = http
+            .post(format!("{}/oauth/register", env.origin))
+            .header("Content-Type", "application/json")
+            .body("{bad")
+            .send()
+            .await
+            .unwrap();
+        if r.status().as_u16() == 429 {
+            assert_numeric_retry_after(r.headers(), "/oauth/register");
+            assert_eq!(
+                r.json::<Value>().await.unwrap(),
+                json!({ "error": "try_again_later" })
+            );
+            hit_reg_429 = true;
+            break;
+        }
+    }
+    assert!(hit_reg_429, "POST /oauth/register must throttle at 429");
+
+    let mut hit_tok_429 = false;
+    for _ in 0..65 {
+        let r = http
+            .post(format!("{}/oauth/token", env.origin))
+            .form(&[("grant_type", "authorization_code"), ("code", "bad")])
+            .send()
+            .await
+            .unwrap();
+        if r.status().as_u16() == 429 {
+            assert_numeric_retry_after(r.headers(), "/oauth/token");
+            assert_eq!(
+                r.json::<Value>().await.unwrap(),
+                json!({ "error": "try_again_later" })
+            );
+            hit_tok_429 = true;
+            break;
+        }
+    }
+    assert!(hit_tok_429, "POST /oauth/token must throttle at 429");
+
+    let mut hit_mcp_429 = false;
+    for _ in 0..125 {
+        let r = http
+            .post(format!("{}/mcp", env.origin))
+            .header("Origin", "https://claude.ai")
+            .header("Authorization", format!("Bearer {mcp_token}"))
+            .json(&json!({ "jsonrpc": "2.0", "id": 99, "method": "ping" }))
+            .send()
+            .await
+            .unwrap();
+        if r.status().as_u16() == 429 {
+            assert_numeric_retry_after(r.headers(), "/mcp");
+            assert_eq!(
+                r.headers().get("access-control-allow-origin").unwrap(),
+                "https://claude.ai"
+            );
+            assert_eq!(
+                r.json::<Value>().await.unwrap(),
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": null,
+                    "error": { "code": -32000, "message": "try_again_later" }
+                })
+            );
+            hit_mcp_429 = true;
+            break;
+        }
+    }
+    assert!(hit_mcp_429, "POST /mcp must throttle at 429");
+}

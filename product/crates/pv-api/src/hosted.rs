@@ -361,14 +361,18 @@ fn authorization_html(
     )
 }
 
-fn parse_form_bytes(headers: &HeaderMap, raw: &[u8]) -> Result<HashMap<String, String>> {
-    let ct = headers
+fn content_type_is(headers: &HeaderMap, expected: &str) -> bool {
+    headers
         .get(http::header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .and_then(|s| s.split(';').next())
-        .unwrap_or("");
+        .map(str::trim)
+        .is_some_and(|ct| ct.eq_ignore_ascii_case(expected))
+}
+
+fn parse_form_bytes(headers: &HeaderMap, raw: &[u8]) -> Result<HashMap<String, String>> {
     ensure(
-        ct == "application/x-www-form-urlencoded",
+        content_type_is(headers, "application/x-www-form-urlencoded"),
         415,
         "form_required",
     )?;
@@ -414,12 +418,11 @@ async fn handle_oauth_register(
     raw_body: &[u8],
     remote: &str,
 ) -> Result<HostedResponse> {
-    let ct = headers
-        .get(http::header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.split(';').next())
-        .unwrap_or("");
-    ensure(ct == "application/json", 415, "json_required")?;
+    ensure(
+        content_type_is(headers, "application/json"),
+        415,
+        "json_required",
+    )?;
     ensure(raw_body.len() <= 8192, 413, "body_too_large")?;
 
     let k = format!("oauth-reg:{remote}");
@@ -702,9 +705,9 @@ pub async fn handle_hosted_route(
 
     if path == "/oauth/token" {
         ensure(method == "POST", 405, "method")?;
+        let p = parse_form_bytes(headers, raw_body)?;
         let tok_throttle_key = format!("oauth-tok:{remote}");
         throttle_pool(&state.pool, &[(&tok_throttle_key, 60)]).await?;
-        let p = parse_form_bytes(headers, raw_body)?;
         let client_id = p.get("client_id").map(String::as_str).unwrap_or("");
         ensure(
             !headers.contains_key(http::header::AUTHORIZATION)
@@ -875,6 +878,27 @@ pub async fn handle_hosted_route(
 
     ensure(method == "POST", 405, "method")?;
 
+    let mcp_throttle_key = format!("mcp:{remote}");
+    if let Err(err) = throttle_pool(&state.pool, &[(&mcp_throttle_key, 120)]).await {
+        if err.status == 429 {
+            let mut resp_hdrs = cors_headers;
+            resp_hdrs.push((
+                http::header::RETRY_AFTER,
+                err.retry_after.unwrap_or(1).max(1).to_string(),
+            ));
+            return Ok(HostedResponse::Json(
+                429,
+                Some(json!({
+                    "jsonrpc": "2.0",
+                    "id": Value::Null,
+                    "error": { "code": -32000, "message": err.code }
+                })),
+                resp_hdrs,
+            ));
+        }
+        return Err(err);
+    }
+
     let www_auth = format!(
         "Bearer resource_metadata=\"{}/.well-known/oauth-protected-resource/mcp\"",
         state.origin
@@ -894,12 +918,7 @@ pub async fn handle_hosted_route(
         ));
     }
 
-    let ct = headers
-        .get(http::header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.split(';').next())
-        .unwrap_or("");
-    let parsed_body: Result<Value> = if ct != "application/json" {
+    let parsed_body: Result<Value> = if !content_type_is(headers, "application/json") {
         Err(Problem::new(415, "json_required"))
     } else if raw_body.len() > 16384 {
         Err(Problem::new(413, "body_too_large"))
@@ -926,6 +945,20 @@ pub async fn handle_hosted_route(
                 resp_hdrs,
             ))
         }
+        Err(err) if err.status == 400 && err.code == "invalid_json" => Ok(HostedResponse::Json(
+            400,
+            Some(json!({
+                "jsonrpc": "2.0",
+                "id": Value::Null,
+                "error": { "code": -32700, "message": "Parse error" }
+            })),
+            cors_headers,
+        )),
+        Err(err) if matches!(err.status, 413 | 415) => Ok(HostedResponse::Json(
+            err.status,
+            Some(json!({ "error": err.code })),
+            cors_headers,
+        )),
         Err(err) => Err(err),
     }
 }

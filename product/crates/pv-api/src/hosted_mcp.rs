@@ -520,19 +520,51 @@ pub async fn handle_hosted_mcp(
     timing: ReleaseTiming,
     notice: &Notice,
 ) -> (u16, Option<Value>) {
-    let Some(obj) = body.as_object() else {
-        return (
+    let invalid_request = || {
+        (
             400,
             Some(json!({
                 "jsonrpc": "2.0",
                 "id": Value::Null,
                 "error": { "code": -32600, "message": "Invalid Request" }
             })),
-        );
+        )
     };
-    let id = obj.get("id").cloned();
-    let method = obj.get("method").and_then(Value::as_str).unwrap_or("");
-    let params = obj.get("params").cloned().unwrap_or_else(|| json!({}));
+    let Some(obj) = body.as_object() else {
+        return invalid_request();
+    };
+    if obj.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
+        return invalid_request();
+    }
+    let Some(method) = obj
+        .get("method")
+        .and_then(Value::as_str)
+        .filter(|m| !m.is_empty())
+    else {
+        return invalid_request();
+    };
+    let id = match obj.get("id") {
+        None => None,
+        Some(v) if v.is_string() || v.is_number() || v.is_null() => Some(v.clone()),
+        Some(_) => return invalid_request(),
+    };
+    let params = match obj.get("params") {
+        None | Some(Value::Null) => json!({}),
+        Some(v) if v.is_object() => v.clone(),
+        Some(_) => {
+            return match id {
+                Some(req_id) => (
+                    200,
+                    Some(json!({
+                        "jsonrpc": "2.0",
+                        "id": req_id,
+                        "error": { "code": -32602, "message": "Invalid params" }
+                    })),
+                ),
+                None => invalid_request(),
+            };
+        }
+    };
 
     // Notifications (no id) return 202 Accepted with empty body.
     if id.is_none() {
@@ -680,11 +712,34 @@ pub async fn handle_hosted_mcp(
             }
         },
         "tools/call" => {
-            let tool_name = params.get("name").and_then(Value::as_str).unwrap_or("");
-            let args = params
-                .get("arguments")
-                .cloned()
-                .unwrap_or_else(|| json!({}));
+            let Some(tool_name) = params
+                .get("name")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            else {
+                return (
+                    200,
+                    Some(json!({
+                        "jsonrpc": "2.0",
+                        "id": req_id,
+                        "error": { "code": -32602, "message": "Invalid params" }
+                    })),
+                );
+            };
+            let args = match params.get("arguments") {
+                None | Some(Value::Null) => json!({}),
+                Some(v) if v.is_object() => v.clone(),
+                Some(_) => {
+                    return (
+                        200,
+                        Some(json!({
+                            "jsonrpc": "2.0",
+                            "id": req_id,
+                            "error": { "code": -32602, "message": "Invalid params" }
+                        })),
+                    );
+                }
+            };
             match call_hosted_tool(db, actor, tool_name, &args, timing, notice).await {
                 Ok(val) => (
                     200,
@@ -703,7 +758,7 @@ pub async fn handle_hosted_mcp(
                             Some(json!({
                                 "jsonrpc": "2.0",
                                 "id": req_id,
-                                "error": { "code": -32602, "message": format!("Unknown tool: {tool_name}") }
+                                "error": { "code": -32602, "message": "Unknown tool" }
                             })),
                         );
                     } else {
