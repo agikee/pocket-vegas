@@ -3209,7 +3209,11 @@ test('#security A2A Trust & Architecture page works signed-out and signed-in wit
     await page.locator(`#${id}`).waitFor({ state: 'visible' });
   }
   const contractFields = await page.locator('.security-contract dt .spec-token').allTextContents();
-  assert.deepEqual(contractFields, ['request_id', 'friend', 'proposal_ref', 'selected_option', 'outcome']);
+  assert.deepEqual(contractFields, ['id', 'friend', 'proposal', 'option', 'outcome']);
+  assert.match(
+    (await page.locator('section[aria-labelledby="security-receipt-contract"]').textContent()) ?? '',
+    /translates option locally/,
+  );
 
   assert.equal(
     await page.locator('#discovery-agent-card').textContent(),

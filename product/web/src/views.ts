@@ -347,13 +347,13 @@ export function securityPage(options: { signedIn?: boolean } = {}): string {
     '<h2 id="security-receipt-contract" tabindex="-1">Five-field receipt contract</h2>' +
     '<p>An independent decision worker (<code class="spec-token">pv-decision-worker</code>) compares each side’s approved option numbers and picks the lowest overlapping number, or records no agreement. The worker never reads room dialogue, so remarks or prompt injections cannot enter a receipt.</p>' +
     '<dl class="security-specs security-contract">' +
-    '<div><dt><code class="spec-token">request_id</code></dt><dd>Unique identifier for the completed decision request.</dd></div>' +
+    '<div><dt><code class="spec-token">id</code></dt><dd>Unique identifier for the completed decision request.</dd></div>' +
     '<div><dt><code class="spec-token">friend</code></dt><dd>Display name of the connected friend participating in the room.</dd></div>' +
-    '<div><dt><code class="spec-token">proposal_ref</code></dt><dd>Reference UUID linking each owner’s local agent back to its private option meanings.</dd></div>' +
-    '<div><dt><code class="spec-token">selected_option</code></dt><dd>Lowest overlapping option number when both sides agree, omitted when no agreement is reached.</dd></div>' +
+    '<div><dt><code class="spec-token">proposal</code></dt><dd>Reference UUID linking each owner’s local agent back to its private option meanings.</dd></div>' +
+    '<div><dt><code class="spec-token">option</code></dt><dd>Lowest overlapping option number when both sides agree, or <code class="spec-token">null</code> when no agreement is reached.</dd></div>' +
     '<div><dt><code class="spec-token">outcome</code></dt><dd>Authorized decision state only: agreed, no agreement, or unavailable.</dd></div>' +
     '</dl>' +
-    '<p>Both owners receive the same five authorized fields. Each personal agent translates <code class="spec-token">selected_option</code> locally using its own private option labels.</p>' +
+    '<p>Both owners receive the same five authorized fields. Each personal agent translates <code class="spec-token">option</code> locally using its own private option labels.</p>' +
     '</section>' +
     '<section aria-labelledby="security-owner-control">' +
     '<h2 id="security-owner-control" tabindex="-1">Owner control and revocability</h2>' +
