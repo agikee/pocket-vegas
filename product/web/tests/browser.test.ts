@@ -2307,6 +2307,181 @@ test('topbar pending counts, dirty form Unsaved changes cue, and 1-click #friend
   assert.deepEqual(pageErrors, []);
 });
 
+test('#settings 1-click Copy handle and modal Escape/backdrop/focus-return ergonomics work across views', async (t) => {
+  const stack = await startStack(t);
+  const browser = await launchBrowser(t);
+  const captureDir = process.env.PV_CAPTURE_SCREENSHOT_DIR || '';
+  const ctx = await browser.newContext({
+    viewport: { width: 1440, height: 900 },
+    permissions: ['clipboard-read', 'clipboard-write'],
+  });
+  const page = await ctx.newPage();
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+
+  async function snap(name: string): Promise<void> {
+    if (!captureDir) return;
+    await page.evaluate(() => {
+      document.documentElement.style.scrollBehavior = 'auto';
+      window.scrollTo(0, 0);
+    });
+    await page.screenshot({
+      path: join(captureDir, `${name}.png`),
+      fullPage: true,
+      animations: 'disabled',
+    });
+  }
+
+  await register(page, stack.origin, 'Morgan Ellis');
+
+  // 1. #settings 1-click Copy handle parity + responsive layout at 390px / 320px / 1440px
+  await page.locator('nav a[href="#settings"]').click();
+  await page.getByRole('heading', { name: 'Settings', exact: true }).waitFor();
+  const settingsHandleBtn = page.locator('button.desk-handle-btn.settings-handle-btn[data-copy-handle]');
+  await settingsHandleBtn.waitFor({ state: 'visible' });
+  const expectedHandle = (await page.locator('#current-handle').textContent())?.trim() ?? '';
+  assert.match(expectedHandle, /^@.+/, '#current-handle must display @handle');
+  assert.equal(await settingsHandleBtn.getAttribute('data-copy-handle'), expectedHandle);
+
+  const btnBox = await settingsHandleBtn.boundingBox();
+  assert.ok(btnBox && btnBox.height >= 44, 'settings handle copy button must be >= 44px tall');
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await assertDesignInvariants(page, 'settings-handle-copy-390');
+  await snap('settings-handle-copy-390');
+
+  await page.setViewportSize({ width: 320, height: 680 });
+  await assertDesignInvariants(page, 'settings-handle-copy-320');
+  await snap('settings-handle-copy-320');
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await settingsHandleBtn.click();
+  await page.locator('button.settings-handle-btn[data-copied="true"]').waitFor({ timeout: 5000 });
+  assert.equal(
+    await settingsHandleBtn.locator('[data-handle-cue]').textContent(),
+    'Handle copied ✓',
+  );
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), expectedHandle);
+  await page.getByText('Handle copied to clipboard.').waitFor({ timeout: 5000 });
+  await assertDesignInvariants(page, 'settings-handle-copy-1440');
+  await snap('settings-handle-copy-1440');
+
+  // 2. #requests modal Escape, drag-safeguard, backdrop click, and focus return
+  const sampleReceipt = {
+    id: 'rec-focus-0001-aaaa-bbbb-cccc',
+    proposal: 'prop-focus-0001-aaaa-bbbb-cccc',
+    friend: 'Ada Lovelace',
+    outcome: 'agreed',
+    option: 2,
+    createdAt: new Date().toISOString(),
+  };
+  await page.route('**/api/v1/receipts', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify([sampleReceipt]),
+    }),
+  );
+  await page.route('**/api/v1/decision-changes*', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        requests: { order: [], changed: [] },
+        receipts: { order: [-1], changed: [{ tag: 'rec-0', row: sampleReceipt }] },
+      }),
+    }),
+  );
+
+  await page.locator('nav a[href="#requests"]').click();
+  const viewReceiptBtn = page.locator(`button[data-receipt="${sampleReceipt.id}"]`);
+  await viewReceiptBtn.waitFor({ state: 'visible', timeout: 10000 });
+  await viewReceiptBtn.click();
+  const overlay = page.locator('dialog#overlay[open]');
+  await overlay.waitFor({ state: 'visible' });
+
+  // Drag starting inside dialog and releasing on backdrop must NOT close dialog
+  const titleBox = await page.locator('#dialog-title').boundingBox();
+  assert.ok(titleBox, '#dialog-title bounding box must exist');
+  await page.mouse.move(titleBox.x + 10, titleBox.y + 10);
+  await page.mouse.down();
+  await page.mouse.move(8, 8);
+  await page.mouse.up();
+  assert.equal(await overlay.isVisible(), true, 'drag from modal content to backdrop must not close modal');
+
+  // Escape closes dialog and returns focus to View receipt button
+  await page.keyboard.press('Escape');
+  await overlay.waitFor({ state: 'hidden' });
+  const focusedAfterEsc = await page.evaluate(
+    () => (document.activeElement as HTMLElement | null)?.dataset.receipt ?? '',
+  );
+  assert.equal(
+    focusedAfterEsc,
+    sampleReceipt.id,
+    'Escape must return focus to the View receipt trigger button',
+  );
+  await snap('modal-focus-return-1440');
+
+  // Re-open and dismiss via backdrop click -> returns focus to View receipt button
+  await viewReceiptBtn.click();
+  await overlay.waitFor({ state: 'visible' });
+  await page.mouse.click(8, 8);
+  await overlay.waitFor({ state: 'hidden' });
+  const focusedAfterBackdrop = await page.evaluate(
+    () => (document.activeElement as HTMLElement | null)?.dataset.receipt ?? '',
+  );
+  assert.equal(
+    focusedAfterBackdrop,
+    sampleReceipt.id,
+    'backdrop click must return focus to the View receipt trigger button',
+  );
+
+  // 3. #agent/:id Disconnect confirmation modal Escape & Cancel focus return
+  const createdAgent = await page.evaluate(async () => {
+    const r = await fetch('/api/v1/agents', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Morgan Codex',
+        host: 'codex',
+        scopes: ['friends', 'requests', 'receipts'],
+      }),
+    });
+    return (await r.json()) as { id: string };
+  });
+  await page.goto(`${stack.origin}/#agent/${createdAgent.id}`);
+  const disconnectBtn = page.locator(`button[data-disconnect="${createdAgent.id}"]`);
+  await disconnectBtn.waitFor({ state: 'visible', timeout: 10000 });
+
+  await disconnectBtn.click();
+  await overlay.waitFor({ state: 'visible' });
+  await page.keyboard.press('Escape');
+  await overlay.waitFor({ state: 'hidden' });
+  const focusedAfterAgentEsc = await page.evaluate(
+    () => (document.activeElement as HTMLElement | null)?.dataset.disconnect ?? '',
+  );
+  assert.equal(
+    focusedAfterAgentEsc,
+    createdAgent.id,
+    'Escape on Disconnect modal must return focus to Disconnect button',
+  );
+
+  await disconnectBtn.click();
+  await overlay.waitFor({ state: 'visible' });
+  await page.locator('#cancel-action').click();
+  await overlay.waitFor({ state: 'hidden' });
+  const focusedAfterCancel = await page.evaluate(
+    () => (document.activeElement as HTMLElement | null)?.dataset.disconnect ?? '',
+  );
+  assert.equal(
+    focusedAfterCancel,
+    createdAgent.id,
+    'Cancel on Disconnect modal must return focus to Disconnect button',
+  );
+
+  assert.deepEqual(pageErrors, []);
+});
+
 test('formatReceiptText formats 5-field receipts cleanly with zero em-dashes', () => {
   const agreed = formatReceiptText({
     id: '8a71e03a-1111-4222-8333-444444444444',

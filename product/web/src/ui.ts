@@ -205,15 +205,44 @@ export function announce(text: string): void {
   }, 6500);
 }
 
+let modalTrigger: HTMLElement | null = null;
+let modalOriginRoute = '';
+let replacingModal = false;
+
 export function modal(title: string, html: string): void {
   const d = document.querySelector<HTMLDialogElement>('#overlay');
   const titleEl = document.querySelector<HTMLElement>('#dialog-title');
   const bodyEl = document.querySelector<HTMLElement>('#dialog-body');
   if (!d || !titleEl || !bodyEl) return;
-  if (d.open) d.close();
+  if (d.open) {
+    replacingModal = true;
+    d.close();
+    replacingModal = false;
+  } else {
+    const active = document.activeElement;
+    modalTrigger = active instanceof HTMLElement && !d.contains(active) ? active : null;
+    modalOriginRoute = location.hash;
+  }
   titleEl.textContent = title;
   bodyEl.innerHTML = '<div class="dialog-content">' + html + '</div>';
   d.showModal();
+}
+
+export function onModalClose(): void {
+  const d = document.querySelector<HTMLDialogElement>('#overlay');
+  const bodyEl = document.querySelector<HTMLElement>('#dialog-body');
+  if (d && !d.open && bodyEl) bodyEl.replaceChildren();
+  if (replacingModal) return;
+  const trigger = modalTrigger;
+  const origin = modalOriginRoute;
+  modalTrigger = null;
+  if (
+    location.hash === origin &&
+    trigger?.isConnected &&
+    !(trigger instanceof HTMLButtonElement && trigger.disabled)
+  ) {
+    trigger.focus({ preventScroll: true });
+  }
 }
 
 export function time(value: string): string {

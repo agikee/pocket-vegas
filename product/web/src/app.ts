@@ -25,7 +25,19 @@ import {
   accountActionPage,
   submitAccountAction,
 } from './account-actions.ts';
-import { receiptLine, api, h, icon, link, announce, modal, initials, message, empty } from './ui.ts';
+import {
+  receiptLine,
+  api,
+  h,
+  icon,
+  link,
+  announce,
+  modal,
+  onModalClose,
+  initials,
+  message,
+  empty,
+} from './ui.ts';
 import {
   signup,
   emailStep,
@@ -1529,7 +1541,14 @@ document.addEventListener('submit', async (event) => {
           state.me = me;
           form.dataset.previousHandle = me.handle;
           const curHandle = $opt('current-handle');
-          if (curHandle) curHandle.textContent = '@' + me.handle;
+          if (curHandle) {
+            curHandle.textContent = '@' + me.handle;
+            const btn = curHandle.closest<HTMLButtonElement>('[data-copy-handle]');
+            if (btn) {
+              btn.dataset.copyHandle = '@' + me.handle;
+              btn.setAttribute('aria-label', 'Copy handle @' + me.handle);
+            }
+          }
         }
         throw error;
       }
@@ -2783,6 +2802,16 @@ function startUpdates(): void {
 }
 
 void render();
-$<HTMLDialogElement>('overlay').addEventListener('close', () => {
-  if (!$<HTMLDialogElement>('overlay').open) $('dialog-body').replaceChildren();
+const overlayEl = $<HTMLDialogElement>('overlay');
+let backdropPointerDown = false;
+overlayEl.addEventListener('pointerdown', (event) => {
+  backdropPointerDown = event.target === overlayEl;
+});
+overlayEl.addEventListener('click', (event) => {
+  const dismiss = backdropPointerDown && event.target === overlayEl;
+  backdropPointerDown = false;
+  if (dismiss) overlayEl.close();
+});
+overlayEl.addEventListener('close', () => {
+  onModalClose();
 });

@@ -1183,9 +1183,14 @@ export function settings(s: SignedInState): string {
   return (
     heading('Settings', 'Manage your account and privacy preferences.') +
     '<div class="columns settings-layout"><div class="stack"><section class="paper-panel"><h2 class="panel-title">Public handle</h2>' +
-    '<p class="handle-text" id="current-handle">@' +
+    '<button type="button" class="desk-handle-btn settings-handle-btn" data-copy-handle="@' +
     h(me.handle) +
-    '</p><p class="note">Friends can use this handle to find you across your agents.</p>' +
+    '" aria-label="Copy handle @' +
+    h(me.handle) +
+    '"><span class="desk-handle-tag" id="current-handle">@' +
+    h(me.handle) +
+    '</span><span class="desk-handle-cue" data-handle-cue>Copy handle</span></button>' +
+    '<p class="note">Friends can use this handle to find you across your agents.</p>' +
     '<details class="handle-editor"><summary>Change handle</summary><form data-op="change-handle" data-previous-handle="' +
     h(me.handle) +
     '">' +

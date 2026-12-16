@@ -559,7 +559,12 @@ main {
   font-family: var(--mono);
   font-size: var(--text-meta);
   color: var(--copy);
+  min-width: 0;
   overflow-wrap: anywhere;
+}
+
+.settings-handle-btn {
+  margin: 12px 0 10px;
 }
 
 .desk-handle-cue {
