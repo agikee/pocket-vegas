@@ -2328,6 +2328,34 @@ async fn universal_remote_mcp_dcr_bearer_and_two_remote_agent_decision() {
 
 #[tokio::test]
 async fn bounded_graceful_shutdown_closes_active_sse_and_exits_cleanly() {
+    use std::io::Read as _;
+    use std::process::Stdio;
+
+    struct ShutdownTestGuard {
+        root: PathBuf,
+        dir: PathBuf,
+        pg_port: u16,
+        child: Option<std::process::Child>,
+    }
+
+    impl Drop for ShutdownTestGuard {
+        fn drop(&mut self) {
+            if let Some(mut child) = self.child.take()
+                && child.try_wait().ok().flatten().is_none()
+            {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            let _ = Command::new("python3")
+                .args(["bin/local-db.py", "stop"])
+                .current_dir(&self.root)
+                .env("PV_STATE_DIR", &self.dir)
+                .env("PV_DB_PORT", self.pg_port.to_string())
+                .output();
+            let _ = fs::remove_dir_all(&self.dir);
+        }
+    }
+
     let root = product_root();
     let short = &Uuid::new_v4().simple().to_string()[..8];
     let dir = PathBuf::from(format!("/tmp/pv-sd-{short}"));
@@ -2342,6 +2370,13 @@ async fn bounded_graceful_shutdown_closes_active_sse_and_exits_cleanly() {
         .unwrap();
     assert!(up.status.success(), "local-db up failed");
 
+    let mut guard = ShutdownTestGuard {
+        root: root.clone(),
+        dir: dir.clone(),
+        pg_port,
+        child: None,
+    };
+
     let admin_settings =
         DbSettings::for_socket(dir.join("socket"), pg_port, DbRole::Admin, "pocketvegas");
     pv_admin::migrate::run_migrate(&admin_settings, &root.join("db/migrations"))
@@ -2353,17 +2388,21 @@ async fn bounded_graceful_shutdown_closes_active_sse_and_exits_cleanly() {
     drop(free);
     let origin = format!("http://127.0.0.1:{api_port}");
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_pv-api"))
+    // Use a 10s drain_timeout so we prove clean shutdown happens well before the
+    // deadline (< 5s) rather than hitting the forced drain timeout.
+    let child = Command::new(env!("CARGO_BIN_EXE_pv-api"))
         .current_dir(&root)
         .env("PV_STATE_DIR", &dir)
         .env("PV_DB_PORT", pg_port.to_string())
         .env("PV_BIND", "127.0.0.1")
         .env("PV_PORT", api_port.to_string())
         .env("PV_ORIGIN", &origin)
-        .env("PV_SHUTDOWN_TIMEOUT_SECONDS", "2")
+        .env("PV_SHUTDOWN_TIMEOUT_SECONDS", "10")
         .env_remove("PV_API_DATABASE_URL")
+        .stderr(Stdio::piped())
         .spawn()
         .expect("spawn pv-api");
+    guard.child = Some(child);
 
     let http = Client::builder()
         .redirect(reqwest::redirect::Policy::none())
@@ -2379,11 +2418,12 @@ async fn bounded_graceful_shutdown_closes_active_sse_and_exits_cleanly() {
         assert!(Instant::now() < start_deadline, "pv-api did not start");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+    wait_for_sse_listener(&admin_settings).await;
 
     let mut owner = ApiClient::new(&origin, None);
     owner.signup("Shutdown Owner", "sd_owner").await;
 
-    // Hold open BOTH an active SSE stream AND an idle HTTP/1.1 keep-alive connection
+    // Hold open BOTH an active authenticated SSE stream AND an idle HTTP/1.1 keep-alive socket.
     let mut sse = http
         .get(format!("{origin}/api/v1/events"))
         .header("Cookie", owner.cookie.as_ref().unwrap())
@@ -2394,15 +2434,17 @@ async fn bounded_graceful_shutdown_closes_active_sse_and_exits_cleanly() {
     let mut sse_buf = String::new();
     read_sse_until(&mut sse, &mut sse_buf, ": connected\n\n").await;
 
-    let _keepalive_resp = http
+    let keepalive_resp = http
         .get(format!("{origin}/api/v1/notice"))
         .header("Connection", "keep-alive")
         .send()
         .await
         .unwrap();
+    assert_eq!(keepalive_resp.status().as_u16(), 200);
+    let _ = keepalive_resp.bytes().await.unwrap();
 
-    // Send SIGTERM and verify clean exit code 0 well within bounded drain timeout!
-    let pid = child.id();
+    // Send SIGTERM and verify SSE closes cleanly and process exits with code 0 well before drain_timeout.
+    let pid = guard.child.as_ref().unwrap().id();
     let sig_start = Instant::now();
     let kill_st = Command::new("kill")
         .args(["-TERM", &pid.to_string()])
@@ -2410,34 +2452,63 @@ async fn bounded_graceful_shutdown_closes_active_sse_and_exits_cleanly() {
         .unwrap();
     assert!(kill_st.success());
 
-    let wait_deadline = Instant::now() + Duration::from_secs(5);
+    let shutdown_deadline = Instant::now() + Duration::from_secs(5);
+
+    // Active SSE stream must close cleanly (EOF) without timing out or erroring.
+    loop {
+        match tokio::time::timeout_at(shutdown_deadline, sse.chunk()).await {
+            Ok(Ok(Some(_))) => continue,
+            Ok(Ok(None)) => break,
+            Ok(Err(e)) => panic!("SSE stream errored instead of closing cleanly on SIGTERM: {e}"),
+            Err(_) => panic!("SSE stream did not close within 5s of SIGTERM"),
+        }
+    }
+
+    let child = guard.child.as_mut().unwrap();
     let exit_status = loop {
         if let Some(st) = child.try_wait().unwrap() {
             break st;
         }
         assert!(
-            Instant::now() < wait_deadline,
+            Instant::now() < shutdown_deadline,
             "pv-api hung on SIGTERM with active SSE stream"
         );
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        tokio::time::sleep(Duration::from_millis(25)).await;
     };
     let elapsed = sig_start.elapsed();
-    assert!(
-        exit_status.success(),
-        "expected clean exit status 0 on SIGTERM, got {exit_status:?} after {elapsed:?}"
+
+    let mut stderr_buf = String::new();
+    if let Some(mut stderr) = child.stderr.take() {
+        let _ = stderr.read_to_string(&mut stderr_buf);
+    }
+
+    assert_eq!(
+        exit_status.code(),
+        Some(0),
+        "expected clean exit code 0 on SIGTERM, got {exit_status:?} after {elapsed:?}; stderr={stderr_buf}"
     );
     assert!(
-        elapsed < Duration::from_secs(4),
-        "shutdown took too long: {elapsed:?}"
+        elapsed < Duration::from_secs(5),
+        "shutdown exceeded 5s bound: {elapsed:?}; stderr={stderr_buf}"
+    );
+    assert!(
+        !stderr_buf.contains("Shutdown drain deadline"),
+        "pv-api hit drain deadline instead of draining cleanly: {stderr_buf}"
     );
 
-    let _ = Command::new("python3")
-        .args(["bin/local-db.py", "stop"])
-        .current_dir(&root)
-        .env("PV_STATE_DIR", &dir)
-        .env("PV_DB_PORT", pg_port.to_string())
-        .output();
-    let _ = fs::remove_dir_all(&dir);
+    // Intake must be stopped once shutdown completes.
+    let fresh_http = Client::builder()
+        .timeout(Duration::from_secs(2))
+        .build()
+        .unwrap();
+    assert!(
+        fresh_http
+            .get(format!("{origin}/api/v1/notice"))
+            .send()
+            .await
+            .is_err(),
+        "expected intake to be stopped after SIGTERM shutdown"
+    );
 }
 
 #[tokio::test]
