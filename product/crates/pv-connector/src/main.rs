@@ -15,6 +15,7 @@ use pv_connector::meetings::{MeetingHost, StatusArgs, parse_meeting_sentence};
 use pv_connector::private_record::{check_private_mode, home_dir};
 use pv_connector::profile::configure_delegate;
 use pv_connector::protected_chat::{protected_chat, run_internal_probe, run_internal_relay};
+use pv_connector::receipts::{ReceiptsOptions, format_receipts_report, run_receipts};
 use pv_connector::setup::{
     SetupOptions, UnlinkOptions, build_mcpb, discover_default_agent_file, ensure_device,
     format_connection_list, format_unlink_report, list_paired_connections,
@@ -250,6 +251,8 @@ async fn run() -> Result<()> {
                    pair ORIGIN                          Pair a standalone credential file\n\
                    list [--json]                        List paired local agent connections (non-secret metadata only)\n\
                    status [--json] [AGENT_ID_OR_FILE]   Show read-only status, daemon state, and readiness for paired agents\n\
+                   receipts [--friend HANDLE_OR_NAME] [--limit N] [--json] [AGENT_ID_OR_FILE]\n\
+                                                        List released 5-field decision receipts without mutating server state\n\
                    unlink [AGENT_ID_OR_FILE] [--dry-run] [--keep-host-config] [--json]\n\
                                                         Remove a paired local connection, daemon, and host MCP registration\n\
                    next-action [--json] [practice|friend] [AGENT_FILE]\n\
@@ -330,6 +333,86 @@ async fn run() -> Result<()> {
                 println!("{}", serde_json::to_string_pretty(&report)?);
             } else {
                 println!("{}", format_status_report(&report));
+            }
+            return Ok(());
+        }
+        "receipts" => {
+            const USAGE: &str =
+                "Use receipts [--friend HANDLE_OR_NAME] [--limit N] [--json] [AGENT_ID_OR_FILE]";
+            let mut opts = ReceiptsOptions::default();
+            let mut as_json = false;
+            let mut i = 0;
+            while i < args.len() {
+                let arg = args[i].as_str();
+                if arg == "--json" {
+                    as_json = true;
+                    i += 1;
+                } else if arg == "--friend" {
+                    if opts.friend.is_some() {
+                        return Err(ConnError::new(format!("Duplicate --friend flag. {USAGE}")));
+                    }
+                    let v = args.get(i + 1).ok_or_else(|| {
+                        ConnError::new(format!("--friend requires a handle or name. {USAGE}"))
+                    })?;
+                    if v.starts_with('-') || v.trim().is_empty() {
+                        return Err(ConnError::new(format!(
+                            "--friend requires a handle or name. {USAGE}"
+                        )));
+                    }
+                    opts.friend = Some(v.clone());
+                    i += 2;
+                } else if let Some(v) = arg.strip_prefix("--friend=") {
+                    if opts.friend.is_some() {
+                        return Err(ConnError::new(format!("Duplicate --friend flag. {USAGE}")));
+                    }
+                    if v.trim().is_empty() {
+                        return Err(ConnError::new(format!(
+                            "--friend requires a handle or name. {USAGE}"
+                        )));
+                    }
+                    opts.friend = Some(v.to_string());
+                    i += 1;
+                } else if arg == "--limit" {
+                    if opts.limit.is_some() {
+                        return Err(ConnError::new(format!("Duplicate --limit flag. {USAGE}")));
+                    }
+                    let v = args.get(i + 1).ok_or_else(|| {
+                        ConnError::new(format!("--limit requires a positive integer. {USAGE}"))
+                    })?;
+                    let parsed = v.parse::<usize>().ok().filter(|&n| n >= 1).ok_or_else(|| {
+                        ConnError::new(format!(
+                            "Invalid --limit value '{v}': expected a positive integer. {USAGE}"
+                        ))
+                    })?;
+                    opts.limit = Some(parsed);
+                    i += 2;
+                } else if let Some(v) = arg.strip_prefix("--limit=") {
+                    if opts.limit.is_some() {
+                        return Err(ConnError::new(format!("Duplicate --limit flag. {USAGE}")));
+                    }
+                    let parsed = v.parse::<usize>().ok().filter(|&n| n >= 1).ok_or_else(|| {
+                        ConnError::new(format!(
+                            "Invalid --limit value '{v}': expected a positive integer. {USAGE}"
+                        ))
+                    })?;
+                    opts.limit = Some(parsed);
+                    i += 1;
+                } else if arg.starts_with('-') {
+                    return Err(ConnError::new(format!(
+                        "Unknown receipts flag: {arg}. {USAGE}"
+                    )));
+                } else if opts.target.is_none() {
+                    opts.target = Some(arg.to_string());
+                    i += 1;
+                } else {
+                    return Err(ConnError::new(USAGE));
+                }
+            }
+            let report = run_receipts(opts).await?;
+            if as_json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                println!("{}", format_receipts_report(&report));
             }
             return Ok(());
         }

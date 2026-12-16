@@ -23,6 +23,16 @@ Read-only status summary for all paired local connections, or a single connectio
 - Reports paired agent identity (`agentId`, `name`, `handle`, `host`, `origin`), server connection and verification state (`verified`, `verifiedAt`), local receiving chat configuration (`receiving.configured`, `meetingsChat`, `friendChats`), local background daemon state (`daemon.installed`, `daemon.running`), and practice/friend readiness (`nextAction.practice`, `nextAction.friend`).
 - Never prints or leaks secret bearer tokens.
 
+### `pocketvegas receipts [--friend HANDLE_OR_NAME] [--limit N] [--json] [AGENT_ID_OR_FILE]`
+Read-only listing of released 5-field decision receipts (`id`, `friend`, `proposal`, `option`, `outcome`) across all paired local connections, or a single connection when an agent UUID or credential file path is supplied (or `PV_AGENT_FILE` is set).
+
+- Calls `GET /api/v1/receipts` (and `GET /api/v1/friends` to resolve `@handle` metadata, failing open if `friends` scope is absent) with **zero database writes**.
+- Options:
+  - `--friend HANDLE_OR_NAME`: filter receipts by friend `@handle` or display name (case-insensitive)
+  - `--limit N`: return at most `N` receipts (positive integer)
+  - `--json`: emit structured JSON (`count`, `totalMatched`, `limit`, `friendFilter`, `connections`, `receipts`)
+- Never prints or leaks secret bearer tokens.
+
 ### `pocketvegas next-action [--json] [practice|friend] [AGENT_FILE]`
 Shows the single next readiness step for `practice` (default) or `friend` coordination.
 

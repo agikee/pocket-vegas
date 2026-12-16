@@ -4783,3 +4783,516 @@ async fn cli_doctor_manifest_update_check_up_to_date_outdated_and_fail_open_offl
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[tokio::test]
+async fn cli_receipts_readonly_filters_limits_empty_multi_connection_and_validation() {
+    use pv_connector::conversation::ChatBinding;
+    use pv_connector::shared_choice::SharedChoice;
+    use pv_core::crypto::random_token;
+
+    let env = TestEnv::start(55656).await;
+    let bin = env!("CARGO_BIN_EXE_pocketvegas");
+
+    // 1. Empty state: 0 paired connections
+    let empty_home = env.dir.join("home-receipts-empty");
+    fs::create_dir_all(&empty_home).unwrap();
+    let empty_human = tokio::process::Command::new(bin)
+        .args(["receipts"])
+        .env("HOME", &empty_home)
+        .env_remove("PV_AGENT_FILE")
+        .env_remove("XDG_CONFIG_HOME")
+        .output()
+        .await
+        .unwrap();
+    assert!(empty_human.status.success());
+    let empty_human_s = String::from_utf8_lossy(&empty_human.stdout);
+    assert!(empty_human_s.contains("No paired PocketVegas connections found"));
+    assert!(!empty_human_s.contains('—'));
+
+    let empty_json = tokio::process::Command::new(bin)
+        .args(["receipts", "--json"])
+        .env("HOME", &empty_home)
+        .env_remove("PV_AGENT_FILE")
+        .env_remove("XDG_CONFIG_HOME")
+        .output()
+        .await
+        .unwrap();
+    assert!(empty_json.status.success());
+    let empty_val: Value = serde_json::from_slice(&empty_json.stdout).unwrap();
+    assert_eq!(empty_val["count"], 0);
+    assert_eq!(empty_val["totalMatched"], 0);
+    assert_eq!(empty_val["connections"].as_array().unwrap().len(), 0);
+    assert_eq!(empty_val["receipts"].as_array().unwrap().len(), 0);
+
+    // 2. Strict argument validation
+    for bad_args in [
+        vec!["receipts", "--limit", "0"],
+        vec!["receipts", "--limit", "abc"],
+        vec!["receipts", "--limit"],
+        vec!["receipts", "--limit=0"],
+        vec!["receipts", "--limit", "1", "--limit", "2"],
+        vec!["receipts", "--friend"],
+        vec!["receipts", "--friend", ""],
+        vec!["receipts", "--friend", "@"],
+        vec!["receipts", "--friend", "--json"],
+        vec!["receipts", "--friend="],
+        vec!["receipts", "--friend", "bob", "--friend", "cara"],
+        vec!["receipts", "--bogus"],
+    ] {
+        let out = tokio::process::Command::new(bin)
+            .args(&bad_args)
+            .env("HOME", &empty_home)
+            .env_remove("PV_AGENT_FILE")
+            .env_remove("XDG_CONFIG_HOME")
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            !out.status.success(),
+            "expected failure for args {bad_args:?}"
+        );
+    }
+
+    // 3. Set up Alice (2 paired agents: Cursor + VSCode), Bob (@rcpt_bob), and Cara (@rcpt_cara)
+    let mut alice = OwnerHttp::new(&env.origin);
+    let mut bob = OwnerHttp::new(&env.origin);
+    let mut cara = OwnerHttp::new(&env.origin);
+    alice.signup("Receipts Alice", "rcpt_alice").await;
+    let bob_owner = bob.signup("Bob Rivera", "rcpt_bob").await;
+    let cara_owner = cara.signup("Cara Chen", "rcpt_cara").await;
+
+    let notice = alice.call("GET", "/notice", None).await;
+    for owner in [&mut alice, &mut bob, &mut cara] {
+        let me = owner.call("GET", "/me", None).await;
+        owner
+            .call(
+                "PUT",
+                "/consent",
+                Some(json!({
+                    "version": notice["version"],
+                    "allowed": true,
+                    "revision": me["consent"]["revision"]
+                })),
+            )
+            .await;
+    }
+
+    let fr_bob = alice
+        .call(
+            "POST",
+            "/friends",
+            Some(json!({ "shareCode": bob_owner["shareCode"] })),
+        )
+        .await;
+    let fid_bob = fr_bob["id"].as_str().unwrap().to_string();
+    bob.call(
+        "PUT",
+        &format!("/friends/{fid_bob}"),
+        Some(json!({ "decision": "accepted", "revision": 1 })),
+    )
+    .await;
+
+    let fr_cara = alice
+        .call(
+            "POST",
+            "/friends",
+            Some(json!({ "shareCode": cara_owner["shareCode"] })),
+        )
+        .await;
+    let fid_cara = fr_cara["id"].as_str().unwrap().to_string();
+    cara.call(
+        "PUT",
+        &format!("/friends/{fid_cara}"),
+        Some(json!({ "decision": "accepted", "revision": 1 })),
+    )
+    .await;
+
+    let ag_a1 = alice
+        .call(
+            "POST",
+            "/agents",
+            Some(json!({
+                "name": "Alice Cursor",
+                "host": "cursor",
+                "scopes": ["friends", "requests", "receipts"]
+            })),
+        )
+        .await;
+    let ag_a2 = alice
+        .call(
+            "POST",
+            "/agents",
+            Some(json!({
+                "name": "Alice VSCode",
+                "host": "vscode",
+                "scopes": ["friends", "requests", "receipts"]
+            })),
+        )
+        .await;
+    let ag_b = bob
+        .call(
+            "POST",
+            "/agents",
+            Some(json!({
+                "name": "Bob Cursor",
+                "host": "cursor",
+                "scopes": ["friends", "requests", "receipts"]
+            })),
+        )
+        .await;
+    let ag_c = cara
+        .call(
+            "POST",
+            "/agents",
+            Some(json!({
+                "name": "Cara Cursor",
+                "host": "cursor",
+                "scopes": ["friends", "requests", "receipts"]
+            })),
+        )
+        .await;
+
+    let aid1 = ag_a1["id"].as_str().unwrap().to_string();
+    let aid2 = ag_a2["id"].as_str().unwrap().to_string();
+    let fake_home = env.dir.join("home-receipts-alice");
+    fs::create_dir_all(&fake_home).unwrap();
+    let file_a1 = fake_home
+        .join(".config/pocketvegas/connections")
+        .join(&aid1)
+        .join("agent.json");
+    let file_a2 = fake_home
+        .join(".config/pocketvegas/connections")
+        .join(&aid2)
+        .join("agent.json");
+    let file_b = env.dir.join("rcpt-bob.json");
+    let file_c = env.dir.join("rcpt-cara.json");
+
+    link_device(
+        &env.origin,
+        ag_a1["pairingCode"].as_str().unwrap(),
+        &file_a1,
+        Some(&aid1),
+        Some("cursor"),
+    )
+    .await
+    .unwrap();
+    link_device(
+        &env.origin,
+        ag_a2["pairingCode"].as_str().unwrap(),
+        &file_a2,
+        Some(&aid2),
+        Some("vscode"),
+    )
+    .await
+    .unwrap();
+    link_device(
+        &env.origin,
+        ag_b["pairingCode"].as_str().unwrap(),
+        &file_b,
+        Some(ag_b["id"].as_str().unwrap()),
+        Some("cursor"),
+    )
+    .await
+    .unwrap();
+    link_device(
+        &env.origin,
+        ag_c["pairingCode"].as_str().unwrap(),
+        &file_c,
+        Some(ag_c["id"].as_str().unwrap()),
+        Some("cursor"),
+    )
+    .await
+    .unwrap();
+
+    let tok1 =
+        serde_json::from_str::<Value>(&fs::read_to_string(&file_a1).unwrap()).unwrap()["token"]
+            .as_str()
+            .unwrap()
+            .to_string();
+    let tok2 =
+        serde_json::from_str::<Value>(&fs::read_to_string(&file_a2).unwrap()).unwrap()["token"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+    // Paired connections with 0 receipts yet
+    let zero_out = tokio::process::Command::new(bin)
+        .args(["receipts"])
+        .env("HOME", &fake_home)
+        .env_remove("PV_AGENT_FILE")
+        .env_remove("XDG_CONFIG_HOME")
+        .output()
+        .await
+        .unwrap();
+    assert!(zero_out.status.success());
+    let zero_s = String::from_utf8_lossy(&zero_out.stdout);
+    assert!(zero_s.contains("0 released receipts"));
+    assert!(zero_s.contains("No released receipts found."));
+    assert!(!zero_s.contains(&tok1));
+    assert!(!zero_s.contains(&tok2));
+    assert!(!zero_s.contains('—'));
+
+    // Confirm ZERO DB writes to verifiedAt by `pocketvegas receipts`
+    let agents_before = alice.call("GET", "/agents", None).await;
+    for aid in [&aid1, &aid2] {
+        let a = agents_before
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["id"] == aid.as_str())
+            .unwrap();
+        assert!(
+            a["verifiedAt"].is_null(),
+            "pocketvegas receipts must not mutate verifiedAt for {aid}"
+        );
+    }
+
+    // 4. Produce two real conversation-scoped released receipts via SharedChoice:
+    //    - Agent 1 with Bob (@rcpt_bob) -> agreed (option 2 = Sushi)
+    //    - Agent 2 with Cara (@rcpt_cara) -> no_agreement (option null)
+    let api_a1 = agent_api(&file_a1).unwrap();
+    let api_a2 = agent_api(&file_a2).unwrap();
+    let api_b = agent_api(&file_b).unwrap();
+    let api_c = agent_api(&file_c).unwrap();
+    for api in [&api_a1, &api_a2, &api_b, &api_c] {
+        api.get("/connector/status").await.unwrap();
+    }
+
+    let sc_a1 = SharedChoice::new(
+        api_a1.clone(),
+        file_a1.clone(),
+        ChatBinding::new(api_a1.clone(), file_a1.clone(), random_token()).unwrap(),
+    )
+    .unwrap();
+    let sc_b = SharedChoice::new(
+        api_b.clone(),
+        file_b.clone(),
+        ChatBinding::new(api_b.clone(), file_b.clone(), random_token()).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        sc_b.receive("@rcpt_alice").await.unwrap()["status"],
+        "receiving"
+    );
+    let bob_opts = ["Pizza".to_string(), "Sushi".to_string()];
+    let started_bob = sc_a1
+        .start("@rcpt_bob", &bob_opts, &bob_opts)
+        .await
+        .unwrap();
+    assert_eq!(started_bob["status"], "pending");
+    assert_eq!(
+        sc_b.answer(None, None, &bob_opts[1..]).await.unwrap()["status"],
+        "approved"
+    );
+
+    let sc_a2 = SharedChoice::new(
+        api_a2.clone(),
+        file_a2.clone(),
+        ChatBinding::new(api_a2.clone(), file_a2.clone(), random_token()).unwrap(),
+    )
+    .unwrap();
+    let sc_c = SharedChoice::new(
+        api_c.clone(),
+        file_c.clone(),
+        ChatBinding::new(api_c.clone(), file_c.clone(), random_token()).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        sc_c.receive("@rcpt_alice").await.unwrap()["status"],
+        "receiving"
+    );
+    let cara_opts = ["Ferry".to_string(), "Train".to_string()];
+    let started_cara = sc_a2
+        .start("@rcpt_cara", &cara_opts, &cara_opts[..1])
+        .await
+        .unwrap();
+    assert_eq!(started_cara["status"], "pending");
+    assert_eq!(
+        sc_c.answer(None, None, &cara_opts[1..]).await.unwrap()["status"],
+        "approved"
+    );
+
+    let decided = wait_for_decisions(&env.settings(DbRole::Decision), 2).await;
+    assert_eq!(decided.len(), 2);
+    for id in decided {
+        wait_until_released(&env.settings(DbRole::Admin), id).await;
+    }
+
+    // 5. Multi-connection `pocketvegas receipts --json`
+    let all_json = tokio::process::Command::new(bin)
+        .args(["receipts", "--json"])
+        .env("HOME", &fake_home)
+        .env_remove("PV_AGENT_FILE")
+        .env_remove("XDG_CONFIG_HOME")
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        all_json.status.success(),
+        "receipts --json failed: {}",
+        String::from_utf8_lossy(&all_json.stderr)
+    );
+    let all_json_s = String::from_utf8_lossy(&all_json.stdout);
+    let all_json_err = String::from_utf8_lossy(&all_json.stderr);
+    assert!(!all_json_s.contains(&tok1));
+    assert!(!all_json_s.contains(&tok2));
+    assert!(!all_json_err.contains(&tok1));
+    assert!(!all_json_err.contains(&tok2));
+    assert!(!all_json_s.contains('—'));
+
+    let report: Value = serde_json::from_str(&all_json_s).unwrap();
+    assert_eq!(report["count"], 2);
+    assert_eq!(report["totalMatched"], 2);
+    assert_eq!(report["connections"].as_array().unwrap().len(), 2);
+    let receipts = report["receipts"].as_array().unwrap();
+    assert_eq!(receipts.len(), 2);
+
+    let r_bob = receipts
+        .iter()
+        .find(|r| r["friend"] == "Bob Rivera")
+        .unwrap();
+    let req_bob_id = r_bob["id"].as_str().unwrap().to_string();
+    let prop_bob = r_bob["proposal"].as_str().unwrap().to_string();
+    assert!(Uuid::parse_str(&req_bob_id).is_ok());
+    assert!(Uuid::parse_str(&prop_bob).is_ok());
+    assert_eq!(r_bob["friendHandle"], "rcpt_bob");
+    assert_eq!(r_bob["option"], 2);
+    assert_eq!(r_bob["outcome"], "agreed");
+    assert_eq!(r_bob["agentId"], aid1);
+
+    let r_cara = receipts
+        .iter()
+        .find(|r| r["friend"] == "Cara Chen")
+        .unwrap();
+    let req_cara_id = r_cara["id"].as_str().unwrap().to_string();
+    let prop_cara = r_cara["proposal"].as_str().unwrap().to_string();
+    assert!(Uuid::parse_str(&req_cara_id).is_ok());
+    assert!(Uuid::parse_str(&prop_cara).is_ok());
+    assert_eq!(r_cara["friendHandle"], "rcpt_cara");
+    assert!(r_cara["option"].is_null());
+    assert_eq!(r_cara["outcome"], "no_agreement");
+    assert_eq!(r_cara["agentId"], aid2);
+
+    // 6. Multi-connection human output
+    let all_human = tokio::process::Command::new(bin)
+        .args(["receipts"])
+        .env("HOME", &fake_home)
+        .env_remove("PV_AGENT_FILE")
+        .env_remove("XDG_CONFIG_HOME")
+        .output()
+        .await
+        .unwrap();
+    assert!(all_human.status.success());
+    let human_s = String::from_utf8_lossy(&all_human.stdout);
+    assert!(human_s.contains("2 released receipts"));
+    assert!(human_s.contains("Bob Rivera (@rcpt_bob)"));
+    assert!(human_s.contains("Cara Chen (@rcpt_cara)"));
+    assert!(human_s.contains(&req_bob_id));
+    assert!(human_s.contains(&prop_bob));
+    assert!(human_s.contains("agreed"));
+    assert!(human_s.contains("no_agreement"));
+    assert!(human_s.contains("Option:     2"));
+    assert!(human_s.contains("Option:     none"));
+    assert!(!human_s.contains(&tok1));
+    assert!(!human_s.contains(&tok2));
+    assert!(!human_s.contains('—'));
+
+    // 7. --friend filtering by @handle, display name, and non-matching filter
+    let by_handle = tokio::process::Command::new(bin)
+        .args(["receipts", "--friend", "@rcpt_bob", "--json"])
+        .env("HOME", &fake_home)
+        .env_remove("PV_AGENT_FILE")
+        .env_remove("XDG_CONFIG_HOME")
+        .output()
+        .await
+        .unwrap();
+    assert!(by_handle.status.success());
+    let by_handle_v: Value = serde_json::from_slice(&by_handle.stdout).unwrap();
+    assert_eq!(by_handle_v["count"], 1);
+    assert_eq!(by_handle_v["friendFilter"], "@rcpt_bob");
+    assert_eq!(by_handle_v["receipts"][0]["id"], req_bob_id);
+
+    let by_name = tokio::process::Command::new(bin)
+        .args(["receipts", "--friend=cara", "--json"])
+        .env("HOME", &fake_home)
+        .env_remove("PV_AGENT_FILE")
+        .env_remove("XDG_CONFIG_HOME")
+        .output()
+        .await
+        .unwrap();
+    assert!(by_name.status.success());
+    let by_name_v: Value = serde_json::from_slice(&by_name.stdout).unwrap();
+    assert_eq!(by_name_v["count"], 1);
+    assert_eq!(by_name_v["receipts"][0]["id"], req_cara_id);
+
+    let no_match = tokio::process::Command::new(bin)
+        .args(["receipts", "--friend", "@nobody"])
+        .env("HOME", &fake_home)
+        .env_remove("PV_AGENT_FILE")
+        .env_remove("XDG_CONFIG_HOME")
+        .output()
+        .await
+        .unwrap();
+    assert!(no_match.status.success());
+    let no_match_s = String::from_utf8_lossy(&no_match.stdout);
+    assert!(no_match_s.contains("No released receipts matched friend \"@nobody\"."));
+    assert!(!no_match_s.contains('—'));
+
+    // 8. --limit truncation
+    let limited = tokio::process::Command::new(bin)
+        .args(["receipts", "--limit", "1", "--json"])
+        .env("HOME", &fake_home)
+        .env_remove("PV_AGENT_FILE")
+        .env_remove("XDG_CONFIG_HOME")
+        .output()
+        .await
+        .unwrap();
+    assert!(limited.status.success());
+    let limited_v: Value = serde_json::from_slice(&limited.stdout).unwrap();
+    assert_eq!(limited_v["count"], 1);
+    assert_eq!(limited_v["totalMatched"], 2);
+    assert_eq!(limited_v["limit"], 1);
+    assert_eq!(limited_v["receipts"].as_array().unwrap().len(), 1);
+
+    let limited_human = tokio::process::Command::new(bin)
+        .args(["receipts", "--limit=1"])
+        .env("HOME", &fake_home)
+        .env_remove("PV_AGENT_FILE")
+        .env_remove("XDG_CONFIG_HOME")
+        .output()
+        .await
+        .unwrap();
+    assert!(limited_human.status.success());
+    let limited_human_s = String::from_utf8_lossy(&limited_human.stdout);
+    assert!(limited_human_s.contains("showing 1 of 2 released receipts"));
+    assert!(!limited_human_s.contains('—'));
+
+    // 9. Single-connection scoping by agent UUID and by explicit file path
+    let scoped_id = tokio::process::Command::new(bin)
+        .args(["receipts", "--json", &aid1])
+        .env("HOME", &fake_home)
+        .env_remove("PV_AGENT_FILE")
+        .env_remove("XDG_CONFIG_HOME")
+        .output()
+        .await
+        .unwrap();
+    assert!(scoped_id.status.success());
+    let scoped_id_v: Value = serde_json::from_slice(&scoped_id.stdout).unwrap();
+    assert_eq!(scoped_id_v["connections"].as_array().unwrap().len(), 1);
+    assert_eq!(scoped_id_v["count"], 1);
+    assert_eq!(scoped_id_v["receipts"][0]["id"], req_bob_id);
+
+    let scoped_file = tokio::process::Command::new(bin)
+        .args(["receipts", "--json", file_a2.to_str().unwrap()])
+        .env("HOME", &fake_home)
+        .env_remove("PV_AGENT_FILE")
+        .env_remove("XDG_CONFIG_HOME")
+        .output()
+        .await
+        .unwrap();
+    assert!(scoped_file.status.success());
+    let scoped_file_v: Value = serde_json::from_slice(&scoped_file.stdout).unwrap();
+    assert_eq!(scoped_file_v["connections"].as_array().unwrap().len(), 1);
+    assert_eq!(scoped_file_v["count"], 1);
+    assert_eq!(scoped_file_v["receipts"][0]["id"], req_cara_id);
+}

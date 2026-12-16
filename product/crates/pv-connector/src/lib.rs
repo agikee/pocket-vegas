@@ -17,6 +17,7 @@ pub mod practice;
 pub mod private_record;
 pub mod profile;
 pub mod protected_chat;
+pub mod receipts;
 pub mod setup;
 pub mod shared_choice;
 pub mod status;

@@ -561,3 +561,114 @@ pub async fn receive_meeting_for_worker(
         chat,
     })
 }
+
+/// Read-only listing of released receipts across all local conversation rooms
+/// authorized for this paired agent file. Skips rooms that are revoked, pending,
+/// or no longer accessible (403/404).
+pub async fn list_local_scoped_receipts(api: &ApiClient, file: &Path) -> Result<Vec<Value>> {
+    let current = pairing_audience(api, file)?;
+    let chats_dir = append_extension_path(file, ".conversations").join("chats");
+    let chat_entries = match fs::read_dir(&chats_dir) {
+        Ok(rd) => rd,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+        Err(e) => return Err(e.into()),
+    };
+
+    let mut room_records: Vec<(PathBuf, RoomGrantRecord)> = Vec::new();
+    for chat_ent in chat_entries.flatten() {
+        let rooms_dir = chat_ent.path().join("rooms");
+        let Ok(entries) = fs::read_dir(&rooms_dir) else {
+            continue;
+        };
+        let mut names = Vec::new();
+        for ent in entries.flatten() {
+            if let Some(s) = ent.file_name().to_str() {
+                names.push(s.to_string());
+            }
+        }
+        let revoked: std::collections::HashSet<&str> = names
+            .iter()
+            .filter_map(|n| n.strip_suffix(".revoked"))
+            .collect();
+        for name in &names {
+            if let Some(id) = name.strip_suffix(".json")
+                && is_uuid(id)
+                && !revoked.contains(id)
+                && let Ok(Some(rec)) = get_private::<RoomGrantRecord>(&rooms_dir.join(name))
+                && rec.audience == current
+            {
+                room_records.push((rooms_dir.clone(), rec));
+            }
+        }
+    }
+
+    room_records.sort_by(|a, b| {
+        b.1.created_at
+            .cmp(&a.1.created_at)
+            .then_with(|| a.1.id.cmp(&b.1.id))
+    });
+
+    let mut receipts = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for (rooms_dir, record) in room_records {
+        if !seen.insert(record.id.clone()) {
+            continue;
+        }
+        let lease_file = rooms_dir.join(format!("{}.lease", record.id));
+        let mut lease: Option<GrantLease> = get_private(&lease_file).ok().flatten();
+        let expired = match &lease {
+            Some(l) => DateTime::parse_from_rfc3339(&l.expires_at)
+                .map(|dt| dt.with_timezone(&Utc) <= Utc::now())
+                .unwrap_or(true),
+            None => true,
+        };
+        if expired {
+            let renewed = api
+                .post(
+                    "/connector/conversations/renew",
+                    &json!({ "id": record.id, "binding": record.binding }),
+                )
+                .await
+                .and_then(|resp| check_grant(&resp, Some(&record.id)));
+            match renewed {
+                Ok(fresh) => {
+                    let _ = save_private(&rooms_dir, &format!("{}.lease", record.id), &fresh, true);
+                    lease = Some(fresh);
+                }
+                Err(err) if matches!(err.status, Some(403 | 404)) => continue,
+                Err(_) => continue,
+            }
+        }
+        let Some(lease) = lease else {
+            continue;
+        };
+        let Ok(scoped_client) = ApiClient::new(&record.audience.origin, Some(lease.token)) else {
+            continue;
+        };
+        let path = format!("/receipts/{}", record.id);
+        match scoped_client.get(&path).await {
+            Ok(v) => receipts.push(v),
+            Err(err) if err.status == Some(401) => {
+                if let Ok(resp) = api
+                    .post(
+                        "/connector/conversations/renew",
+                        &json!({ "id": record.id, "binding": record.binding }),
+                    )
+                    .await
+                    && let Ok(fresh) = check_grant(&resp, Some(&record.id))
+                {
+                    let _ = save_private(&rooms_dir, &format!("{}.lease", record.id), &fresh, true);
+                    if let Ok(retry_client) =
+                        ApiClient::new(&record.audience.origin, Some(fresh.token))
+                        && let Ok(v) = retry_client.get(&path).await
+                    {
+                        receipts.push(v);
+                    }
+                }
+            }
+            Err(_) => {}
+        }
+    }
+
+    Ok(receipts)
+}
