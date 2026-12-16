@@ -290,3 +290,9 @@ The dedicated design agent designed and visually signed off on Issue #2 (`#setti
 
 - **1-click Copy handle on `#settings` (`settings-handle-copy-{1440,390,320}.png`):** Replaced static `#current-handle` text with `.desk-handle-btn.settings-handle-btn` (`@handle | Copy handle` -> live mint `Handle copied ✓` + floating toast, syncing `dataset.copyHandle` + `aria-label` on `stale_handle`), maintaining clean `12px`/`10px` vertical rhythm, `>= 44px` tap targets, `>= 13px` typography, zero em-dashes, and `0px` horizontal overflow down to `320px`.
 - **Modal Escape, backdrop & focus-return ergonomics (`modal-focus-return-1440.png`):** Verified crisp high-contrast `:focus-visible` return directly onto `View receipt` (and `Disconnect`) after Escape, Cancel, or backdrop dismissal, with `replacingModal` trigger preservation and `backdropPointerDown` text-selection drag protection. Formal **Visual Sign-Off: PASS**.
+
+## Friends 1-Click Copy Handle Parity (Issue #4) · December 16, 2026
+
+The dedicated design agent designed and visually signed off on Issue #4 (`#friends` 1-click Copy handle parity) across 3 desktop (`1440px`) and mobile (`390px`, `320px`) renders in `ops/design-review/issue-4/` (`views.ts`, `overlap.css`, `browser.test.ts`), paired with passing Playwright assertions under strict CSP.
+
+- **1-click Copy handle on `#friends` (`friends-handle-copy-{1440,390,320}.png`):** Replaced static `.handle-text` inside `.your-handle` with full-width `.desk-handle-btn.friends-handle-btn` (`@handle` + `Copy handle` -> live mint `Handle copied ✓` + floating toast, removing unused `.handle-text`), aligning flush with `Find person` and `Invite link` inside `.side` with clean `8px`/`4px` vertical rhythm above `Change public handle`, `>= 44px` tap targets, `>= 13px` typography, zero em-dashes, and `0px` horizontal overflow down to `320px`. Formal **Visual Sign-Off: PASS**.

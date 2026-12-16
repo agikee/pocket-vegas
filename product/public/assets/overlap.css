@@ -2086,13 +2086,6 @@ td {
   margin-top: 4px;
 }
 
-.handle-text {
-  font-size: var(--text-body);
-  font-weight: 640;
-  letter-spacing: -0.015em;
-  overflow-wrap: anywhere;
-}
-
 .your-handle {
   margin-block: 24px;
 }
@@ -2121,7 +2114,19 @@ td {
 }
 
 .your-handle .small-title {
-  margin-bottom: 7px;
+  margin-bottom: 8px;
+}
+
+.friends-handle-btn {
+  display: flex;
+  width: 100%;
+  justify-content: space-between;
+  margin: 0 0 4px;
+}
+
+.friends-handle-btn .desk-handle-cue {
+  border-left: 0;
+  padding-left: 0;
 }
 
 .invite-share {

@@ -624,9 +624,14 @@ export function friendsPage(s: SignedInState): string {
     '</div></form><div id="person-match" aria-live="polite"></div>';
   const inviteUrl = location.origin + '/#friends/add/@' + s.me.handle;
   const own =
-    '<div class="your-handle"><h3 class="small-title">Your handle</h3><p class="handle-text">@' +
+    '<div class="your-handle"><h3 class="small-title">Your handle</h3>' +
+    '<button type="button" class="desk-handle-btn friends-handle-btn" data-copy-handle="@' +
     h(s.me.handle) +
-    '</p>' +
+    '" aria-label="Copy handle @' +
+    h(s.me.handle) +
+    '"><span class="desk-handle-tag">@' +
+    h(s.me.handle) +
+    '</span><span class="desk-handle-cue" data-handle-cue>Copy handle</span></button>' +
     link('Change public handle', 'settings') +
     '<div class="invite-share"><h3 class="small-title">Invite link</h3><div class="share-code-row"><code class="invite-link-code" id="invite-link-value">' +
     h(inviteUrl) +

@@ -2321,15 +2321,23 @@ test('#settings 1-click Copy handle and modal Escape/backdrop/focus-return ergon
 
   async function snap(name: string): Promise<void> {
     if (!captureDir) return;
-    await page.evaluate(() => {
+    const orig = page.viewportSize();
+    const fullHeight = await page.evaluate(() => {
       document.documentElement.style.scrollBehavior = 'auto';
       window.scrollTo(0, 0);
+      return Math.ceil(document.documentElement.scrollHeight);
     });
+    if (orig && fullHeight > orig.height) {
+      await page.setViewportSize({ width: orig.width, height: fullHeight });
+    }
     await page.screenshot({
       path: join(captureDir, `${name}.png`),
       fullPage: true,
       animations: 'disabled',
     });
+    if (orig && fullHeight > orig.height) {
+      await page.setViewportSize(orig);
+    }
   }
 
   await register(page, stack.origin, 'Morgan Ellis');
@@ -2478,6 +2486,86 @@ test('#settings 1-click Copy handle and modal Escape/backdrop/focus-return ergon
     createdAgent.id,
     'Cancel on Disconnect modal must return focus to Disconnect button',
   );
+
+  assert.deepEqual(pageErrors, []);
+});
+
+test('#friends 1-click Copy handle parity works across desktop and mobile viewports', async (t) => {
+  const stack = await startStack(t);
+  const browser = await launchBrowser(t);
+  const captureDir = process.env.PV_CAPTURE_SCREENSHOT_DIR || '';
+  const ctx = await browser.newContext({
+    viewport: { width: 1440, height: 900 },
+    permissions: ['clipboard-read', 'clipboard-write'],
+  });
+  const page = await ctx.newPage();
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+
+  async function snap(name: string): Promise<void> {
+    if (!captureDir) return;
+    const orig = page.viewportSize();
+    const fullHeight = await page.evaluate(() => {
+      document.documentElement.style.scrollBehavior = 'auto';
+      window.scrollTo(0, 0);
+      return Math.ceil(document.documentElement.scrollHeight);
+    });
+    if (orig && fullHeight > orig.height) {
+      await page.setViewportSize({ width: orig.width, height: fullHeight });
+    }
+    await page.screenshot({
+      path: join(captureDir, `${name}.png`),
+      fullPage: true,
+      animations: 'disabled',
+    });
+    if (orig && fullHeight > orig.height) {
+      await page.setViewportSize(orig);
+    }
+  }
+
+  await register(page, stack.origin, 'Morgan Ellis');
+
+  await page.locator('nav a[href="#friends"]').click();
+  await page.getByRole('heading', { name: 'Friends', exact: true }).waitFor();
+
+  const friendsHandleBtn = page.locator(
+    '.your-handle button.desk-handle-btn.friends-handle-btn[data-copy-handle]',
+  );
+  await friendsHandleBtn.waitFor({ state: 'visible' });
+  const expectedHandle =
+    (await friendsHandleBtn.locator('.desk-handle-tag').textContent())?.trim() ?? '';
+  assert.match(expectedHandle, /^@.+/, 'friends handle button must display @handle');
+  assert.equal(await friendsHandleBtn.getAttribute('data-copy-handle'), expectedHandle);
+  assert.equal(await friendsHandleBtn.getAttribute('aria-label'), `Copy handle ${expectedHandle}`);
+
+  const btnBox = await friendsHandleBtn.boundingBox();
+  assert.ok(btnBox && btnBox.height >= 44, 'friends handle copy button must be >= 44px tall');
+  const changeLink = page.locator('.your-handle a[href="#settings"]');
+  const linkBox = await changeLink.boundingBox();
+  assert.ok(
+    btnBox && linkBox && linkBox.y >= btnBox.y + btnBox.height,
+    'Change public handle link must sit below the handle copy button',
+  );
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await assertDesignInvariants(page, 'friends-handle-copy-390');
+  await snap('friends-handle-copy-390');
+
+  await page.setViewportSize({ width: 320, height: 680 });
+  await assertDesignInvariants(page, 'friends-handle-copy-320');
+  await snap('friends-handle-copy-320');
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await friendsHandleBtn.click();
+  await page.locator('button.friends-handle-btn[data-copied="true"]').waitFor({ timeout: 5000 });
+  assert.equal(
+    await friendsHandleBtn.locator('[data-handle-cue]').textContent(),
+    'Handle copied ✓',
+  );
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), expectedHandle);
+  await page.getByText('Handle copied to clipboard.').waitFor({ timeout: 5000 });
+  await assertDesignInvariants(page, 'friends-handle-copy-1440');
+  await snap('friends-handle-copy-1440');
 
   assert.deepEqual(pageErrors, []);
 });
