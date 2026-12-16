@@ -608,7 +608,7 @@ async fn dispatch_inner(
         } else {
             16384
         };
-        let raw_body = if matches!(method, Method::GET | Method::OPTIONS) {
+        let raw_body = if matches!(method, Method::GET | Method::HEAD | Method::OPTIONS) {
             vec![]
         } else {
             read_body_limited(req.into_body(), max_body).await?
@@ -620,7 +620,45 @@ async fn dispatch_inner(
         {
             HostedResponse::NotHandled => return Err(Problem::not_found("not_found")),
             HostedResponse::Json(st, val, extra) => {
+                if method == Method::HEAD {
+                    let mut builder = Response::builder().status(st);
+                    if let Some(v) = val {
+                        let bytes = serde_json::to_vec(&v).unwrap_or_default();
+                        builder = builder
+                            .header(header::CONTENT_TYPE, "application/json")
+                            .header(header::CONTENT_LENGTH, bytes.len().to_string());
+                    }
+                    let mut resp = builder.body(Body::empty()).unwrap();
+                    apply_security_headers(resp.headers_mut());
+                    for (k, v) in &extra {
+                        if let Ok(hv) = HeaderValue::from_str(v) {
+                            resp.headers_mut().insert(k.clone(), hv);
+                        }
+                    }
+                    return Ok(resp);
+                }
                 return Ok(json_response(st, val, &[], &extra, None));
+            }
+            HostedResponse::PlainText(st, text, extra) => {
+                let len = text.len();
+                let body = if method == Method::HEAD {
+                    Body::empty()
+                } else {
+                    Body::from(text)
+                };
+                let mut resp = Response::builder()
+                    .status(st)
+                    .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+                    .header(header::CONTENT_LENGTH, len.to_string())
+                    .body(body)
+                    .unwrap();
+                apply_security_headers(resp.headers_mut());
+                for (k, v) in &extra {
+                    if let Ok(hv) = HeaderValue::from_str(v) {
+                        resp.headers_mut().insert(k.clone(), hv);
+                    }
+                }
+                return Ok(resp);
             }
             HostedResponse::Html(st, html, csp) => {
                 let mut resp = Response::builder()
@@ -1257,6 +1295,9 @@ mod tests {
             "/connect/manifest.json",
             "/connect/pocketvegas",
             "/mcp",
+            "/.well-known/agent-card.json",
+            "/.well-known/agent.json",
+            "/.well-known/security.txt",
             "/.well-known/oauth-authorization-server",
             "/.well-known/oauth-protected-resource/mcp",
             "/oauth/register",

@@ -5115,3 +5115,182 @@ async fn oauth_and_mcp_hardening_retry_after_limits_and_error_hygiene() {
     }
     assert!(hit_mcp_429, "POST /mcp must throttle at 429");
 }
+
+#[tokio::test]
+async fn a2a_agent_card_and_security_txt_discovery() {
+    let env = TestEnv::start(55657, AppMode::Full, false, false).await;
+    let http = Client::builder().build().unwrap();
+
+    // 1. GET /.well-known/agent-card.json and /.well-known/agent.json
+    let mut cards = Vec::new();
+    for path in ["/.well-known/agent-card.json", "/.well-known/agent.json"] {
+        let resp = http
+            .get(format!("{}{}", env.origin, path))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status().as_u16(), 200, "GET {path} failed");
+        let h = resp.headers();
+        assert_eq!(h.get("content-type").unwrap(), "application/json");
+        assert_eq!(h.get("access-control-allow-origin").unwrap(), "*");
+        assert_eq!(
+            h.get("cross-origin-resource-policy").unwrap(),
+            "cross-origin"
+        );
+        assert_eq!(h.get("cache-control").unwrap(), "public, max-age=300");
+        assert_eq!(h.get("x-content-type-options").unwrap(), "nosniff");
+        assert_eq!(h.get("x-frame-options").unwrap(), "DENY");
+
+        let text = resp.text().await.unwrap();
+        assert!(!text.contains('\u{2014}'), "em-dash forbidden on {path}");
+        let card: Value = serde_json::from_str(&text).unwrap();
+
+        assert_eq!(card["name"], "PocketVegas");
+        assert_eq!(card["url"], env.origin);
+        assert_eq!(card["version"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(
+            card["documentationUrl"],
+            format!("{}/#security", env.origin)
+        );
+
+        assert_eq!(card["capabilities"]["streaming"], true);
+        assert_eq!(card["capabilities"]["pushNotifications"], false);
+        assert_eq!(card["capabilities"]["stateTransitionHistory"], false);
+
+        let ext = &card["capabilities"]["extensions"][0];
+        assert_eq!(ext["uri"], format!("{}/#security", env.origin));
+        assert_eq!(ext["params"]["mcpEndpoint"], format!("{}/mcp", env.origin));
+        assert_eq!(
+            ext["params"]["receiptFields"],
+            json!(["id", "friend", "proposal", "option", "outcome"])
+        );
+        assert_eq!(ext["params"]["transcriptRetention"], "none");
+        assert_eq!(
+            ext["params"]["isolation"],
+            "kernel-sandboxed-ephemeral-room"
+        );
+
+        assert_eq!(
+            card["securitySchemes"]["oauth2"]["oauth2MetadataUrl"],
+            format!("{}/.well-known/oauth-authorization-server", env.origin)
+        );
+        assert_eq!(
+            card["securitySchemes"]["oauth2"]["registrationUrl"],
+            format!("{}/oauth/register", env.origin)
+        );
+        assert_eq!(
+            card["securitySchemes"]["oauth2"]["codeChallengeMethods"],
+            json!(["S256"])
+        );
+        assert_eq!(card["securitySchemes"]["bearerAuth"]["type"], "http");
+        assert_eq!(card["securitySchemes"]["bearerAuth"]["scheme"], "bearer");
+
+        let skill_ids: Vec<&str> = card["skills"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|s| s["id"].as_str())
+            .collect();
+        assert_eq!(
+            skill_ids,
+            vec![
+                "practice_decision",
+                "friend_decision",
+                "friend_lookup",
+                "read_receipts"
+            ]
+        );
+        cards.push(card);
+
+        // HEAD support
+        let head = http
+            .head(format!("{}{}", env.origin, path))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(head.status().as_u16(), 200, "HEAD {path} failed");
+        assert_eq!(
+            head.headers().get("content-type").unwrap(),
+            "application/json"
+        );
+        assert_eq!(
+            head.headers().get("access-control-allow-origin").unwrap(),
+            "*"
+        );
+        assert_eq!(
+            head.headers().get("cross-origin-resource-policy").unwrap(),
+            "cross-origin"
+        );
+        assert_eq!(
+            head.headers().get("cache-control").unwrap(),
+            "public, max-age=300"
+        );
+        assert_eq!(
+            head.headers().get("x-content-type-options").unwrap(),
+            "nosniff"
+        );
+        assert!(head.bytes().await.unwrap().is_empty());
+
+        // POST rejected with 405
+        let post = http
+            .post(format!("{}{}", env.origin, path))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(post.status().as_u16(), 405, "POST {path} must return 405");
+    }
+    assert_eq!(
+        cards[0], cards[1],
+        "agent-card.json and agent.json must match"
+    );
+
+    // 2. GET & HEAD /.well-known/security.txt (RFC 9116)
+    let sec = http
+        .get(format!("{}/.well-known/security.txt", env.origin))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(sec.status().as_u16(), 200);
+    let sh = sec.headers();
+    assert_eq!(sh.get("content-type").unwrap(), "text/plain; charset=utf-8");
+    assert_eq!(
+        sh.get("cross-origin-resource-policy").unwrap(),
+        "cross-origin"
+    );
+    assert_eq!(sh.get("x-content-type-options").unwrap(), "nosniff");
+    assert_eq!(sh.get("cache-control").unwrap(), "public, max-age=300");
+
+    let sec_body = sec.text().await.unwrap();
+    assert!(!sec_body.contains('\u{2014}'));
+    assert!(sec_body.contains(&format!("Contact: {}/#security\n", env.origin)));
+    assert!(sec_body.contains(&format!(
+        "Canonical: {}/.well-known/security.txt\n",
+        env.origin
+    )));
+    assert!(sec_body.contains(&format!("Policy: {}/#security\n", env.origin)));
+    assert!(sec_body.contains("Preferred-Languages: en\n"));
+    assert!(sec_body.contains("Expires: "));
+
+    let sec_head = http
+        .head(format!("{}/.well-known/security.txt", env.origin))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(sec_head.status().as_u16(), 200);
+    assert_eq!(
+        sec_head.headers().get("content-type").unwrap(),
+        "text/plain; charset=utf-8"
+    );
+    assert_eq!(
+        sec_head.headers().get("x-content-type-options").unwrap(),
+        "nosniff"
+    );
+    assert!(sec_head.bytes().await.unwrap().is_empty());
+
+    let sec_post = http
+        .post(format!("{}/.well-known/security.txt", env.origin))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(sec_post.status().as_u16(), 405);
+}

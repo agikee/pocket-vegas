@@ -7,6 +7,7 @@ pub mod conversations;
 pub mod decision_changes;
 pub mod delegate_profiles;
 pub mod directory;
+pub mod discovery;
 pub mod dots;
 pub mod email_verification;
 pub mod events;

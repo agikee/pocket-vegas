@@ -20,7 +20,7 @@ use crate::hosted_mcp::handle_hosted_mcp;
 use crate::state::AppState;
 
 const ACCESS_SECONDS: u64 = 3600;
-const GRANT_SCOPE: &str = "pocketvegas";
+pub(crate) const GRANT_SCOPE: &str = "pocketvegas";
 const AUTHORIZE_INLINE_SCRIPT: &str = "(function(){var i=document.getElementById('pair-input'),b=document.getElementById('toggle-pair'),f=i&&i.form;if(i&&b){b.addEventListener('click',function(){var s=i.type==='password';i.type=s?'text':'password';b.textContent=s?'Hide code':'Show code';b.setAttribute('aria-pressed',String(s));});}if(i&&f){f.addEventListener('submit',function(){i.value=i.value.trim();});}})();";
 
 fn is_allowed_mcp_origin(origin: &str, state_origin: &str) -> bool {
@@ -531,6 +531,7 @@ async fn handle_oauth_register(
 pub enum HostedResponse {
     NotHandled,
     Json(u16, Option<Value>, Vec<(http::header::HeaderName, String)>),
+    PlainText(u16, String, Vec<(http::header::HeaderName, String)>),
     Html(u16, String, String),
     Redirect(String),
 }
@@ -544,6 +545,24 @@ pub async fn handle_hosted_route(
     raw_body: &[u8],
     remote: &str,
 ) -> Result<HostedResponse> {
+    if path == "/.well-known/agent-card.json" || path == "/.well-known/agent.json" {
+        ensure(matches!(method, "GET" | "HEAD"), 405, "method")?;
+        return Ok(HostedResponse::Json(
+            200,
+            Some(crate::discovery::build_agent_card(&state.origin)),
+            crate::discovery::agent_card_headers(),
+        ));
+    }
+
+    if path == "/.well-known/security.txt" {
+        ensure(matches!(method, "GET" | "HEAD"), 405, "method")?;
+        return Ok(HostedResponse::PlainText(
+            200,
+            crate::discovery::build_security_txt(&state.origin),
+            crate::discovery::security_txt_headers(),
+        ));
+    }
+
     let resource = format!("{}/mcp", state.origin);
     if path == "/.well-known/oauth-protected-resource/mcp"
         || path == "/.well-known/oauth-protected-resource"
