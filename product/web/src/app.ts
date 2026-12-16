@@ -648,9 +648,12 @@ async function render(focus = false): Promise<void> {
       } else if (view === 'requests') {
         main.innerHTML = requestsPage(signed, id === 'agent');
         if (id !== 'agent') applyRequestsFilter(main);
+        else requestsSearchQuery = '';
       } else {
+        requestsSearchQuery = '';
         main.innerHTML = empty('Page unavailable', 'Return to your desk.', link('Open desk', 'desk'));
       }
+      if (view !== 'requests') requestsSearchQuery = '';
     }
     if (stamp !== generation) return;
     for (const a of document.querySelectorAll<HTMLAnchorElement>('.nav a')) {
@@ -1178,20 +1181,89 @@ function addProfileField(form: HTMLFormElement): boolean {
 }
 
 let requestsFilter: 'all' | 'open' | 'receipts' = 'all';
+let requestsSearchQuery = '';
 
 function applyRequestsFilter(root: ParentNode): void {
   const buttons = [...root.querySelectorAll<HTMLButtonElement>('[data-requests-filter]')];
   if (!buttons.length) {
     requestsFilter = 'all';
-    return;
+  } else {
+    for (const btn of buttons) {
+      btn.setAttribute('aria-pressed', String(btn.dataset.requestsFilter === requestsFilter));
+    }
   }
-  for (const btn of buttons) {
-    btn.setAttribute('aria-pressed', String(btn.dataset.requestsFilter === requestsFilter));
+  const searchInput = root.querySelector<HTMLInputElement>('[data-requests-search]');
+  if (!searchInput) {
+    requestsSearchQuery = '';
+  } else if (searchInput.value !== requestsSearchQuery) {
+    searchInput.value = requestsSearchQuery;
   }
+  const raw = searchInput ? searchInput.value.trim() : '';
+  const needle = raw.toLowerCase();
+
   const openSection = root.querySelector<HTMLElement>('[data-requests-section="open"]');
   const receiptsSection = root.querySelector<HTMLElement>('[data-requests-section="receipts"]');
-  if (openSection) openSection.hidden = requestsFilter === 'receipts';
-  if (receiptsSection) receiptsSection.hidden = requestsFilter === 'open';
+  const openItems = openSection
+    ? [...openSection.querySelectorAll<HTMLElement>('[data-request-search]')]
+    : [];
+  const receiptItems = receiptsSection
+    ? [...receiptsSection.querySelectorAll<HTMLElement>('[data-request-search]')]
+    : [];
+
+  let openShown = 0;
+  for (const item of openItems) {
+    const hay = item.dataset.requestSearch ?? '';
+    const match = !needle || hay.includes(needle);
+    item.hidden = !match;
+    if (match) openShown += 1;
+  }
+  let receiptsShown = 0;
+  for (const item of receiptItems) {
+    const hay = item.dataset.requestSearch ?? '';
+    const match = !needle || hay.includes(needle);
+    item.hidden = !match;
+    if (match) receiptsShown += 1;
+  }
+
+  const totalInTab =
+    requestsFilter === 'open'
+      ? openItems.length
+      : requestsFilter === 'receipts'
+        ? receiptItems.length
+        : openItems.length + receiptItems.length;
+  const shownInTab =
+    requestsFilter === 'open'
+      ? openShown
+      : requestsFilter === 'receipts'
+        ? receiptsShown
+        : openShown + receiptsShown;
+
+  const countEl = root.querySelector<HTMLElement>('[data-requests-search-count]');
+  if (countEl) {
+    countEl.textContent = needle ? String(shownInTab) + ' of ' + String(totalInTab) : '';
+  }
+
+  const noMatches = Boolean(needle) && shownInTab === 0;
+  const emptyBox = root.querySelector<HTMLElement>('[data-requests-search-empty]');
+  const emptyText = root.querySelector<HTMLElement>('[data-requests-search-empty-text]');
+  if (emptyBox) emptyBox.hidden = !noMatches;
+  if (emptyText && noMatches) {
+    emptyText.textContent =
+      requestsFilter === 'open'
+        ? 'No open requests match "' + raw + '".'
+        : requestsFilter === 'receipts'
+          ? 'No receipts match "' + raw + '".'
+          : 'No requests match "' + raw + '".';
+  }
+
+  if (openSection) {
+    openSection.hidden =
+      requestsFilter === 'receipts' || noMatches || (Boolean(needle) && openShown === 0);
+  }
+  if (receiptsSection) {
+    receiptsSection.hidden =
+      requestsFilter === 'open' || noMatches || (Boolean(needle) && receiptsShown === 0);
+  }
 }
 
 function applyFriendFilter(input: HTMLInputElement): void {
@@ -1295,6 +1367,11 @@ document.addEventListener('input', (event) => {
   if (input instanceof HTMLInputElement) {
     if (input.hasAttribute('data-friend-filter')) {
       applyFriendFilter(input);
+      return;
+    }
+    if (input.hasAttribute('data-requests-search')) {
+      requestsSearchQuery = input.value;
+      applyRequestsFilter($('main'));
       return;
     }
     updateLiveValidation(input, false);
@@ -1692,6 +1769,18 @@ document.addEventListener('keydown', (event) => {
     return;
   }
   if (
+    event.key === 'Escape' &&
+    target instanceof HTMLInputElement &&
+    target.hasAttribute('data-requests-search') &&
+    target.value
+  ) {
+    event.preventDefault();
+    target.value = '';
+    requestsSearchQuery = '';
+    applyRequestsFilter($('main'));
+    return;
+  }
+  if (
     event.key === '/' &&
     !event.ctrlKey &&
     !event.metaKey &&
@@ -1706,6 +1795,7 @@ document.addEventListener('keydown', (event) => {
     if (!editable) {
       const searchTarget =
         document.querySelector<HTMLInputElement>('[data-friend-filter]') ??
+        document.querySelector<HTMLInputElement>('[data-requests-search]') ??
         document.querySelector<HTMLInputElement>('form[data-op="find-friend"] input[name="query"]');
       if (searchTarget) {
         event.preventDefault();
@@ -1777,6 +1867,16 @@ document.addEventListener('click', async (event) => {
       if (input) {
         input.value = '';
         applyFriendFilter(input);
+        input.focus();
+      }
+      return;
+    }
+    if (el instanceof HTMLButtonElement && el.hasAttribute('data-clear-requests-search')) {
+      const input = document.querySelector<HTMLInputElement>('[data-requests-search]');
+      if (input) {
+        input.value = '';
+        requestsSearchQuery = '';
+        applyRequestsFilter($('main'));
         input.focus();
       }
       return;
@@ -2422,6 +2522,15 @@ async function refreshRequests(): Promise<boolean | undefined> {
     const fresh = template.content.querySelector<HTMLElement>(selector);
     if (!current || !fresh) return;
     const focused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const searchFocused = Boolean(
+      focused instanceof HTMLInputElement &&
+        focused.hasAttribute('data-requests-search') &&
+        current.contains(focused),
+    );
+    const searchSelStart =
+      searchFocused && focused instanceof HTMLInputElement ? focused.selectionStart : null;
+    const searchSelEnd =
+      searchFocused && focused instanceof HTMLInputElement ? focused.selectionEnd : null;
     preserveChecklistOpen(current, fresh);
     for (const summary of current.querySelectorAll<HTMLElement>('details[open] > [data-chat-choice]')) {
       const choiceId = summary.dataset.chatChoice ?? '';
@@ -2464,7 +2573,15 @@ async function refreshRequests(): Promise<boolean | undefined> {
           : 'Meeting requests updated.',
       );
     }
-    if (focused?.isConnected && focused !== document.body) {
+    if (searchFocused) {
+      const nextSearch = fresh.querySelector<HTMLInputElement>('[data-requests-search]');
+      if (nextSearch) {
+        nextSearch.focus({ preventScroll: true });
+        if (searchSelStart !== null && searchSelEnd !== null) {
+          nextSearch.setSelectionRange(searchSelStart, searchSelEnd);
+        }
+      }
+    } else if (focused?.isConnected && focused !== document.body) {
       focused.focus({ preventScroll: true });
     } else if (wasInside && focused) {
       const control = [...fresh.querySelectorAll<HTMLElement>(controls)].find((el) =>

@@ -142,11 +142,13 @@ function requestCard(r: RequestRow): string {
       : r.direction === 'received'
         ? 'Incoming'
         : 'Sent for approval';
+  const expiryNote =
+    r.status === 'pending' && r.direction !== 'received' ? pendingExpiryNote(r.expiresAt) : '';
   const timing =
     r.status === 'approved'
       ? countdownMarkup(r.releaseAt)
-      : r.status === 'pending' && r.direction !== 'received'
-        ? '<p class="note">' + h(pendingExpiryNote(r.expiresAt)) + '</p>'
+      : expiryNote
+        ? '<p class="note">' + h(expiryNote) + '</p>'
         : '';
   const meta =
     '<p class="request-meta">' +
@@ -179,8 +181,14 @@ function requestCard(r: RequestRow): string {
       h(r.id) +
       '">Withdraw</button></div>';
   }
+  const searchText = [r.friend, r.status, statusBadge, expiryNote, r.proposal, r.id]
+    .filter(Boolean)
+    .join(' ')
+    .toLowerCase();
   return (
-    '<article class="request-panel"><div class="request-head"><h3>' +
+    '<article class="request-panel" data-request-search="' +
+    h(searchText) +
+    '"><div class="request-head"><h3>' +
     h(r.friend) +
     '</h3><span class="request-status" data-status="' +
     h(r.status) +
@@ -287,11 +295,13 @@ export function requestsPage(s: SignedInState, controls: boolean): string {
       !receipts.some((v) => v.id === r.id),
   );
   const generic = !meetings.length || open.length > 0 || receipts.length > 0;
+  const totalItems = open.length + receipts.length;
   const showFilter = (open.length > 0 && receipts.length > 0) || receipts.length >= 3;
-  const filterBar = showFilter
+  const showSearch = totalItems >= 4;
+  const filterTabs = showFilter
     ? '<div class="requests-filter" role="group" aria-label="Filter requests">' +
       '<button type="button" class="requests-filter-btn" data-requests-filter="all" aria-pressed="true">All <span class="filter-num">' +
-      (open.length + receipts.length) +
+      totalItems +
       '</span></button>' +
       '<button type="button" class="requests-filter-btn" data-requests-filter="open" aria-pressed="false">Open <span class="filter-num">' +
       open.length +
@@ -300,6 +310,24 @@ export function requestsPage(s: SignedInState, controls: boolean): string {
       receipts.length +
       '</span></button></div>'
     : '';
+  const searchBar = showSearch
+    ? '<div class="friend-filter-bar requests-search-bar">' +
+      '<label class="sr-only" for="requests-filter-input">Filter requests and receipts by friend, outcome, or ID</label>' +
+      '<input id="requests-filter-input" type="search" class="friend-filter-input" data-requests-search placeholder="Filter by friend, outcome, or ID" autocomplete="off" spellcheck="false">' +
+      '<span class="friend-filter-count" data-requests-search-count aria-live="polite"></span></div>'
+    : '';
+  const filterBar =
+    showFilter || showSearch
+      ? '<div class="requests-toolbar">' +
+        filterTabs +
+        searchBar +
+        '</div>' +
+        (showSearch
+          ? '<div class="empty-state requests-filter-empty" data-requests-search-empty hidden>' +
+            '<p class="note" data-requests-search-empty-text></p>' +
+            '<button type="button" class="text-button" data-clear-requests-search>Clear filter</button></div>'
+          : '')
+      : '';
   const practiceReady =
     receipts.length === 0 &&
     open.length === 0 &&
@@ -333,10 +361,17 @@ export function requestsPage(s: SignedInState, controls: boolean): string {
         (receipts.length
           ? receipts
               .map((r) => {
-                const label = 'Copy receipt for ' + receiptLine(r) + ' with ' + r.friend;
+                const line = receiptLine(r);
+                const label = 'Copy receipt for ' + line + ' with ' + r.friend;
+                const searchText = [r.friend, line, r.outcome, r.proposal, r.id]
+                  .filter(Boolean)
+                  .join(' ')
+                  .toLowerCase();
                 return (
-                  '<div class="report-line"><div><strong>' +
-                  h(receiptLine(r)) +
+                  '<div class="report-line" data-request-search="' +
+                  h(searchText) +
+                  '"><div><strong>' +
+                  h(line) +
                   '</strong><p>With ' +
                   h(r.friend) +
                   '</p></div><div class="report-actions"><button type="button" class="text-button" data-copy-receipt="' +

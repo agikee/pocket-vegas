@@ -1962,9 +1962,14 @@ test('friends client-side filter, / keyboard shortcut, and requests segmented fi
   assert.equal(await page.locator('[data-friend-filter]').inputValue(), '');
   assert.equal(await page.locator('table.friend-table tbody tr:not([hidden])').count(), 4);
 
-  // 2. Requests segmented filter (All / Open / Receipts)
+  // 2. Requests segmented filter (All / Open / Receipts) — < 4 items keeps search hidden
   await page.locator('nav a[href="#requests"]').click();
   await page.locator('[data-requests-filter="all"]').waitFor({ timeout: 10000 });
+  assert.equal(
+    await page.locator('[data-requests-search]').count(),
+    0,
+    '#requests search bar must stay hidden when total open + receipt items < 4',
+  );
   await assertDesignInvariants(page, 'requests-filter-1440');
   if (captureDir) {
     await page.screenshot({ path: join(captureDir, 'requests-filter-1440.png'), fullPage: true });
@@ -1978,6 +1983,151 @@ test('friends client-side filter, / keyboard shortcut, and requests segmented fi
   await page.locator('[data-requests-filter="all"]').click();
   assert.equal(await page.locator('[data-requests-section="open"]').isVisible(), true);
   assert.equal(await page.locator('[data-requests-section="receipts"]').isVisible(), true);
+
+  // 3. Requests instant search filter (>= 4 items) + tabs + "/" focus + empty state + Escape clear
+  const expandedRequests = [
+    ...sampleRequests,
+    {
+      id: 'req-open-2',
+      proposal: '22222222-3333-4444-5555-666666666666',
+      friend: 'Linus Torvalds',
+      status: 'pending',
+      direction: 'received',
+      optionCount: 2,
+    },
+  ];
+  const expandedReceipts = [
+    ...sampleReceipts,
+    {
+      id: 'rec-3',
+      proposal: 'cccccccc-1111-2222-3333-444444444444',
+      friend: 'Ada Lovelace',
+      option: null,
+      outcome: 'no_agreement',
+    },
+    {
+      id: 'rec-4',
+      proposal: 'dddddddd-1111-2222-3333-444444444444',
+      friend: 'Linus Torvalds',
+      option: null,
+      outcome: 'unavailable',
+    },
+  ];
+  await page.unroute('**/api/v1/decision-changes');
+  await page.route('**/api/v1/decision-changes', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        requests: {
+          order: expandedRequests.map((_, idx) => -1 - idx),
+          changed: expandedRequests.map((row, idx) => ({ tag: `req-exp-${idx}`, row })),
+        },
+        receipts: {
+          order: expandedReceipts.map((_, idx) => -1 - idx),
+          changed: expandedReceipts.map((row, idx) => ({ tag: `rec-exp-${idx}`, row })),
+        },
+      }),
+    }),
+  );
+  await page.locator('nav a[href="#friends"]').click();
+  await page.locator('[data-friend-filter]').waitFor({ timeout: 10000 });
+  await page.locator('nav a[href="#requests"]').click();
+  await page.locator('[data-requests-search]').waitFor({ timeout: 10000 });
+
+  // "/" shortcut focuses #requests-filter-input
+  await page.locator('h1').click();
+  await page.keyboard.press('/');
+  const reqFocusedId = await page.evaluate(() => document.activeElement?.id ?? '');
+  assert.equal(reqFocusedId, 'requests-filter-input', '"/" shortcut must focus requests search input');
+
+  // Filter by friend name across open + receipts
+  await page.locator('[data-requests-search]').fill('ada');
+  assert.equal(await page.locator('[data-requests-search-count]').textContent(), '2 of 6');
+  assert.equal(
+    await page.locator('[data-requests-section="open"] [data-request-search]:not([hidden])').count(),
+    1,
+  );
+  assert.equal(
+    await page.locator('[data-requests-section="receipts"] [data-request-search]:not([hidden])').count(),
+    1,
+  );
+  await assertDesignInvariants(page, 'requests-search-1440');
+  if (captureDir) {
+    await page.screenshot({ path: join(captureDir, 'requests-search-1440.png'), animations: 'disabled' });
+  }
+
+  // Mobile 390px and 320px captures with active search + stacked toolbar
+  await page.setViewportSize({ width: 390, height: 844 });
+  await assertDesignInvariants(page, 'requests-search-390');
+  if (captureDir) {
+    await page.screenshot({ path: join(captureDir, 'requests-search-390.png'), animations: 'disabled' });
+  }
+  await page.setViewportSize({ width: 320, height: 680 });
+  await assertDesignInvariants(page, 'requests-search-320');
+  if (captureDir) {
+    await page.screenshot({ path: join(captureDir, 'requests-search-320.png'), animations: 'disabled' });
+  }
+  await page.setViewportSize({ width: 1440, height: 900 });
+
+  // Filter by outcome ("no agreement" and "unavailable") hides empty open section
+  await page.locator('[data-requests-search]').fill('no agreement');
+  assert.equal(await page.locator('[data-requests-search-count]').textContent(), '1 of 6');
+  assert.equal(await page.locator('[data-requests-section="open"]').isVisible(), false);
+  assert.equal(await page.locator('[data-requests-section="receipts"]').isVisible(), true);
+
+  await page.locator('[data-requests-search]').fill('unavailable');
+  assert.equal(await page.locator('[data-requests-search-count]').textContent(), '1 of 6');
+
+  // Filter by proposal/receipt ID
+  await page.locator('[data-requests-search]').fill('bbbbbbbb');
+  assert.equal(await page.locator('[data-requests-search-count]').textContent(), '1 of 6');
+  await page.locator('[data-requests-search]').fill('rec-3');
+  assert.equal(await page.locator('[data-requests-search-count]').textContent(), '1 of 6');
+
+  // Tab scoping: Open tab with "agreed" shows 0 of 2 and tab-specific empty state
+  await page.locator('[data-requests-search]').fill('agreed');
+  assert.equal(await page.locator('[data-requests-search-count]').textContent(), '2 of 6');
+  await page.locator('[data-requests-filter="receipts"]').click();
+  assert.equal(await page.locator('[data-requests-search-count]').textContent(), '2 of 4');
+  await page.locator('[data-requests-filter="open"]').click();
+  assert.equal(await page.locator('[data-requests-search-count]').textContent(), '0 of 2');
+  assert.equal(
+    await page.locator('[data-requests-search-empty-text]').textContent(),
+    'No open requests match "agreed".',
+  );
+  await page.locator('[data-requests-filter="all"]').click();
+
+  // Zero-match empty state on All tab + Clear filter button
+  await page.locator('[data-requests-search]').fill('zzz_nomatch');
+  await page.locator('[data-requests-search-empty]:not([hidden])').waitFor();
+  assert.equal(await page.locator('[data-requests-search-count]').textContent(), '0 of 6');
+  assert.equal(
+    await page.locator('[data-requests-search-empty-text]').textContent(),
+    'No requests match "zzz_nomatch".',
+  );
+  assert.equal(await page.locator('[data-requests-section="open"]').isVisible(), false);
+  assert.equal(await page.locator('[data-requests-section="receipts"]').isVisible(), false);
+  await assertDesignInvariants(page, 'requests-search-empty-1440');
+  if (captureDir) {
+    await page.screenshot({
+      path: join(captureDir, 'requests-search-empty-1440.png'),
+      animations: 'disabled',
+    });
+  }
+  await page.locator('[data-clear-requests-search]').click();
+  assert.equal(await page.locator('[data-requests-search]').inputValue(), '');
+  assert.equal(await page.locator('[data-requests-search-count]').textContent(), '');
+  assert.equal(await page.evaluate(() => document.activeElement?.id ?? ''), 'requests-filter-input');
+  assert.equal(await page.locator('[data-requests-section="open"]').isVisible(), true);
+  assert.equal(await page.locator('[data-requests-section="receipts"]').isVisible(), true);
+
+  // Escape clears non-empty query
+  await page.locator('[data-requests-search]').fill('linus');
+  assert.equal(await page.locator('[data-requests-search-count]').textContent(), '2 of 6');
+  await page.keyboard.press('Escape');
+  assert.equal(await page.locator('[data-requests-search]').inputValue(), '');
+  assert.equal(await page.locator('[data-requests-search-count]').textContent(), '');
 
   assert.deepEqual(pageErrors, []);
 });
