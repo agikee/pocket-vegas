@@ -823,6 +823,10 @@ body:has(main.landing) .footer svg {
   max-width: 66ch;
 }
 
+.landing-security-foot {
+  margin-top: 20px;
+}
+
 /* Band 6: Quiet closing CTA band */
 .landing-close {
   background: var(--panel);

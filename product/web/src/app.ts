@@ -43,6 +43,7 @@ import {
   emailStep,
   policyPage,
   policyAvailable,
+  securityPage,
   desk,
   friendsPage,
   friendDetail,
@@ -443,7 +444,7 @@ async function render(focus = false): Promise<void> {
       view === 'password' ||
       (view === 'account' &&
         ['delete', 'deletion-email', 'deleted', 'expired'].includes(section ?? ''));
-    if (me && view !== 'terms' && !openingSignupLink && !accountAction) {
+    if (me && view !== 'terms' && view !== 'security' && !openingSignupLink && !accountAction) {
       const sameOwner = Boolean(state.me && state.me.id === me.id);
       const needsDecisions =
         !onboarding &&
@@ -469,6 +470,16 @@ async function render(focus = false): Promise<void> {
           },
         );
       }
+    } else if (me && (view === 'terms' || view === 'security') && state.me && state.me.id === me.id) {
+      next = {
+        ...next,
+        agents: state.agents,
+        friends: state.friends,
+        tags: state.tags,
+        meetings: state.meetings,
+        requests: state.requests,
+        receipts: state.receipts,
+      };
     }
     if (stamp !== generation) return;
     state = next;
@@ -531,6 +542,11 @@ async function render(focus = false): Promise<void> {
       });
       if (section === 'service') restoredFocus = $opt('policy-terms');
       if (section === 'privacy') restoredFocus = $opt('policy-privacy');
+    } else if (view === 'security') {
+      main.innerHTML = securityPage({ signedIn: Boolean(me) });
+      if (section && ['threat-model', 'isolation', 'receipt-contract', 'owner-control'].includes(section)) {
+        restoredFocus = $opt('security-' + section);
+      }
     } else if (!me) {
       if (view === 'agents' && id === 'link') {
         const linkHost = host || routeQuery().get('host') || undefined;
@@ -687,7 +703,7 @@ async function render(focus = false): Promise<void> {
       report(new Error('review_current_terms'), agreeInput.form);
     } else if (restoredFocus) {
       restoredFocus.focus();
-      if (view === 'terms' || home) restoredFocus.scrollIntoView({ block: 'start' });
+      if (view === 'terms' || view === 'security' || home) restoredFocus.scrollIntoView({ block: 'start' });
     }
     ensureCountdownTimer();
   } catch (e) {

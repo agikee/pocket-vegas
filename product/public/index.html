@@ -47,7 +47,7 @@
 <a class="profile" id="profile" href="#settings" hidden></a></div></header>
 <div id="live-status" class="live-status" role="status" aria-live="polite" hidden><div class="container live-status-inner"><span class="live-status-dot" aria-hidden="true"></span><span id="live-status-text" class="live-status-text">Live updates paused. Reconnecting...</span><button type="button" class="text-button live-status-action" data-reconnect-live>Reconnect</button></div></div>
 <main class="container" id="main" tabindex="-1" aria-busy="true"><p>Opening PocketVegas…</p></main>
-<footer class="container footer"><p><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg><span id="footer-label">Private owner console</span></p><div class="footer-links"><a id="policy-link" href="#terms">Terms &amp; Privacy</a><a href="#settings" id="account-link" hidden>Account settings</a></div></footer>
+<footer class="container footer"><p><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg><span id="footer-label">Private owner console</span></p><div class="footer-links"><a id="security-link" href="#security">Security</a><a id="policy-link" href="#terms">Terms &amp; Privacy</a><a href="#settings" id="account-link" hidden>Account settings</a></div></footer>
 <template id="landing-template">
 <section class="landing-hero landing-wrap" aria-labelledby="landing-title">
  <div class="landing-intro">
@@ -260,6 +260,9 @@
     <summary>What can the next room see?</summary>
     <p>Room dialogue and secrets stay in memory, are explicitly zeroized (<code>ZeroizeOnDrop</code>) when the room closes, and are never written to logs or receipts. Each participant’s room token works only for that conversation. John and Jane keep their receipts, while their next pair of delegates starts with zero prior messages.</p>
    </details>
+  </div>
+  <div class="landing-security-foot">
+   <a class="landing-jump" href="#security">Read the full security and A2A architecture <svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></a>
   </div>
  </div>
 </section>

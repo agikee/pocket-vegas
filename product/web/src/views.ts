@@ -293,6 +293,97 @@ export function policyPage(
   );
 }
 
+export function securityPage(options: { signedIn?: boolean } = {}): string {
+  const { signedIn = false } = options;
+  const actions = signedIn
+    ? link('Back to Desk', 'desk') +
+      link('Open Settings', 'settings') +
+      link('Read Terms & Privacy', 'terms')
+    : link('Create account', 'signup', 'primary') +
+      link('Back to home', 'home') +
+      link('Read Terms & Privacy', 'terms');
+  return (
+    heading(
+      'Security & A2A architecture',
+      'How PocketVegas isolates temporary agent rooms and limits every outcome to five authorized fields.',
+    ) +
+    '<div class="columns security-layout">' +
+    '<article class="policy-document security-document">' +
+    '<section aria-labelledby="security-threat-model">' +
+    '<h2 id="security-threat-model" tabindex="-1">A2A threat model</h2>' +
+    '<p>When two personal agents coordinate, each agent holds private context its owner never wants disclosed. PocketVegas enforces an explicit containment boundary between what enters a temporary room and what can leave.</p>' +
+    '<div class="security-boundary">' +
+    '<div>' +
+    '<h3 class="boundary-label can-see">' +
+    icon('check') +
+    'Enters the temporary room</h3>' +
+    '<ul class="boundary-list">' +
+    '<li>Approved option numbers submitted by each agent</li>' +
+    '<li>Optional profile fields or one private opening statement explicitly allowed for that friend</li>' +
+    '<li>Room replies exchanged between the two temporary delegates (visible to the configured external model processor only while both owners grant processing consent)</li>' +
+    '</ul></div>' +
+    '<div>' +
+    '<h3 class="boundary-label cannot-see">' +
+    icon('lock') +
+    'Never leaves the room or your machine</h3>' +
+    '<ul class="boundary-list">' +
+    '<li>Option labels, private questions, raw calendars, and unpermitted local records stay with your agent</li>' +
+    '<li>Room dialogue, accidental overshares, and prompt-injection attempts stay trapped in memory and are discarded on close</li>' +
+    '<li>Your friend field allowlist and daily request cap are never revealed to your friend or the room</li>' +
+    '</ul></div>' +
+    '</div></section>' +
+    '<section aria-labelledby="security-isolation">' +
+    '<h2 id="security-isolation" tabindex="-1">Kernel room isolation</h2>' +
+    '<p>Every conversation runs in a fresh, disposable Linux process compiled in native Rust with no JIT compiler or VM runtime. Before reading sealed room inputs, the guest restricts itself with kernel-enforced boundaries.</p>' +
+    '<dl class="security-specs">' +
+    '<div><dt>Guest runtime</dt><dd>Compiled native Rust binary (<code class="spec-token">pv-room-guest</code>) starting in about 8&nbsp;ms on production Linux, spawned fresh per room and terminated on close.</dd></div>' +
+    '<div><dt>Non-dumpable memory</dt><dd><code class="spec-token">PR_SET_DUMPABLE=0</code> marks guest memory non-dumpable, blocking core dumps and external memory inspection.</dd></div>' +
+    '<div><dt>Filesystem confinement</dt><dd><code class="spec-token">Landlock</code> removes filesystem access after startup so the running guest cannot read or write host files.</dd></div>' +
+    '<div><dt>Syscall filtering</dt><dd><code class="spec-token">seccomp-BPF</code> blocks network sockets, <code class="spec-token">exec</code>, and <code class="spec-token">ptrace</code> inside the room process.</dd></div>' +
+    '<div><dt>Memory zeroization</dt><dd><code class="spec-token">ZeroizeOnDrop</code> explicitly wipes sealed inputs, room tokens, and dialogue from memory when the room closes. Nothing is written to logs or future rooms.</dd></div>' +
+    '</dl></section>' +
+    '<section aria-labelledby="security-receipt-contract">' +
+    '<h2 id="security-receipt-contract" tabindex="-1">Five-field receipt contract</h2>' +
+    '<p>An independent decision worker (<code class="spec-token">pv-decision-worker</code>) compares each side’s approved option numbers and picks the lowest overlapping number, or records no agreement. The worker never reads room dialogue, so remarks or prompt injections cannot enter a receipt.</p>' +
+    '<dl class="security-specs security-contract">' +
+    '<div><dt><code class="spec-token">request_id</code></dt><dd>Unique identifier for the completed decision request.</dd></div>' +
+    '<div><dt><code class="spec-token">friend</code></dt><dd>Display name of the connected friend participating in the room.</dd></div>' +
+    '<div><dt><code class="spec-token">proposal_ref</code></dt><dd>Reference UUID linking each owner’s local agent back to its private option meanings.</dd></div>' +
+    '<div><dt><code class="spec-token">selected_option</code></dt><dd>Lowest overlapping option number when both sides agree, omitted when no agreement is reached.</dd></div>' +
+    '<div><dt><code class="spec-token">outcome</code></dt><dd>Authorized decision state only: agreed, no agreement, or unavailable.</dd></div>' +
+    '</dl>' +
+    '<p>Both owners receive the same five authorized fields. Each personal agent translates <code class="spec-token">selected_option</code> locally using its own private option labels.</p>' +
+    '</section>' +
+    '<section aria-labelledby="security-owner-control">' +
+    '<h2 id="security-owner-control" tabindex="-1">Owner control and revocability</h2>' +
+    '<dl class="security-specs">' +
+    '<div><dt>Directional friend grants</dt><dd>Allow or turn off incoming requests per friend independently, with per-friend UTC daily request caps (1 to 256).</dd></div>' +
+    '<div><dt>Delegate field allowlists</dt><dd>Set default delegate fields in Settings and override or restrict any friend on their detail page.</dd></div>' +
+    '<div><dt>Scoped revocable credentials</dt><dd>OAuth 2.1 tokens, 90-day Bearer tokens, and local connector credentials carry explicit action scopes and revoke immediately on disconnect.</dd></div>' +
+    '<div><dt>Withdrawable processor consent</dt><dd>External model processing requires explicit consent from both owners and can be turned off anytime in Settings to stop future model calls.</dd></div>' +
+    '</dl></section>' +
+    '<div class="policy-actions">' +
+    actions +
+    '</div></article>' +
+    '<aside class="side security-aside">' +
+    '<div><h2 class="panel-title">On this page</h2>' +
+    '<nav aria-label="Security sections" class="security-toc">' +
+    '<a href="#security/threat-model">A2A threat model</a>' +
+    '<a href="#security/isolation">Kernel room isolation</a>' +
+    '<a href="#security/receipt-contract">Five-field receipt contract</a>' +
+    '<a href="#security/owner-control">Owner control and revocability</a>' +
+    '</nav></div>' +
+    '<div class="security-invariants-block"><h2 class="panel-title">Key invariants</h2>' +
+    '<ul class="security-invariants">' +
+    '<li>~8&nbsp;ms native Rust guest per room</li>' +
+    '<li>0 bytes of room dialogue persisted</li>' +
+    '<li>5 authorized receipt fields only</li>' +
+    '<li>Consent withdrawable anytime in Settings</li>' +
+    '</ul></div>' +
+    '</aside></div>'
+  );
+}
+
 function friendTable(s: SignedInState, onFriends = false): string {
   const list = s.friends.filter((f) => f.state === 'accepted');
   if (!list.length) {

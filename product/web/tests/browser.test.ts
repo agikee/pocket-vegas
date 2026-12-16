@@ -3124,3 +3124,107 @@ test('closed Owner Console SSE stream auto-reconnects with backoff, visibility r
 
   assert.deepEqual(pageErrors, []);
 });
+
+test('#security A2A Trust & Architecture page works signed-out and signed-in with strict CSP and mobile invariants', async (t) => {
+  const stack = await startStack(t);
+  const browser = await launchBrowser(t);
+  const captureDir = process.env.PV_CAPTURE_SCREENSHOT_DIR || '';
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const page = await ctx.newPage();
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+
+  async function snapUnstitched(name: string, width: number, minHeight: number): Promise<void> {
+    if (!captureDir) return;
+    await page.setViewportSize({ width, height: minHeight });
+    await page.evaluate(() => window.scrollTo(0, 0));
+    const fullHeight = await page.evaluate(() => Math.ceil(document.documentElement.scrollHeight));
+    await page.setViewportSize({ width, height: Math.max(minHeight, fullHeight) });
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await page.screenshot({
+      path: join(captureDir, `${name}.png`),
+      fullPage: false,
+      animations: 'disabled',
+    });
+    await page.setViewportSize({ width, height: minHeight });
+  }
+
+  // 1. Signed-out visitor: landing #landing-privacy link -> #security
+  await page.goto(`${stack.origin}/`);
+  const landingSecurityLink = page.locator('#landing-privacy .landing-security-foot a[href="#security"]');
+  await landingSecurityLink.waitFor({ state: 'visible', timeout: 10000 });
+  await landingSecurityLink.click();
+
+  await page.getByRole('heading', { level: 1, name: 'Security & A2A architecture' }).waitFor({ timeout: 10000 });
+  assert.equal(await page.evaluate(() => location.hash), '#security');
+  assert.match(await page.title(), /^Security & A2A architecture/);
+
+  // Verify all 4 sections, 5-field contract, TOC, and signed-out actions.
+  for (const id of ['security-threat-model', 'security-isolation', 'security-receipt-contract', 'security-owner-control']) {
+    await page.locator(`#${id}`).waitFor({ state: 'visible' });
+  }
+  const contractFields = await page.locator('.security-contract dt .spec-token').allTextContents();
+  assert.deepEqual(contractFields, ['request_id', 'friend', 'proposal_ref', 'selected_option', 'outcome']);
+
+  const signedOutActions = await page.locator('.security-document .policy-actions a').allTextContents();
+  assert.deepEqual(signedOutActions, ['Create account', 'Back to home', 'Read Terms & Privacy']);
+
+  // Verify sub-anchor jump focuses target heading.
+  await page.locator('.security-toc a[href="#security/isolation"]').click();
+  await page.waitForFunction(() => document.activeElement?.id === 'security-isolation');
+
+  // Return to top of #security for invariants & screenshots.
+  await page.goto(`${stack.origin}/#security`);
+  await page.getByRole('heading', { level: 1, name: 'Security & A2A architecture' }).waitFor({ timeout: 10000 });
+
+  // Strict CSP, zero em-dashes, font size >= 13px, tap targets >= 44px, 0px horizontal overflow across 1440 / 390 / 320.
+  for (const [width, height] of [
+    [1440, 900],
+    [390, 844],
+    [320, 680],
+  ] as const) {
+    await page.setViewportSize({ width, height });
+    const metrics = await page.evaluate(() => {
+      const mainText = document.querySelector('main')?.textContent ?? '';
+      const hasEmDash = /[—–]/.test(mainText);
+      const inlineStyles = document.querySelectorAll('main [style], footer [style]').length;
+      const overflowPx = Math.max(0, document.documentElement.scrollWidth - window.innerWidth);
+      const minFontPx = Math.min(
+        ...Array.from(document.querySelectorAll<HTMLElement>('main p, main li, main dt, main dd, main a, main code, footer a'))
+          .filter((el) => el.offsetParent !== null)
+          .map((el) => parseFloat(getComputedStyle(el).fontSize)),
+      );
+      const minTapPx = Math.min(
+        ...Array.from(document.querySelectorAll<HTMLElement>('.security-toc a, .security-document .policy-actions a, .footer a'))
+          .filter((el) => el.offsetParent !== null)
+          .map((el) => el.getBoundingClientRect().height),
+      );
+      return { hasEmDash, inlineStyles, overflowPx, minFontPx, minTapPx };
+    });
+    assert.equal(metrics.hasEmDash, false, `em-dash found at ${width}px`);
+    assert.equal(metrics.inlineStyles, 0, `inline style found at ${width}px`);
+    assert.equal(metrics.overflowPx, 0, `horizontal overflow ${metrics.overflowPx}px at ${width}px`);
+    assert.ok(metrics.minFontPx >= 13, `font size ${metrics.minFontPx}px < 13px at ${width}px`);
+    assert.ok(metrics.minTapPx >= 43.5, `tap target ${metrics.minTapPx}px < 44px at ${width}px`);
+  }
+
+  await snapUnstitched('security-signed-out-1440', 1440, 900);
+  await snapUnstitched('security-390', 390, 844);
+  await snapUnstitched('security-320', 320, 680);
+
+  // 2. Signed-in owner: footer #security-link -> #security keeps topbar nav & shows signed-in actions.
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await register(page, stack.origin, 'Avery Quinn');
+  const footerSecurityLink = page.locator('#security-link');
+  await footerSecurityLink.waitFor({ state: 'visible' });
+  await footerSecurityLink.click();
+
+  await page.getByRole('heading', { level: 1, name: 'Security & A2A architecture' }).waitFor({ timeout: 10000 });
+  assert.equal(await page.locator('.nav').isVisible(), true);
+  assert.equal(await page.locator('#profile').isVisible(), true);
+  const signedInActions = await page.locator('.security-document .policy-actions a').allTextContents();
+  assert.deepEqual(signedInActions, ['Back to Desk', 'Open Settings', 'Read Terms & Privacy']);
+
+  await snapUnstitched('security-signed-in-1440', 1440, 900);
+  assert.deepEqual(pageErrors, []);
+});
