@@ -4296,3 +4296,490 @@ async fn doctor_readonly_status_preserves_verified_at_and_reports_readiness() {
     assert!(!human_out.contains('—'));
     assert!(human_out.contains("readiness"));
 }
+
+#[tokio::test]
+async fn cli_status_readonly_single_multi_agent_human_json_and_zero_db_writes() {
+    let env = TestEnv::start(55655).await;
+    let bin = env!("CARGO_BIN_EXE_pocketvegas");
+
+    let mut alice = OwnerHttp::new(&env.origin);
+    alice.signup("Status Alice", "status_alice").await;
+
+    let ag1 = alice
+        .call(
+            "POST",
+            "/agents",
+            Some(json!({
+                "name": "Alice Status Cursor",
+                "host": "cursor",
+                "scopes": ["friends", "requests", "receipts"]
+            })),
+        )
+        .await;
+    let ag2 = alice
+        .call(
+            "POST",
+            "/agents",
+            Some(json!({
+                "name": "Alice Status VSCode",
+                "host": "vscode",
+                "scopes": ["friends", "requests", "receipts"]
+            })),
+        )
+        .await;
+    let aid1 = ag1["id"].as_str().unwrap().to_string();
+    let aid2 = ag2["id"].as_str().unwrap().to_string();
+
+    let fake_home = env.dir.join("home-status");
+    let daemon_dir = env.dir.join("daemons-status");
+    fs::create_dir_all(&fake_home).unwrap();
+    fs::create_dir_all(&daemon_dir).unwrap();
+
+    let file1 = fake_home
+        .join(".config/pocketvegas/connections")
+        .join(&aid1)
+        .join("agent.json");
+    let file2 = fake_home
+        .join(".config/pocketvegas/connections")
+        .join(&aid2)
+        .join("agent.json");
+    link_device(
+        &env.origin,
+        ag1["pairingCode"].as_str().unwrap(),
+        &file1,
+        Some(&aid1),
+        Some("cursor"),
+    )
+    .await
+    .unwrap();
+    link_device(
+        &env.origin,
+        ag2["pairingCode"].as_str().unwrap(),
+        &file2,
+        Some(&aid2),
+        Some("vscode"),
+    )
+    .await
+    .unwrap();
+
+    let tok1 =
+        serde_json::from_str::<Value>(&fs::read_to_string(&file1).unwrap()).unwrap()["token"]
+            .as_str()
+            .unwrap()
+            .to_string();
+    let tok2 =
+        serde_json::from_str::<Value>(&fs::read_to_string(&file2).unwrap()).unwrap()["token"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+    // Install daemon unit for agent 1 only and configure local receiving markers for agent 1
+    let inst = tokio::process::Command::new(bin)
+        .args(["daemon", "install", file1.to_str().unwrap()])
+        .env("HOME", &fake_home)
+        .env("PV_DAEMON_DIR", &daemon_dir)
+        .env("PV_DAEMON_NO_SERVICE_MGR", "1")
+        .env_remove("PV_AGENT_FILE")
+        .output()
+        .await
+        .unwrap();
+    assert!(inst.status.success());
+
+    let mtg_dir1 = PathBuf::from(format!("{}.meetings", file1.display()));
+    fs::create_dir_all(&mtg_dir1).unwrap();
+    fs::write(mtg_dir1.join("receiving-chat.json"), b"{}").unwrap();
+    let rec_dir1 = file1.parent().unwrap().join("receiving");
+    fs::create_dir_all(&rec_dir1).unwrap();
+    fs::write(rec_dir1.join("friend-1.json"), b"{}").unwrap();
+
+    // 1. Multi-agent `pocketvegas status --json`
+    let st_json = tokio::process::Command::new(bin)
+        .args(["status", "--json"])
+        .env("HOME", &fake_home)
+        .env("PV_DAEMON_DIR", &daemon_dir)
+        .env("PV_DAEMON_NO_SERVICE_MGR", "1")
+        .env_remove("PV_AGENT_FILE")
+        .env_remove("XDG_CONFIG_HOME")
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        st_json.status.success(),
+        "status --json failed: {}",
+        String::from_utf8_lossy(&st_json.stderr)
+    );
+    let out_s = String::from_utf8_lossy(&st_json.stdout);
+    let err_s = String::from_utf8_lossy(&st_json.stderr);
+    assert!(!out_s.contains(&tok1));
+    assert!(!out_s.contains(&tok2));
+    assert!(!err_s.contains(&tok1));
+    assert!(!err_s.contains(&tok2));
+    assert!(!out_s.contains('—'));
+
+    let report: Value = serde_json::from_str(&out_s).unwrap();
+    assert_eq!(report["count"], 2);
+    let conns = report["connections"].as_array().unwrap();
+    assert_eq!(conns.len(), 2);
+
+    let c1 = conns.iter().find(|c| c["agentId"] == aid1).unwrap();
+    assert_eq!(c1["name"], "Alice Status Cursor");
+    assert_eq!(c1["handle"], "status_alice");
+    assert_eq!(c1["host"], "cursor");
+    assert_eq!(c1["connected"], true);
+    assert_eq!(c1["verified"], false);
+    assert!(c1["verifiedAt"].is_null());
+    assert_eq!(c1["receiving"]["configured"], true);
+    assert_eq!(c1["receiving"]["meetingsChat"], true);
+    assert_eq!(c1["receiving"]["friendChats"], 1);
+    assert_eq!(c1["daemon"]["installed"], true);
+    assert!(c1["nextAction"]["practice"]["title"].is_string());
+    assert!(c1["nextAction"]["friend"]["title"].is_string());
+
+    let c2 = conns.iter().find(|c| c["agentId"] == aid2).unwrap();
+    assert_eq!(c2["name"], "Alice Status VSCode");
+    assert_eq!(c2["host"], "vscode");
+    assert_eq!(c2["connected"], true);
+    assert_eq!(c2["verified"], false);
+    assert!(c2["verifiedAt"].is_null());
+    assert_eq!(c2["receiving"]["configured"], false);
+    assert_eq!(c2["receiving"]["meetingsChat"], false);
+    assert_eq!(c2["receiving"]["friendChats"], 0);
+    assert_eq!(c2["daemon"]["installed"], false);
+
+    // Confirm ZERO DB writes: verifiedAt must still be null for both agents!
+    let agents_after = alice.call("GET", "/agents", None).await;
+    for aid in [&aid1, &aid2] {
+        let a = agents_after
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["id"] == aid.as_str())
+            .unwrap();
+        assert!(
+            a["verifiedAt"].is_null(),
+            "pocketvegas status must not mutate verifiedAt for {aid}"
+        );
+    }
+
+    // 2. Multi-agent human `pocketvegas status`
+    let st_human = tokio::process::Command::new(bin)
+        .args(["status"])
+        .env("HOME", &fake_home)
+        .env("PV_DAEMON_DIR", &daemon_dir)
+        .env("PV_DAEMON_NO_SERVICE_MGR", "1")
+        .env_remove("PV_AGENT_FILE")
+        .env_remove("XDG_CONFIG_HOME")
+        .output()
+        .await
+        .unwrap();
+    assert!(st_human.status.success());
+    let human_s = String::from_utf8_lossy(&st_human.stdout);
+    assert!(human_s.contains("2 paired connections"));
+    assert!(human_s.contains("Alice Status Cursor"));
+    assert!(human_s.contains("Alice Status VSCode"));
+    assert!(human_s.contains("@status_alice"));
+    assert!(human_s.contains("connected (unverified)"));
+    assert!(human_s.contains("configured (meetings=yes, friend_chats=1)"));
+    assert!(human_s.contains("Practice:"));
+    assert!(human_s.contains("Friend:"));
+    assert!(!human_s.contains(&tok1));
+    assert!(!human_s.contains(&tok2));
+    assert!(!human_s.contains('—'));
+
+    // 3. Single-agent inspection by UUID and by explicit file path
+    let st_by_id = tokio::process::Command::new(bin)
+        .args(["status", "--json", &aid1])
+        .env("HOME", &fake_home)
+        .env("PV_DAEMON_DIR", &daemon_dir)
+        .env("PV_DAEMON_NO_SERVICE_MGR", "1")
+        .env_remove("PV_AGENT_FILE")
+        .env_remove("XDG_CONFIG_HOME")
+        .output()
+        .await
+        .unwrap();
+    assert!(st_by_id.status.success());
+    let by_id_json: Value = serde_json::from_slice(&st_by_id.stdout).unwrap();
+    assert_eq!(by_id_json["count"], 1);
+    assert_eq!(by_id_json["connections"][0]["agentId"], aid1);
+
+    let st_by_file = tokio::process::Command::new(bin)
+        .args(["status", "--json", file2.to_str().unwrap()])
+        .env("HOME", &fake_home)
+        .env("PV_DAEMON_DIR", &daemon_dir)
+        .env("PV_DAEMON_NO_SERVICE_MGR", "1")
+        .env_remove("PV_AGENT_FILE")
+        .env_remove("XDG_CONFIG_HOME")
+        .output()
+        .await
+        .unwrap();
+    assert!(st_by_file.status.success());
+    let by_file_json: Value = serde_json::from_slice(&st_by_file.stdout).unwrap();
+    assert_eq!(by_file_json["count"], 1);
+    assert_eq!(by_file_json["connections"][0]["agentId"], aid2);
+
+    // 4. Empty HOME returns clean empty state
+    let empty_home = env.dir.join("home-empty-status");
+    fs::create_dir_all(&empty_home).unwrap();
+    let st_empty = tokio::process::Command::new(bin)
+        .args(["status", "--json"])
+        .env("HOME", &empty_home)
+        .env_remove("PV_AGENT_FILE")
+        .env_remove("XDG_CONFIG_HOME")
+        .output()
+        .await
+        .unwrap();
+    assert!(st_empty.status.success());
+    let empty_json: Value = serde_json::from_slice(&st_empty.stdout).unwrap();
+    assert_eq!(empty_json["count"], 0);
+    assert_eq!(empty_json["connections"].as_array().unwrap().len(), 0);
+
+    // 5. Unknown flag and unknown agent ID fail cleanly
+    let bad_flag = tokio::process::Command::new(bin)
+        .args(["status", "--bogus"])
+        .env("HOME", &fake_home)
+        .output()
+        .await
+        .unwrap();
+    assert!(!bad_flag.status.success());
+    assert!(String::from_utf8_lossy(&bad_flag.stderr).contains("Unknown status flag: --bogus"));
+
+    let missing_id = tokio::process::Command::new(bin)
+        .args(["status", "00000000-0000-4000-8000-000000000000"])
+        .env("HOME", &fake_home)
+        .output()
+        .await
+        .unwrap();
+    assert!(!missing_id.status.success());
+    assert!(String::from_utf8_lossy(&missing_id.stderr).contains("No paired connection found"));
+}
+
+#[tokio::test]
+async fn cli_doctor_manifest_update_check_up_to_date_outdated_and_fail_open_offline() {
+    use std::sync::atomic::{AtomicU8, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let bin = env!("CARGO_BIN_EXE_pocketvegas");
+    let root = std::env::temp_dir().join(format!("pv-doc-manifest-{}", Uuid::new_v4()));
+    let fake_home = root.join("home");
+    let daemon_dir = root.join("daemons");
+    fs::create_dir_all(&fake_home).unwrap();
+    fs::create_dir_all(&daemon_dir).unwrap();
+
+    // Mode: 0 = up_to_date, 1 = update_available (9.9.9), 2 = slow timeout
+    let mode = Arc::new(AtomicU8::new(0));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let origin = format!("http://127.0.0.1:{port}");
+    let aid = "cccccccc-3333-4333-8333-333333333333";
+    let secret_tok = "secret_manifest_tok_333333333333333333333333";
+
+    let server_mode = Arc::clone(&mode);
+    let server_handle = tokio::spawn(async move {
+        let local_ver = env!("CARGO_PKG_VERSION");
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            let m = server_mode.load(Ordering::SeqCst);
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).await.unwrap_or(0);
+                if n == 0 {
+                    return;
+                }
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let path = req
+                    .lines()
+                    .next()
+                    .and_then(|l| l.split_whitespace().nth(1))
+                    .unwrap_or("/");
+                let (status, body) = match path {
+                    "/api/v1/health" => ("200 OK", json!({ "ok": true }).to_string()),
+                    "/api/v1/connector/status-readonly" => (
+                        "200 OK",
+                        json!({
+                            "id": "cccccccc-3333-4333-8333-333333333333",
+                            "name": "Manifest Agent",
+                            "host": "cursor",
+                            "handle": "manifest_owner",
+                            "connected": true,
+                            "verifiedAt": null
+                        })
+                        .to_string(),
+                    ),
+                    "/api/v1/connector/next-action/friend" => (
+                        "200 OK",
+                        json!({
+                            "title": "Ready",
+                            "detail": "Connected and ready",
+                            "ready": true
+                        })
+                        .to_string(),
+                    ),
+                    "/connect/manifest.json" => {
+                        if m == 2 {
+                            tokio::time::sleep(Duration::from_millis(1500)).await;
+                        }
+                        let ver = if m == 1 { "9.9.9" } else { local_ver };
+                        (
+                            "200 OK",
+                            json!({ "version": ver, "artifacts": {} }).to_string(),
+                        )
+                    }
+                    _ => ("404 Not Found", json!({ "error": "not_found" }).to_string()),
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+
+    let agent_file = fake_home
+        .join(".config/pocketvegas/connections")
+        .join(aid)
+        .join("agent.json");
+    fs::create_dir_all(agent_file.parent().unwrap()).unwrap();
+    fs::write(
+        &agent_file,
+        serde_json::to_vec(&json!({
+            "origin": origin,
+            "agentId": aid,
+            "token": secret_tok,
+            "host": "cursor",
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    fs::set_permissions(&agent_file, fs::Permissions::from_mode(0o600)).unwrap();
+
+    // 1. up_to_date
+    let d1 = tokio::process::Command::new(bin)
+        .args(["doctor", "--json"])
+        .env("HOME", &fake_home)
+        .env("PV_DAEMON_DIR", &daemon_dir)
+        .env("PV_DAEMON_NO_SERVICE_MGR", "1")
+        .env_remove("PV_AGENT_FILE")
+        .output()
+        .await
+        .unwrap();
+    assert!(d1.status.success());
+    let d1_out = String::from_utf8_lossy(&d1.stdout);
+    assert!(!d1_out.contains(secret_tok));
+    let d1_json: Value = serde_json::from_str(&d1_out).unwrap();
+    assert_eq!(d1_json["ok"], true);
+    assert_eq!(d1_json["updateCheck"]["status"], "up_to_date");
+    let cv1 = d1_json["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "connector_version")
+        .unwrap();
+    assert_eq!(cv1["status"], "ok");
+    assert!(cv1["detail"].as_str().unwrap().contains("up_to_date"));
+
+    // 2. update_available (non-blocking warn)
+    mode.store(1, Ordering::SeqCst);
+    let d2 = tokio::process::Command::new(bin)
+        .args(["doctor", "--json"])
+        .env("HOME", &fake_home)
+        .env("PV_DAEMON_DIR", &daemon_dir)
+        .env("PV_DAEMON_NO_SERVICE_MGR", "1")
+        .env_remove("PV_AGENT_FILE")
+        .output()
+        .await
+        .unwrap();
+    assert!(d2.status.success());
+    let d2_out = String::from_utf8_lossy(&d2.stdout);
+    assert!(!d2_out.contains(secret_tok));
+    let d2_json: Value = serde_json::from_str(&d2_out).unwrap();
+    assert_eq!(d2_json["ok"], true);
+    assert_eq!(d2_json["updateCheck"]["status"], "update_available");
+    assert_eq!(d2_json["updateCheck"]["serverVersion"], "9.9.9");
+    let cv2 = d2_json["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "connector_version")
+        .unwrap();
+    assert_eq!(cv2["status"], "warn");
+    assert!(cv2["detail"].as_str().unwrap().contains("update_available"));
+    assert!(cv2["fix"].as_str().unwrap().contains("pocketvegas update"));
+
+    // 3. Slow manifest times out quickly and fails open (non-blocking warn)
+    mode.store(2, Ordering::SeqCst);
+    let started = std::time::Instant::now();
+    let d3 = tokio::process::Command::new(bin)
+        .args(["doctor", "--json"])
+        .env("HOME", &fake_home)
+        .env("PV_DAEMON_DIR", &daemon_dir)
+        .env("PV_DAEMON_NO_SERVICE_MGR", "1")
+        .env("PV_MANIFEST_TIMEOUT_MS", "200")
+        .env_remove("PV_AGENT_FILE")
+        .output()
+        .await
+        .unwrap();
+    assert!(d3.status.success());
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "manifest check should time out quickly, took {:?}",
+        started.elapsed()
+    );
+    let d3_json: Value = serde_json::from_slice(&d3.stdout).unwrap();
+    assert_eq!(d3_json["ok"], true);
+    assert_eq!(d3_json["updateCheck"]["status"], "unavailable");
+    let cv3 = d3_json["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "connector_version")
+        .unwrap();
+    assert_eq!(cv3["status"], "warn");
+
+    // 4. Completely offline origin: connector_version still fails open (warn, never fail)
+    server_handle.abort();
+    let closed_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let dead_port = closed_listener.local_addr().unwrap().port();
+    drop(closed_listener);
+    fs::write(
+        &agent_file,
+        serde_json::to_vec(&json!({
+            "origin": format!("http://127.0.0.1:{dead_port}"),
+            "agentId": aid,
+            "token": secret_tok,
+            "host": "cursor",
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    fs::set_permissions(&agent_file, fs::Permissions::from_mode(0o600)).unwrap();
+
+    let d4 = tokio::process::Command::new(bin)
+        .args(["doctor", "--json"])
+        .env("HOME", &fake_home)
+        .env("PV_DAEMON_DIR", &daemon_dir)
+        .env("PV_DAEMON_NO_SERVICE_MGR", "1")
+        .env("PV_MANIFEST_TIMEOUT_MS", "200")
+        .env_remove("PV_AGENT_FILE")
+        .output()
+        .await
+        .unwrap();
+    assert!(!d4.status.success());
+    let d4_out = String::from_utf8_lossy(&d4.stdout);
+    assert!(!d4_out.contains(secret_tok));
+    assert!(!d4_out.contains('—'));
+    let d4_json: Value = serde_json::from_str(&d4_out).unwrap();
+    assert_eq!(d4_json["updateCheck"]["status"], "unavailable");
+    let cv4 = d4_json["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "connector_version")
+        .unwrap();
+    assert_eq!(cv4["status"], "warn");
+
+    let _ = fs::remove_dir_all(&root);
+}

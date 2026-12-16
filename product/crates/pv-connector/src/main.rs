@@ -20,6 +20,7 @@ use pv_connector::setup::{
     format_connection_list, format_unlink_report, list_paired_connections,
     multiple_connections_error, print_mcp_config, setup_with_options, unlink_connection,
 };
+use pv_connector::status::{format_status_report, run_status};
 use pv_connector::updater::run_update;
 use pv_connector::wizards::{run_init_calendar, run_init_google_calendar, run_init_profile};
 use serde_json::Value;
@@ -248,6 +249,7 @@ async fn run() -> Result<()> {
                    print-config HOST AGENT_ID           Print standard MCP JSON config for a paired local agent\n\
                    pair ORIGIN                          Pair a standalone credential file\n\
                    list [--json]                        List paired local agent connections (non-secret metadata only)\n\
+                   status [--json] [AGENT_ID_OR_FILE]   Show read-only status, daemon state, and readiness for paired agents\n\
                    unlink [AGENT_ID_OR_FILE] [--dry-run] [--keep-host-config] [--json]\n\
                                                         Remove a paired local connection, daemon, and host MCP registration\n\
                    next-action [--json] [practice|friend] [AGENT_FILE]\n\
@@ -304,6 +306,30 @@ async fn run() -> Result<()> {
                 println!("{}", serde_json::to_string_pretty(&items)?);
             } else {
                 println!("{}", format_connection_list(&items));
+            }
+            return Ok(());
+        }
+        "status" => {
+            let mut as_json = false;
+            let mut target: Option<&str> = None;
+            for arg in args {
+                if arg == "--json" {
+                    as_json = true;
+                } else if arg.starts_with('-') {
+                    return Err(ConnError::new(format!(
+                        "Unknown status flag: {arg}. Use status [--json] [AGENT_ID_OR_FILE]"
+                    )));
+                } else if target.is_none() {
+                    target = Some(arg.as_str());
+                } else {
+                    return Err(ConnError::new("Use status [--json] [AGENT_ID_OR_FILE]"));
+                }
+            }
+            let report = run_status(target).await?;
+            if as_json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                println!("{}", format_status_report(&report));
             }
             return Ok(());
         }

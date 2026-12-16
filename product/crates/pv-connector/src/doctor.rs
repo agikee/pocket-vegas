@@ -196,6 +196,113 @@ fn host_registration_summary() -> Vec<&'static str> {
     host_registration_summary_for_home(&home)
 }
 
+fn manifest_check_timeout() -> Duration {
+    std::env::var("PV_MANIFEST_TIMEOUT_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .map(|ms| Duration::from_millis(ms.clamp(50, 10_000)))
+        .unwrap_or_else(|| Duration::from_millis(2_500))
+}
+
+async fn check_manifest_version(origin: &str, local_version: &str) -> (CheckItem, Value) {
+    let manifest_http = Client::builder()
+        .timeout(manifest_check_timeout())
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap_or_else(|_| Client::new());
+
+    match manifest_http
+        .get(format!("{origin}/connect/manifest.json"))
+        .send()
+        .await
+    {
+        Ok(resp) if resp.status().is_success() => match resp.json::<Value>().await {
+            Ok(m) => {
+                if let Some(srv_ver) = m
+                    .get("version")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                {
+                    if srv_ver == local_version {
+                        let check = CheckItem::ok(
+                            "connector_version",
+                            format!(
+                                "up_to_date: Connector v{local_version} matches server v{srv_ver}"
+                            ),
+                        );
+                        let meta = json!({
+                            "status": "up_to_date",
+                            "localVersion": local_version,
+                            "serverVersion": srv_ver,
+                        });
+                        (check, meta)
+                    } else {
+                        let check = CheckItem::warn(
+                            "connector_version",
+                            format!(
+                                "update_available: Local v{local_version} differs from server v{srv_ver}"
+                            ),
+                            "Run `pocketvegas update` to download and verify the latest binary."
+                                .to_string(),
+                        );
+                        let meta = json!({
+                            "status": "update_available",
+                            "localVersion": local_version,
+                            "serverVersion": srv_ver,
+                        });
+                        (check, meta)
+                    }
+                } else {
+                    let check = CheckItem::warn(
+                        "connector_version",
+                        format!(
+                            "unavailable: Connector v{local_version} (manifest missing version field)"
+                        ),
+                        "Verify /connect/manifest.json on your PocketVegas origin.".to_string(),
+                    );
+                    let meta = json!({
+                        "status": "unavailable",
+                        "localVersion": local_version,
+                        "serverVersion": null,
+                    });
+                    (check, meta)
+                }
+            }
+            Err(_) => {
+                let check = CheckItem::warn(
+                    "connector_version",
+                    format!(
+                        "unavailable: Connector v{local_version} (invalid /connect/manifest.json response)"
+                    ),
+                    "Verify /connect/manifest.json on your PocketVegas origin.".to_string(),
+                );
+                let meta = json!({
+                    "status": "unavailable",
+                    "localVersion": local_version,
+                    "serverVersion": null,
+                });
+                (check, meta)
+            }
+        },
+        _ => {
+            let check = CheckItem::warn(
+                "connector_version",
+                format!(
+                    "unavailable: Connector v{local_version} (server manifest unreachable; failed open)"
+                ),
+                "Check connectivity or verify /connect/manifest.json on your PocketVegas origin."
+                    .to_string(),
+            );
+            let meta = json!({
+                "status": "unavailable",
+                "localVersion": local_version,
+                "serverVersion": null,
+            });
+            (check, meta)
+        }
+    }
+}
+
 pub async fn run_doctor(agent_file: &Path) -> Result<Value> {
     run_doctor_with_discovered(agent_file, &[]).await
 }
@@ -205,6 +312,7 @@ pub async fn run_doctor_with_discovered(
     discovered: &[PathBuf],
 ) -> Result<Value> {
     let mut checks: Vec<CheckItem> = Vec::new();
+    let mut update_check: Option<Value> = None;
     let local_version = env!("CARGO_PKG_VERSION");
 
     if discovered.len() > 1 {
@@ -332,41 +440,9 @@ pub async fn run_doctor_with_discovered(
             }
         }
 
-        match http
-            .get(format!("{}/connect/manifest.json", c.origin))
-            .send()
-            .await
-        {
-            Ok(resp) if resp.status().is_success() => {
-                if let Ok(m) = resp.json::<Value>().await {
-                    let srv_ver = m
-                        .get("version")
-                        .and_then(Value::as_str)
-                        .unwrap_or(local_version);
-                    if srv_ver == local_version {
-                        checks.push(CheckItem::ok(
-                            "connector_version",
-                            format!("Connector v{local_version} matches server v{srv_ver}"),
-                        ));
-                    } else {
-                        checks.push(CheckItem::warn(
-                            "connector_version",
-                            format!("Local v{local_version} differs from server v{srv_ver}"),
-                            "Run `pocketvegas update` to download and verify the latest binary."
-                                .to_string(),
-                        ));
-                    }
-                }
-            }
-            _ => {
-                checks.push(CheckItem::warn(
-                    "connector_version",
-                    format!("Connector v{local_version} (server manifest unavailable)"),
-                    "Verify /connect/manifest.json is served on your PocketVegas origin."
-                        .to_string(),
-                ));
-            }
-        }
+        let (ver_check, ver_meta) = check_manifest_version(&c.origin, local_version).await;
+        checks.push(ver_check);
+        update_check = Some(ver_meta);
 
         match agent_api(agent_file) {
             Ok(api) => {
@@ -634,6 +710,9 @@ pub async fn run_doctor_with_discovered(
                     .collect(),
             ),
         );
+    }
+    if let Some(uc) = update_check {
+        report.insert("updateCheck".into(), uc);
     }
     report.insert(
         "checks".into(),

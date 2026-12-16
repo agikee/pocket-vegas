@@ -19,5 +19,6 @@ pub mod profile;
 pub mod protected_chat;
 pub mod setup;
 pub mod shared_choice;
+pub mod status;
 pub mod updater;
 pub mod wizards;
