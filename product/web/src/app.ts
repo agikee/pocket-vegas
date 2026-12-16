@@ -2737,6 +2737,12 @@ async function refreshAgentsLive(): Promise<boolean | undefined> {
         curPair.replaceWith(nextPair);
         ensureCountdownTimer();
       }
+    } else if (view === 'friend' && id) {
+      const template = document.createElement('template');
+      template.innerHTML = friendDetail(signed, id);
+      const reverse = document.querySelector<HTMLElement>('[data-reverse-grant]');
+      const freshRev = template.content.querySelector<HTMLElement>('[data-reverse-grant]');
+      if (reverse && freshRev) reverse.replaceWith(freshRev);
     }
     if (newlyVerified) {
       announce('Connection verified for ' + newlyVerified.name + '.');

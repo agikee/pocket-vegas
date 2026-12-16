@@ -822,6 +822,44 @@ function profileEditor(s: SignedInState, friend: Friend): string {
   );
 }
 
+export function friendPromptStarter(s: SignedInState, f: Friend): string {
+  if (s.notice.mode === 'onboarding' || !f.incoming.invite) return '';
+  const eligible = s.agents.filter(
+    (a) =>
+      a.state === 'linked' &&
+      Boolean(a.verifiedAt) &&
+      agentHostCapabilities(a.host).practice &&
+      a.scopes.includes('requests') &&
+      a.scopes.includes('receipts'),
+  );
+  const agent =
+    eligible.find((a) => {
+      const caps = agentHostCapabilities(a.host);
+      return !caps.hosted && caps.nativeChat;
+    }) ??
+    eligible.find((a) => !agentHostCapabilities(a.host).hosted) ??
+    eligible[0];
+  if (!agent) return '';
+  const caps = agentHostCapabilities(agent.host);
+  const target = f.peer.handle ? '@' + f.peer.handle : f.peer.name;
+  const localMeeting = !caps.hosted && f.canRouteMeeting === true;
+  const caption = caps.hosted
+    ? 'Ask ' + agent.name + ' to start a numbered decision over HTTPS:'
+    : localMeeting
+      ? 'Ask ' + agent.name + ' in chat to coordinate with ' + f.peer.name + ':'
+      : 'Ask ' + agent.name + ' in chat to start a numbered decision with ' + f.peer.name + ':';
+  const promptText = localMeeting
+    ? 'Find a time for dinner with ' + target + ' tomorrow.'
+    : 'Start a PocketVegas decision with ' + target + ' to pick between 3 dinner spots.';
+  return (
+    '<div class="friend-prompt-starter"><p class="note friend-prompt-note">' +
+    h(caption) +
+    '</p><div class="prompt-line"><span id="friend-start-prompt" tabindex="-1">' +
+    h(promptText) +
+    '</span><button type="button" class="secondary" data-copy-setup="friend-start-prompt">Copy prompt</button></div></div>'
+  );
+}
+
 export function friendDetail(s: SignedInState, id: string | undefined): string {
   const f = s.friends.find((x) => x.id === id && x.state === 'accepted');
   if (!f) {
@@ -872,7 +910,9 @@ export function friendDetail(s: SignedInState, id: string | undefined): string {
     (f.incoming.invite ? 'yes' : '') +
     '"><i aria-hidden="true"></i>' +
     (f.incoming.invite ? 'Allowed' : 'Off') +
-    '</p></section></div>' +
+    '</p>' +
+    friendPromptStarter(s, f) +
+    '</section></div>' +
     (unavailable ? '' : profileEditor(s, f))
   );
 }

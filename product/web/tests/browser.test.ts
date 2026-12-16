@@ -6,7 +6,7 @@ import test from 'node:test';
 import type { Page } from 'playwright';
 import { pairingBody } from '../src/onboarding.ts';
 import { formatReceiptText } from '../src/requests.ts';
-import { agentsPage } from '../src/views.ts';
+import { agentsPage, friendPromptStarter } from '../src/views.ts';
 import { binPath, issueSignupInvite, launchBrowser, linkConnectorDevice, spawnPocketVegas, startStack } from './harness.ts';
 
 async function assertDesignInvariants(page: Page, label: string, scope = 'main'): Promise<void> {
@@ -2758,4 +2758,272 @@ test('formatReceiptText formats 5-field receipts cleanly with zero em-dashes', (
     ].join('\n'),
   );
   assert.equal(/[—–]/.test(noAgreement), false);
+});
+
+test('friendPromptStarter selects host-aware wording and hides cleanly on ineligible states', () => {
+  const baseState = {
+    notice: {
+      mode: 'full' as const,
+      version: 'v1',
+      termsVersion: 'v1',
+      privacyVersion: 'v1',
+      termsText: 'Terms',
+      text: 'Notice',
+      privacyParagraphs: ['Privacy'],
+    },
+    me: {
+      id: 'me-1',
+      name: 'Taylor Brooks',
+      email: 'taylor@example.com',
+      handle: 'taylor_b',
+      handleClaimed: true,
+      shareCode: 'CODE1234',
+      consent: { allowed: true, version: 'v1', revision: 1 },
+    },
+    friends: [],
+    agents: [],
+    requests: [],
+    meetings: [],
+    receipts: [],
+  } as Parameters<typeof friendPromptStarter>[0];
+
+  const allowedFriend = {
+    id: 'f-1',
+    state: 'accepted' as const,
+    direction: 'received' as const,
+    revision: 1,
+    peer: { name: 'Ada Lovelace', handle: 'ada_lovelace' },
+    outgoing: { invite: true, revision: 1 },
+    incoming: { invite: true, revision: 1 },
+    canRouteMeeting: true,
+  };
+
+  // Hidden when no agents or unverified/unscoped agents
+  assert.equal(friendPromptStarter(baseState, allowedFriend), '');
+  assert.equal(
+    friendPromptStarter(
+      {
+        ...baseState,
+        agents: [
+          {
+            id: 'a-1',
+            name: 'Codex',
+            host: 'codex',
+            state: 'linked',
+            verifiedAt: null,
+            scopes: ['requests', 'receipts'],
+            accessFields: [],
+            revision: 1,
+          },
+        ],
+      },
+      allowedFriend,
+    ),
+    '',
+  );
+
+  // Hidden in onboarding mode or when incoming.invite is false
+  const verifiedCodex = {
+    id: 'a-local',
+    name: 'Codex',
+    host: 'codex',
+    state: 'linked' as const,
+    verifiedAt: '2026-12-16T00:00:00Z',
+    scopes: ['requests', 'receipts'],
+    accessFields: [],
+    revision: 1,
+  };
+  const verifiedRemote = {
+    id: 'a-remote',
+    name: 'Claude Remote',
+    host: 'remote-mcp',
+    state: 'linked' as const,
+    verifiedAt: '2026-12-16T00:00:00Z',
+    scopes: ['requests', 'receipts'],
+    accessFields: [],
+    revision: 1,
+  };
+  assert.equal(
+    friendPromptStarter(
+      { ...baseState, notice: { ...baseState.notice, mode: 'onboarding' }, agents: [verifiedCodex] },
+      allowedFriend,
+    ),
+    '',
+  );
+  assert.equal(
+    friendPromptStarter(
+      { ...baseState, agents: [verifiedCodex] },
+      { ...allowedFriend, incoming: { invite: false, revision: 1 } },
+    ),
+    '',
+  );
+
+  // Local native-chat preferred over remote MCP; meeting-routable prompt
+  const localMeetingHtml = friendPromptStarter(
+    { ...baseState, agents: [verifiedRemote, verifiedCodex] },
+    allowedFriend,
+  );
+  assert.match(localMeetingHtml, /Ask Codex in chat to coordinate with Ada Lovelace:/);
+  assert.match(localMeetingHtml, /Find a time for dinner with @ada_lovelace tomorrow\./);
+  assert.equal(/[—–]/.test(localMeetingHtml), false);
+
+  // Local connector without meeting routing -> numbered decision prompt
+  const localNumberedHtml = friendPromptStarter(
+    { ...baseState, agents: [verifiedCodex] },
+    { ...allowedFriend, canRouteMeeting: false },
+  );
+  assert.match(localNumberedHtml, /Ask Codex in chat to start a numbered decision with Ada Lovelace:/);
+  assert.match(
+    localNumberedHtml,
+    /Start a PocketVegas decision with @ada_lovelace to pick between 3 dinner spots\./,
+  );
+
+  // Remote MCP host -> HTTPS numbered decision prompt; peer name fallback when handle missing
+  const remoteHtml = friendPromptStarter(
+    { ...baseState, agents: [verifiedRemote] },
+    { ...allowedFriend, peer: { name: 'Ada Lovelace', handle: '' } },
+  );
+  assert.match(remoteHtml, /Ask Claude Remote to start a numbered decision over HTTPS:/);
+  assert.match(
+    remoteHtml,
+    /Start a PocketVegas decision with Ada Lovelace to pick between 3 dinner spots\./,
+  );
+});
+
+test('#friend/:id shows 1-click decision prompt starter when allowed and hides when off', async (t) => {
+  const stack = await startStack(t);
+  const browser = await launchBrowser(t);
+  const captureDir = process.env.PV_CAPTURE_SCREENSHOT_DIR || '';
+  const ctx = await browser.newContext({
+    viewport: { width: 1440, height: 900 },
+    permissions: ['clipboard-read', 'clipboard-write'],
+  });
+  const page = await ctx.newPage();
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+
+  async function snap(name: string): Promise<void> {
+    if (!captureDir) return;
+    const orig = page.viewportSize();
+    const fullHeight = await page.evaluate(() => {
+      document.documentElement.style.scrollBehavior = 'auto';
+      window.scrollTo(0, 0);
+      return Math.ceil(document.documentElement.scrollHeight);
+    });
+    if (orig && fullHeight > orig.height) {
+      await page.setViewportSize({ width: orig.width, height: fullHeight });
+    }
+    await page.screenshot({
+      path: join(captureDir, `${name}.png`),
+      fullPage: true,
+      animations: 'disabled',
+    });
+    if (orig) await page.setViewportSize(orig);
+  }
+
+  await register(page, stack.origin, 'Morgan Chase');
+
+  const allowedFriendId = 'aaaa1111-1111-4111-8111-111111111111';
+  const offFriendId = 'bbbb2222-2222-4222-8222-222222222222';
+  await page.route('**/api/v1/agents', (route) => {
+    if (route.request().method() !== 'GET') return route.continue();
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify([
+        {
+          id: 'agent-local-1',
+          name: 'Codex',
+          host: 'codex',
+          state: 'linked',
+          verifiedAt: '2026-12-16T10:00:00Z',
+          scopes: ['friends', 'requests', 'receipts'],
+          accessFields: [],
+          revision: 1,
+          sourceReady: true,
+          isolationVerified: true,
+        },
+      ]),
+    });
+  });
+  await page.route('**/api/v1/friends', (route) => {
+    if (route.request().method() !== 'GET') return route.continue();
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify([
+        {
+          id: allowedFriendId,
+          state: 'accepted',
+          direction: 'received',
+          peer: { name: 'Ada Lovelace', handle: 'ada_lovelace' },
+          outgoing: { invite: true, revision: 1 },
+          incoming: { invite: true },
+          canRouteMeeting: true,
+        },
+        {
+          id: offFriendId,
+          state: 'accepted',
+          direction: 'sent',
+          peer: { name: 'Grace Hopper', handle: 'grace_hopper' },
+          outgoing: { invite: true, revision: 1 },
+          incoming: { invite: false },
+          canRouteMeeting: false,
+        },
+      ]),
+    });
+  });
+  await page.route('**/api/v1/friends/*/profile', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        fields: ['dining_preferences', 'cuisine', 'budget'],
+        dailyLimit: 24,
+        revision: 1,
+        inheritsDefault: true,
+      }),
+    }),
+  );
+
+  // 1. Allowed friend -> prompt starter visible on 390px and 320px resting state
+  await page.goto(`${stack.origin}/#friend/${allowedFriendId}`);
+  await page.getByRole('heading', { name: 'Ada Lovelace', exact: true }).waitFor({ timeout: 10000 });
+  const starter = page.locator('[data-reverse-grant] .friend-prompt-starter');
+  assert.equal(await starter.isVisible(), true);
+  assert.equal(
+    await page.locator('#friend-start-prompt').textContent(),
+    'Find a time for dinner with @ada_lovelace tomorrow.',
+  );
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await assertDesignInvariants(page, 'friend-prompt-390');
+  await snap('friend-prompt-390');
+
+  await page.setViewportSize({ width: 320, height: 680 });
+  await assertDesignInvariants(page, 'friend-prompt-320');
+  await snap('friend-prompt-320');
+
+  // 2. Desktop 1440px click Copy prompt -> Copied ✓ + clipboard + floating toast
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const copyBtn = page.locator('button[data-copy-setup="friend-start-prompt"]');
+  await copyBtn.click();
+  await page.locator('button[data-copy-setup="friend-start-prompt"][data-copied="true"]').waitFor({ timeout: 5000 });
+  assert.equal(await copyBtn.textContent(), 'Copied ✓');
+  assert.equal(
+    await page.evaluate(() => navigator.clipboard.readText()),
+    'Find a time for dinner with @ada_lovelace tomorrow.',
+  );
+  await page.getByText('Copied to clipboard.').waitFor({ timeout: 5000 });
+  await assertDesignInvariants(page, 'friend-prompt-1440');
+  await snap('friend-prompt-1440');
+
+  // 3. Friend with incoming.invite = false -> starter stays cleanly hidden
+  await page.goto(`${stack.origin}/#friend/${offFriendId}`);
+  await page.getByRole('heading', { name: 'Grace Hopper', exact: true }).waitFor({ timeout: 10000 });
+  assert.equal(await page.locator('.friend-prompt-starter').count(), 0);
+  await assertDesignInvariants(page, 'friend-prompt-off-1440');
+  await snap('friend-prompt-off-1440');
+
+  assert.deepEqual(pageErrors, []);
 });

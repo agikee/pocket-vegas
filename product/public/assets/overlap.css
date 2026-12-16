@@ -2282,6 +2282,23 @@ td {
   margin-top: 16px;
 }
 
+.friend-prompt-starter {
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--rule);
+}
+
+.friend-prompt-starter .prompt-line {
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 8px;
+  background: rgba(11, 16, 18, 0.56);
+  margin-top: 10px;
+  padding: 10px 12px;
+  font-size: var(--text-ui);
+  line-height: 1.45;
+  color: var(--text);
+}
+
 .direction .checkline {
   margin-top: 12px;
 }
@@ -4467,6 +4484,10 @@ dialog[open] {
   .desk-handle-cue {
     border-left: 0;
     padding-left: 0;
+  }
+
+  .friend-prompt-starter .prompt-line .secondary {
+    width: 100%;
   }
 }
 
