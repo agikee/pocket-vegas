@@ -3027,3 +3027,100 @@ test('#friend/:id shows 1-click decision prompt starter when allowed and hides w
 
   assert.deepEqual(pageErrors, []);
 });
+
+test('closed Owner Console SSE stream auto-reconnects with backoff, visibility recovery, and zero post-signout leaks', async (t) => {
+  const stack = await startStack(t);
+  const browser = await launchBrowser(t);
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const page = await ctx.newPage();
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+
+  await register(page, stack.origin, 'Devon Brooks');
+
+  // Part A: SSE opens, then drops with HTTP 503 (EventSource.CLOSED) twice -> live-status banner ->
+  // automatic bounded backoff recovery to live SSE without clicking Reconnect.
+  let phase: 'backoff' | 'visibility-and-logout' = 'backoff';
+  let eventReqCount = 0;
+  let phaseBReqCount = 0;
+  await page.route('**/api/v1/events', (route) => {
+    eventReqCount += 1;
+    if (phase === 'backoff') {
+      if (eventReqCount === 1) {
+        return route.fulfill({
+          status: 200,
+          headers: { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' },
+          body: 'retry: 100\n: connected\n\n',
+        });
+      }
+      if (eventReqCount === 2 || eventReqCount === 3) {
+        return route.fulfill({
+          status: 503,
+          contentType: 'application/json',
+          body: JSON.stringify({ error: 'service_unavailable' }),
+        });
+      }
+      return route.continue();
+    }
+    phaseBReqCount += 1;
+    return route.fulfill({
+      status: 503,
+      contentType: 'application/json',
+      body: JSON.stringify({ error: 'service_unavailable' }),
+    });
+  });
+
+  // Reload onto #desk so the route handler controls /api/v1/events from request #1.
+  await page.goto(`${stack.origin}/#desk`);
+  await page.reload();
+  await page.getByRole('heading', { name: /Devon’s desk/ }).waitFor({ timeout: 10000 });
+
+  const liveStatus = page.locator('#live-status');
+  await liveStatus.waitFor({ state: 'visible', timeout: 8000 });
+  assert.equal(await page.locator('#live-status-text').textContent(), 'Live updates paused. Reconnecting...');
+
+  // Wait for automatic recovery via bounded backoff (no manual click on Reconnect).
+  await liveStatus.waitFor({ state: 'hidden', timeout: 12000 });
+  await page.getByText('Back online.').waitFor({ timeout: 5000 });
+  assert.ok(eventReqCount >= 4, `expected at least 4 /api/v1/events attempts across 503 + recovery, got ${eventReqCount}`);
+
+  // Part B: Visibility recovery triggers immediate debounced reconnect, and sign-out cancels pending timers.
+  phase = 'visibility-and-logout';
+  phaseBReqCount = 0;
+  await page.goto(`${stack.origin}/#settings`);
+  await page.reload();
+  await page.locator('button[data-logout]').waitFor({ state: 'visible', timeout: 10000 });
+
+  // Wait for initial SSE 503 to close and schedule backoff.
+  await page.waitForFunction(() => true);
+  const waitForCount = async (target: number, timeoutMs: number): Promise<void> => {
+    const deadline = Date.now() + timeoutMs;
+    while (phaseBReqCount < target && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 50));
+    }
+  };
+  await waitForCount(1, 5000);
+  assert.equal(phaseBReqCount, 1, 'initial post-reload SSE attempt should fire once');
+
+  // Dispatch visibilitychange while disconnected -> immediate reconnect (< 800ms), and rapid second event is debounced.
+  await page.evaluate(() => {
+    document.dispatchEvent(new Event('visibilitychange'));
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await waitForCount(2, 1000);
+  assert.equal(phaseBReqCount, 2, 'debounced visibilitychange should trigger exactly one immediate reconnect');
+
+  // Sign out while backoff timer is pending -> zero further /api/v1/events attempts even after backoff + visibility/online.
+  await page.locator('button[data-logout]').click();
+  await page.getByRole('heading', { name: 'Welcome back' }).waitFor({ timeout: 10000 });
+  const countAfterLogout = phaseBReqCount;
+  await new Promise((r) => setTimeout(r, 2600));
+  await page.evaluate(() => {
+    document.dispatchEvent(new Event('visibilitychange'));
+    window.dispatchEvent(new Event('online'));
+  });
+  await new Promise((r) => setTimeout(r, 600));
+  assert.equal(phaseBReqCount, countAfterLogout, 'must not issue any /api/v1/events reconnect after sign-out');
+
+  assert.deepEqual(pageErrors, []);
+});

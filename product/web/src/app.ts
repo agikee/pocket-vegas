@@ -134,8 +134,14 @@ let resendTimer: ReturnType<typeof setTimeout> | undefined;
 let eventStream: EventSource | null = null;
 let sseConnected = false;
 let sseEverConnected = false;
+let sseReconnectTimer: ReturnType<typeof setTimeout> | undefined;
+let sseReconnectAttempt = 0;
+let sseLastRecoveryAttemptAt = 0;
 let liveStatusShown = false;
 let liveStatusTimer: ReturnType<typeof setTimeout> | undefined;
+const SSE_BACKOFF_INITIAL_MS = 2000;
+const SSE_BACKOFF_MAX_MS = 30000;
+const SSE_RECOVERY_DEBOUNCE_MS = 350;
 const pendingOwnerEvents = new Set<string>();
 let countdownTimer: ReturnType<typeof setInterval> | undefined;
 const copyResetTimers = new WeakMap<HTMLElement, ReturnType<typeof setTimeout>>();
@@ -474,7 +480,9 @@ async function render(focus = false): Promise<void> {
         startUpdates();
         updatesStarted = true;
       }
-      startEventStream();
+      if (!eventStream && sseReconnectTimer === undefined) {
+        startEventStream();
+      }
     } else {
       stopEventStream();
     }
@@ -685,6 +693,7 @@ async function render(focus = false): Promise<void> {
   } catch (e) {
     if (stamp === generation) {
       state = {};
+      stopEventStream();
       setIdentity(null);
       main.classList.remove('landing');
       $('footer-label').textContent = 'Private owner console';
@@ -2147,6 +2156,9 @@ document.addEventListener('click', async (event) => {
       const prevLabel = el.textContent?.trim() || 'Reconnect';
       el.textContent = 'Reconnecting...';
       try {
+        clearEventStreamReconnectTimer();
+        sseReconnectAttempt = 0;
+        sseLastRecoveryAttemptAt = Date.now();
         if (eventStream) {
           eventStream.close();
           eventStream = null;
@@ -2241,6 +2253,7 @@ document.addEventListener('click', async (event) => {
     if (el.matches('.close')) $<HTMLDialogElement>('overlay').close();
     if (el.matches('[data-logout]')) {
       stopEventStream();
+      state = { ...state, me: undefined };
       await api('/logout', 'POST', {});
       activeCommand = null;
       go('login');
@@ -2787,7 +2800,51 @@ function syncLiveStatus(mode: 'hidden' | 'reconnecting' | 'offline', announceRec
   }
 }
 
+function clearEventStreamReconnectTimer(): void {
+  if (sseReconnectTimer !== undefined) {
+    clearTimeout(sseReconnectTimer);
+    sseReconnectTimer = undefined;
+  }
+}
+
+function nextEventStreamBackoffMs(attempt: number): number {
+  const base = Math.min(SSE_BACKOFF_MAX_MS, SSE_BACKOFF_INITIAL_MS * 2 ** Math.min(attempt, 4));
+  const jittered = Math.round(base * (0.85 + Math.random() * 0.3));
+  return Math.min(SSE_BACKOFF_MAX_MS, Math.max(500, jittered));
+}
+
+function scheduleEventStreamReconnect(): void {
+  if (!state.me || eventStream || sseConnected || sseReconnectTimer !== undefined) return;
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+  const delay = nextEventStreamBackoffMs(sseReconnectAttempt);
+  sseReconnectAttempt += 1;
+  sseReconnectTimer = setTimeout(() => {
+    sseReconnectTimer = undefined;
+    if (!state.me || eventStream || sseConnected) return;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+    startEventStream();
+  }, delay);
+}
+
+function recoverEventStreamNow(): void {
+  if (!state.me || sseConnected) return;
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+  const now = Date.now();
+  if (now - sseLastRecoveryAttemptAt < SSE_RECOVERY_DEBOUNCE_MS) return;
+  sseLastRecoveryAttemptAt = now;
+  clearEventStreamReconnectTimer();
+  if (eventStream && eventStream.readyState === EventSource.CLOSED) {
+    eventStream = null;
+  }
+  if (!eventStream) {
+    startEventStream();
+  }
+}
+
 function stopEventStream(): void {
+  clearEventStreamReconnectTimer();
+  sseReconnectAttempt = 0;
+  sseLastRecoveryAttemptAt = 0;
   if (eventStream) {
     eventStream.close();
     eventStream = null;
@@ -2833,14 +2890,23 @@ function handleOwnerEvent(kind: string): void {
 
 function startEventStream(): void {
   if (eventStream || typeof EventSource === 'undefined' || !state.me) return;
+  clearEventStreamReconnectTimer();
   const es = new EventSource('/api/v1/events');
   eventStream = es;
   es.addEventListener('open', () => {
+    if (eventStream !== es) return;
+    const wasReconnect = sseEverConnected;
     sseConnected = true;
     sseEverConnected = true;
+    sseReconnectAttempt = 0;
+    clearEventStreamReconnectTimer();
     syncLiveStatus('hidden', true);
+    if (wasReconnect) {
+      void refreshVisibleView();
+    }
   });
   es.addEventListener('change', (ev: MessageEvent) => {
+    if (eventStream !== es) return;
     try {
       const payload = JSON.parse(String(ev.data)) as { kind?: string };
       if (payload.kind) handleOwnerEvent(payload.kind);
@@ -2849,21 +2915,30 @@ function startEventStream(): void {
     }
   });
   es.addEventListener('error', () => {
+    if (eventStream !== es) return;
     sseConnected = false;
-    if (es.readyState === EventSource.CLOSED) {
-      if (eventStream === es) eventStream = null;
+    const closed = es.readyState === EventSource.CLOSED;
+    if (closed) {
+      eventStream = null;
     }
     if (!state.me) {
+      clearEventStreamReconnectTimer();
       syncLiveStatus('hidden', false);
     } else if (!navigator.onLine) {
+      clearEventStreamReconnectTimer();
       syncLiveStatus('offline', false);
-    } else if (sseEverConnected && !liveStatusShown && !liveStatusTimer) {
-      liveStatusTimer = setTimeout(() => {
-        liveStatusTimer = undefined;
-        if (!sseConnected && state.me) {
-          syncLiveStatus(navigator.onLine ? 'reconnecting' : 'offline', false);
-        }
-      }, 1800);
+    } else {
+      if (closed) {
+        scheduleEventStreamReconnect();
+      }
+      if (sseEverConnected && !liveStatusShown && !liveStatusTimer) {
+        liveStatusTimer = setTimeout(() => {
+          liveStatusTimer = undefined;
+          if (!sseConnected && state.me) {
+            syncLiveStatus(navigator.onLine ? 'reconnecting' : 'offline', false);
+          }
+        }, 1800);
+      }
     }
   });
 }
@@ -2900,19 +2975,22 @@ function startUpdates(): void {
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) {
       syncCountdowns();
+      recoverEventStreamNow();
       void refreshVisibleView();
     }
   });
   window.addEventListener('focus', () => {
     syncCountdowns();
+    recoverEventStreamNow();
     void refreshVisibleView();
   });
   window.addEventListener('offline', () => {
+    clearEventStreamReconnectTimer();
     if (state.me) syncLiveStatus('offline', false);
   });
   window.addEventListener('online', () => {
     if (!state.me) return;
-    if (!eventStream) startEventStream();
+    recoverEventStreamNow();
     void refreshVisibleView().then((res) => {
       if (navigator.onLine && (sseConnected || res !== undefined)) {
         syncLiveStatus('hidden', true);
