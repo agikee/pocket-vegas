@@ -2678,6 +2678,11 @@ td {
   color: var(--muted);
 }
 
+.link-facts .text-button {
+  margin-top: 6px;
+  font-size: var(--text-meta);
+}
+
 .connection-panel {
   margin-bottom: 18px;
   max-width: 680px;
@@ -3715,6 +3720,32 @@ td {
   font-weight: 600;
 }
 
+.security-endpoint-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.security-endpoint-url {
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 8px;
+  background: rgba(11, 16, 18, 0.72);
+  font-family: var(--mono);
+  font-size: var(--text-meta);
+  line-height: 1.4;
+  color: var(--copy);
+  overflow-wrap: anywhere;
+}
+
+.security-endpoint-row .secondary {
+  flex: none;
+  min-height: 44px;
+  white-space: nowrap;
+}
+
 .security-document .policy-actions {
   gap: 10px 20px;
   margin-top: 28px;
@@ -4722,6 +4753,18 @@ dialog[open] {
 
 @media (max-width: 420px) {
   .policy-actions > .primary {
+    width: 100%;
+  }
+
+  .security-endpoint-row {
+    flex-wrap: wrap;
+  }
+
+  .security-endpoint-url {
+    flex-basis: 100%;
+  }
+
+  .security-endpoint-row .secondary {
     width: 100%;
   }
 }

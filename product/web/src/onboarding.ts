@@ -217,6 +217,7 @@ export function remoteMcpPreview(pilot = false): string {
     '<li>Ask your agent to check its PocketVegas connection name and ID.</li></ol>' +
     '<p class="note">Remote MCP agents support identity checks, practice decisions, friend management, and numbered friend decisions.' +
     (pilot ? '' : ' Private local calendars and encrypted shortlists use a local connector.') +
+    ' Discovery metadata is published at <code class="spec-token">/.well-known/agent-card.json</code> and <code class="spec-token">/.well-known/oauth-authorization-server</code>.' +
     '</p></details>'
   );
 }

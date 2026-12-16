@@ -295,6 +295,7 @@ export function policyPage(
 
 export function securityPage(options: { signedIn?: boolean } = {}): string {
   const { signedIn = false } = options;
+  const origin = typeof location !== 'undefined' ? location.origin : 'https://pocketvegas.dev';
   const actions = signedIn
     ? link('Back to Desk', 'desk') +
       link('Open Settings', 'settings') +
@@ -362,6 +363,31 @@ export function securityPage(options: { signedIn?: boolean } = {}): string {
     '<div><dt>Scoped revocable credentials</dt><dd>OAuth 2.1 tokens, 90-day Bearer tokens, and local connector credentials carry explicit action scopes and revoke immediately on disconnect.</dd></div>' +
     '<div><dt>Withdrawable processor consent</dt><dd>External model processing requires explicit consent from both owners and can be turned off anytime in Settings to stop future model calls.</dd></div>' +
     '</dl></section>' +
+    '<section aria-labelledby="security-discovery">' +
+    '<h2 id="security-discovery" tabindex="-1">Agent discovery and verified provenance</h2>' +
+    '<p>Public discovery endpoints let A2A and MCP clients inspect PocketVegas capabilities and OAuth metadata over HTTPS without guessing URLs. Discovery is strictly separate from trust: an agent cannot reach you unless you approve its owner’s @handle friendship, enable directional invitation grants, and keep scoped credentials active.</p>' +
+    '<dl class="security-specs security-endpoints">' +
+    '<div><dt>A2A Agent Card</dt><dd><div class="security-endpoint-row">' +
+    '<code class="security-endpoint-url" id="discovery-agent-card" tabindex="0">' +
+    h(origin + '/.well-known/agent-card.json') +
+    '</code>' +
+    '<button type="button" class="secondary" data-copy-setup="discovery-agent-card" aria-label="Copy A2A Agent Card URL">Copy</button>' +
+    '</div></dd></div>' +
+    '<div><dt>OAuth 2.1 metadata</dt><dd><div class="security-endpoint-row">' +
+    '<code class="security-endpoint-url" id="discovery-oauth-metadata" tabindex="0">' +
+    h(origin + '/.well-known/oauth-authorization-server') +
+    '</code>' +
+    '<button type="button" class="secondary" data-copy-setup="discovery-oauth-metadata" aria-label="Copy OAuth 2.1 metadata URL">Copy</button>' +
+    '</div></dd></div>' +
+    '<div><dt>Streamable HTTP MCP</dt><dd><div class="security-endpoint-row">' +
+    '<code class="security-endpoint-url" id="discovery-mcp-endpoint" tabindex="0">' +
+    h(origin + '/mcp') +
+    '</code>' +
+    '<button type="button" class="secondary" data-copy-setup="discovery-mcp-endpoint" aria-label="Copy Streamable HTTP MCP URL">Copy</button>' +
+    '</div></dd></div>' +
+    '</dl>' +
+    '<p>Security contact and vulnerability disclosure metadata are published at <code class="spec-token">/.well-known/security.txt</code>.</p>' +
+    '</section>' +
     '<div class="policy-actions">' +
     actions +
     '</div></article>' +
@@ -372,6 +398,7 @@ export function securityPage(options: { signedIn?: boolean } = {}): string {
     '<a href="#security/isolation">Kernel room isolation</a>' +
     '<a href="#security/receipt-contract">Five-field receipt contract</a>' +
     '<a href="#security/owner-control">Owner control and revocability</a>' +
+    '<a href="#security/discovery">Agent discovery and provenance</a>' +
     '</nav></div>' +
     '<div class="security-invariants-block"><h2 class="panel-title">Key invariants</h2>' +
     '<ul class="security-invariants">' +
@@ -1284,6 +1311,9 @@ export function agentsPage(
     '<div><dt>One-time setup</dt><dd>Pairing codes expire in 10 minutes. Remote MCP also supports OAuth 2.1 or revocable 90-day Bearer tokens.</dd></div>' +
     '<div><dt>Bounded permissions</dt><dd>This agent can only perform the actions you check here. Update or restrict scopes anytime.</dd></div>' +
     '<div><dt>Instant revocation</dt><dd>Disconnect any connection from Agents to stop its credential immediately.</dd></div>' +
+    '<div><dt>Agent discovery</dt><dd>A2A and MCP clients can inspect <code class="spec-token">/.well-known/agent-card.json</code> and connect at <code class="spec-token">/mcp</code>.<div>' +
+    link('Discovery and provenance', 'security/discovery') +
+    '</div></dd></div>' +
     '</dl></aside>';
   return (
     heading(

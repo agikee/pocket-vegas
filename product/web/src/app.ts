@@ -545,7 +545,10 @@ async function render(focus = false): Promise<void> {
       if (section === 'privacy') restoredFocus = $opt('policy-privacy');
     } else if (view === 'security') {
       main.innerHTML = securityPage({ signedIn: Boolean(me) });
-      if (section && ['threat-model', 'isolation', 'receipt-contract', 'owner-control'].includes(section)) {
+      if (
+        section &&
+        ['threat-model', 'isolation', 'receipt-contract', 'owner-control', 'discovery'].includes(section)
+      ) {
         restoredFocus = $opt('security-' + section);
       }
     } else if (!me) {

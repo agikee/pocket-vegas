@@ -2136,7 +2136,10 @@ test('mobile #friends add jump, inline #agents check connection, and resilient l
   const stack = await startStack(t);
   const browser = await launchBrowser(t);
   const captureDir = process.env.PV_CAPTURE_SCREENSHOT_DIR || '';
-  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const ctx = await browser.newContext({
+    viewport: { width: 1440, height: 900 },
+    permissions: ['clipboard-read', 'clipboard-write'],
+  });
   const page = await ctx.newPage();
   const pageErrors: string[] = [];
   page.on('pageerror', (err) => pageErrors.push(err.message));
@@ -3162,7 +3165,10 @@ test('#security A2A Trust & Architecture page works signed-out and signed-in wit
   const stack = await startStack(t);
   const browser = await launchBrowser(t);
   const captureDir = process.env.PV_CAPTURE_SCREENSHOT_DIR || '';
-  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const ctx = await browser.newContext({
+    viewport: { width: 1440, height: 900 },
+    permissions: ['clipboard-read', 'clipboard-write'],
+  });
   const page = await ctx.newPage();
   const pageErrors: string[] = [];
   page.on('pageerror', (err) => pageErrors.push(err.message));
@@ -3192,12 +3198,35 @@ test('#security A2A Trust & Architecture page works signed-out and signed-in wit
   assert.equal(await page.evaluate(() => location.hash), '#security');
   assert.match(await page.title(), /^Security & A2A architecture/);
 
-  // Verify all 4 sections, 5-field contract, TOC, and signed-out actions.
-  for (const id of ['security-threat-model', 'security-isolation', 'security-receipt-contract', 'security-owner-control']) {
+  // Verify all 5 sections, 5-field contract, discovery endpoints, TOC, and signed-out actions.
+  for (const id of [
+    'security-threat-model',
+    'security-isolation',
+    'security-receipt-contract',
+    'security-owner-control',
+    'security-discovery',
+  ]) {
     await page.locator(`#${id}`).waitFor({ state: 'visible' });
   }
   const contractFields = await page.locator('.security-contract dt .spec-token').allTextContents();
   assert.deepEqual(contractFields, ['request_id', 'friend', 'proposal_ref', 'selected_option', 'outcome']);
+
+  assert.equal(
+    await page.locator('#discovery-agent-card').textContent(),
+    `${stack.origin}/.well-known/agent-card.json`,
+  );
+  assert.equal(
+    await page.locator('#discovery-oauth-metadata').textContent(),
+    `${stack.origin}/.well-known/oauth-authorization-server`,
+  );
+  assert.equal(
+    await page.locator('#discovery-mcp-endpoint').textContent(),
+    `${stack.origin}/mcp`,
+  );
+  assert.match(
+    (await page.locator('section[aria-labelledby="security-discovery"]').textContent()) ?? '',
+    /\/\.well-known\/security\.txt/,
+  );
 
   const signedOutActions = await page.locator('.security-document .policy-actions a').allTextContents();
   assert.deepEqual(signedOutActions, ['Create account', 'Back to home', 'Read Terms & Privacy']);
@@ -3205,6 +3234,22 @@ test('#security A2A Trust & Architecture page works signed-out and signed-in wit
   // Verify sub-anchor jump focuses target heading.
   await page.locator('.security-toc a[href="#security/isolation"]').click();
   await page.waitForFunction(() => document.activeElement?.id === 'security-isolation');
+  await page.locator('.security-toc a[href="#security/discovery"]').click();
+  await page.waitForFunction(() => document.activeElement?.id === 'security-discovery');
+
+  // Verify 1-click Copy on A2A Agent Card URL writes exact URL to clipboard and shows Copied state.
+  const copyAgentCardBtn = page.locator('button[data-copy-setup="discovery-agent-card"]');
+  await copyAgentCardBtn.click();
+  await page.waitForFunction(
+    () =>
+      document.querySelector('button[data-copy-setup="discovery-agent-card"]')?.getAttribute('data-copied') ===
+      'true',
+  );
+  const copiedDiscoveryUrl = await page.evaluate(() => navigator.clipboard.readText());
+  assert.equal(copiedDiscoveryUrl, `${stack.origin}/.well-known/agent-card.json`);
+
+  // Capture #security/discovery at 1440px while Copied state + toast are visible.
+  await snapUnstitched('security-discovery-1440', 1440, 900);
 
   // Return to top of #security for invariants & screenshots.
   await page.goto(`${stack.origin}/#security`);
@@ -3228,7 +3273,11 @@ test('#security A2A Trust & Architecture page works signed-out and signed-in wit
           .map((el) => parseFloat(getComputedStyle(el).fontSize)),
       );
       const minTapPx = Math.min(
-        ...Array.from(document.querySelectorAll<HTMLElement>('.security-toc a, .security-document .policy-actions a, .footer a'))
+        ...Array.from(
+          document.querySelectorAll<HTMLElement>(
+            '.security-toc a, .security-endpoint-row .secondary, .security-document .policy-actions a, .footer a',
+          ),
+        )
           .filter((el) => el.offsetParent !== null)
           .map((el) => el.getBoundingClientRect().height),
       );
@@ -3242,8 +3291,8 @@ test('#security A2A Trust & Architecture page works signed-out and signed-in wit
   }
 
   await snapUnstitched('security-signed-out-1440', 1440, 900);
-  await snapUnstitched('security-390', 390, 844);
-  await snapUnstitched('security-320', 320, 680);
+  await snapUnstitched('security-discovery-390', 390, 844);
+  await snapUnstitched('security-discovery-320', 320, 680);
 
   // 2. Signed-in owner: footer #security-link -> #security keeps topbar nav & shows signed-in actions.
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -3259,6 +3308,27 @@ test('#security A2A Trust & Architecture page works signed-out and signed-in wit
   assert.deepEqual(signedInActions, ['Back to Desk', 'Open Settings', 'Read Terms & Privacy']);
 
   await snapUnstitched('security-signed-in-1440', 1440, 900);
+
+  // 3. #agents/link surfaces Agent discovery reference in How linking works and deep-links cleanly to #security/discovery.
+  await page.goto(`${stack.origin}/#agents/link`);
+  await page.getByRole('heading', { level: 1, name: 'Link an agent' }).waitFor({ timeout: 10000 });
+  const linkAsideText = (await page.locator('.link-aside').textContent()) ?? '';
+  assert.match(linkAsideText, /Agent discovery/);
+  assert.match(linkAsideText, /\/\.well-known\/agent-card\.json/);
+  assert.match(linkAsideText, /\/mcp/);
+  await snapUnstitched('agents-link-discovery-1440', 1440, 900);
+
+  await page.setViewportSize({ width: 320, height: 680 });
+  const linkOverflow320 = await page.evaluate(() =>
+    Math.max(0, document.documentElement.scrollWidth - window.innerWidth),
+  );
+  assert.equal(linkOverflow320, 0, 'horizontal overflow on #agents/link at 320px');
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.locator('.link-aside a[href="#security/discovery"]').click();
+  await page.waitForFunction(() => document.activeElement?.id === 'security-discovery');
+  assert.equal(await page.evaluate(() => location.hash), '#security/discovery');
+
   assert.deepEqual(pageErrors, []);
 });
 
@@ -3402,7 +3472,10 @@ test('#settings renders live A2A Trust & Access Posture summary with jump links 
   const stack = await startStack(t);
   const browser = await launchBrowser(t);
   const captureDir = process.env.PV_CAPTURE_SCREENSHOT_DIR || '';
-  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const ctx = await browser.newContext({
+    viewport: { width: 1440, height: 900 },
+    permissions: ['clipboard-read', 'clipboard-write'],
+  });
   const page = await ctx.newPage();
   const pageErrors: string[] = [];
   page.on('pageerror', (err) => pageErrors.push(err.message));
