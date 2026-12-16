@@ -18,6 +18,22 @@ export function formatReceiptText(r: Receipt & { releasedAt?: string | null }): 
   return lines.join('\n');
 }
 
+export function formatReceiptJson(
+  r: Pick<Receipt, 'id' | 'friend' | 'proposal' | 'option' | 'outcome'>,
+): string {
+  return JSON.stringify(
+    {
+      id: r.id,
+      friend: r.friend,
+      proposal: r.proposal,
+      option: r.option ?? null,
+      outcome: r.outcome,
+    },
+    null,
+    2,
+  );
+}
+
 export function formatCountdown(releaseAt: string | null | undefined, nowMs = Date.now()): string {
   if (!releaseAt) return 'Awaiting release';
   const target = Date.parse(releaseAt);

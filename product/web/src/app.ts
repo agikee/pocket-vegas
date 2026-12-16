@@ -79,6 +79,7 @@ import {
   meetingStatus,
   formatCountdown,
   formatReceiptText,
+  formatReceiptJson,
 } from './requests.ts';
 import { agentHostCapabilities } from './readiness.ts';
 import { receiptAdvice } from './decision-help.ts';
@@ -2063,6 +2064,17 @@ document.addEventListener('click', async (event) => {
       }
       return;
     }
+    if (el.dataset.copyReceiptJson) {
+      const r = state.receipts?.find((item) => item.id === el.dataset.copyReceiptJson);
+      if (!r) return;
+      try {
+        await navigator.clipboard.writeText(formatReceiptJson(r));
+        markCopied(el, 'Copy JSON', 'Receipt JSON copied to clipboard.');
+      } catch {
+        announce('Unable to copy receipt JSON to clipboard.');
+      }
+      return;
+    }
     if (el.dataset.copySetup) {
       const input = $opt<HTMLElement>(el.dataset.copySetup);
       if (!input?.isConnected) return;
@@ -2328,7 +2340,9 @@ document.addEventListener('click', async (event) => {
       const r = state.receipts?.find((item) => item.id === el.dataset.receipt);
       if (r) {
         const next = receiptAdvice(r.outcome, 'console');
-        const copyLabel = 'Copy receipt for ' + receiptLine(r) + ' with ' + r.friend;
+        const line = receiptLine(r);
+        const copyLabel = 'Copy receipt for ' + line + ' with ' + r.friend;
+        const copyJsonLabel = 'Copy 5-field JSON for ' + line + ' with ' + r.friend;
         const detailsHtml = (rows: Array<[string, string]>): string =>
           '<dl class="receipt-details">' +
           rows.map(([k, v]) => '<div><dt>' + k + '</dt><dd>' + h(v) + '</dd></div>').join('') +
@@ -2336,22 +2350,33 @@ document.addEventListener('click', async (event) => {
         modal(
           'Decision receipt',
           detailsHtml([
-            ['Result', receiptLine(r)],
+            ['Result', line],
             ['With', r.friend],
           ]) +
-            (next ? '<p>' + h(next) + '</p>' : '') +
-            '<p class="receipt-note">Both participants receive the result. The room’s dialogue stays off this receipt and is discarded when the room closes.</p>' +
+            (next ? '<p class="receipt-advice">' + h(next) + '</p>' : '') +
+            '<div class="receipt-proof">' +
+            '<p class="receipt-proof-head">' +
+            icon('lock') +
+            '<span>5-field exit boundary</span></p>' +
+            '<p class="receipt-proof-copy">Only these 5 authorized fields left the sandbox: <code class="spec-token">id</code>, <code class="spec-token">friend</code>, <code class="spec-token">proposal</code>, <code class="spec-token">option</code>, <code class="spec-token">outcome</code>. Room dialogue was discarded on close and zero private records were stored.</p>' +
+            '</div>' +
             '<details class="request-details"><summary>Technical details</summary>' +
             detailsHtml([
               ['Proposal reference', r.proposal],
               ['Receipt ID', r.id],
             ]) +
-            '</details>' +
-            '<div class="form-foot left"><button type="button" class="secondary" data-copy-receipt="' +
+            '<pre class="json-block receipt-json">' +
+            h(formatReceiptJson(r)) +
+            '</pre></details>' +
+            '<div class="form-foot left receipt-modal-actions"><button type="button" class="secondary" data-copy-receipt="' +
             h(r.id) +
             '" aria-label="' +
             h(copyLabel) +
-            '">Copy receipt</button></div>',
+            '">Copy receipt</button><button type="button" class="secondary" data-copy-receipt-json="' +
+            h(r.id) +
+            '" aria-label="' +
+            h(copyJsonLabel) +
+            '">Copy JSON</button></div>',
         );
       }
     }

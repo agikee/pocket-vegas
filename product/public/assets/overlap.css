@@ -4063,10 +4063,54 @@ dialog[open] {
   padding-top: 16px;
 }
 
-.receipt-note {
-  margin: 12px 0 16px;
-  max-width: 56ch;
-  color: var(--muted);
+.receipt-advice {
+  margin: 12px 0 0;
+}
+
+.receipt-proof {
+  margin: 14px 0 0;
+  padding: 12px 14px;
+  border: 1px solid rgba(158, 222, 208, 0.24);
+  border-radius: 8px;
+  background: rgba(11, 16, 18, 0.56);
+}
+
+.dialog-content .receipt-proof-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0;
+  font-size: var(--text-meta);
+  font-weight: 640;
+  color: var(--accent);
+}
+
+.receipt-proof-head .icon {
+  width: 15px;
+  height: 15px;
+}
+
+.dialog-content .receipt-proof-copy {
+  margin: 6px 0 0;
+  font-size: var(--text-meta);
+  line-height: 1.5;
+  color: var(--copy);
+  overflow-wrap: anywhere;
+}
+
+.receipt-json {
+  margin: 12px 0 6px;
+  font-size: var(--text-meta);
+  line-height: 1.48;
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+@media (max-width: 365px) {
+  .receipt-modal-actions > button {
+    flex: 1 1 auto;
+    justify-content: center;
+  }
 }
 
 .receipt-details {

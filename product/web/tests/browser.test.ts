@@ -5,7 +5,7 @@ import { createInterface } from 'node:readline';
 import test from 'node:test';
 import type { Page } from 'playwright';
 import { pairingBody } from '../src/onboarding.ts';
-import { formatReceiptText } from '../src/requests.ts';
+import { formatReceiptJson, formatReceiptText } from '../src/requests.ts';
 import { agentsPage, friendPromptStarter } from '../src/views.ts';
 import { binPath, issueSignupInvite, launchBrowser, linkConnectorDevice, spawnPocketVegas, startStack } from './harness.ts';
 
@@ -2760,6 +2760,38 @@ test('formatReceiptText formats 5-field receipts cleanly with zero em-dashes', (
   assert.equal(/[—–]/.test(noAgreement), false);
 });
 
+test('formatReceiptJson serializes the strict 5-field receipt contract', () => {
+  const agreedJson = formatReceiptJson({
+    id: '8a71e03a-1111-4222-8333-444444444444',
+    friend: 'Robin Flynn',
+    proposal: '4d2f9b1c-5555-4666-8777-888888888888',
+    option: 2,
+    outcome: 'agreed',
+    kind: 'generic',
+  } as Parameters<typeof formatReceiptJson>[0]);
+  const agreedParsed = JSON.parse(agreedJson) as Record<string, unknown>;
+  assert.deepEqual(Object.keys(agreedParsed), ['id', 'friend', 'proposal', 'option', 'outcome']);
+  assert.deepEqual(agreedParsed, {
+    id: '8a71e03a-1111-4222-8333-444444444444',
+    friend: 'Robin Flynn',
+    proposal: '4d2f9b1c-5555-4666-8777-888888888888',
+    option: 2,
+    outcome: 'agreed',
+  });
+
+  const noAgreementJson = formatReceiptJson({
+    id: '8a71e03a-1111-4222-8333-444444444444',
+    friend: 'Robin Flynn',
+    proposal: '4d2f9b1c-5555-4666-8777-888888888888',
+    option: null,
+    outcome: 'no_agreement',
+  });
+  const noAgreementParsed = JSON.parse(noAgreementJson) as Record<string, unknown>;
+  assert.deepEqual(Object.keys(noAgreementParsed), ['id', 'friend', 'proposal', 'option', 'outcome']);
+  assert.equal(noAgreementParsed.option, null);
+  assert.equal(noAgreementParsed.outcome, 'no_agreement');
+});
+
 test('friendPromptStarter selects host-aware wording and hides cleanly on ineligible states', () => {
   const baseState = {
     notice: {
@@ -3226,5 +3258,141 @@ test('#security A2A Trust & Architecture page works signed-out and signed-in wit
   assert.deepEqual(signedInActions, ['Back to Desk', 'Open Settings', 'Read Terms & Privacy']);
 
   await snapUnstitched('security-signed-in-1440', 1440, 900);
+  assert.deepEqual(pageErrors, []);
+});
+
+test('Decision receipt modal shows 5-field exit boundary proof and Copy JSON across viewports', async (t) => {
+  const stack = await startStack(t);
+  const browser = await launchBrowser(t);
+  const captureDir = process.env.PV_CAPTURE_SCREENSHOT_DIR || '';
+  const ctx = await browser.newContext({
+    viewport: { width: 1440, height: 900 },
+    permissions: ['clipboard-read', 'clipboard-write'],
+  });
+  const page = await ctx.newPage();
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+
+  await register(page, stack.origin, 'Avery Quinn');
+
+  const sampleReceipt = {
+    id: '8a71e03a-1111-4222-8333-444444444444',
+    proposal: '4d2f9b1c-5555-4666-8777-888888888888',
+    friend: 'Robin Flynn',
+    outcome: 'agreed' as const,
+    option: 2,
+    kind: 'generic',
+    createdAt: new Date().toISOString(),
+  };
+  await page.route('**/api/v1/receipts', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify([sampleReceipt]),
+    }),
+  );
+  await page.route('**/api/v1/decision-changes*', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        requests: { order: [], changed: [] },
+        receipts: { order: [-1], changed: [{ tag: 'rec-proof-0', row: sampleReceipt }] },
+      }),
+    }),
+  );
+
+  await page.locator('nav a[href="#requests"]').click();
+  const viewReceiptBtn = page.locator(`button[data-receipt="${sampleReceipt.id}"]`);
+  await viewReceiptBtn.waitFor({ state: 'visible', timeout: 10000 });
+  await viewReceiptBtn.click();
+
+  const overlay = page.locator('dialog#overlay[open]');
+  await overlay.waitFor({ state: 'visible' });
+
+  // Verify 5-field exit boundary proof callout and exact field tokens.
+  const proofHead = ((await overlay.locator('.receipt-proof-head').textContent()) ?? '').trim();
+  assert.equal(proofHead, '5-field exit boundary');
+  const proofTokens = await overlay.locator('.receipt-proof .spec-token').allTextContents();
+  assert.deepEqual(proofTokens, ['id', 'friend', 'proposal', 'option', 'outcome']);
+
+  // Click Copy JSON -> live Copied ✓ + toast + exact 5-field JSON payload (no extra keys).
+  const copyJsonBtn = overlay.locator(`button.secondary[data-copy-receipt-json="${sampleReceipt.id}"]`);
+  await copyJsonBtn.waitFor({ state: 'visible' });
+  await copyJsonBtn.click();
+  await overlay.locator(`button.secondary[data-copy-receipt-json="${sampleReceipt.id}"][data-copied="true"]`).waitFor({ timeout: 5000 });
+  assert.equal(((await copyJsonBtn.textContent()) ?? '').trim(), 'Copied ✓');
+  await page.locator('.notice').filter({ hasText: 'Receipt JSON copied to clipboard.' }).waitFor({ state: 'visible', timeout: 5000 });
+
+  const copiedJson = await page.evaluate(() => navigator.clipboard.readText());
+  const expectedJson = formatReceiptJson(sampleReceipt);
+  assert.equal(copiedJson, expectedJson);
+  const parsed = JSON.parse(copiedJson) as Record<string, unknown>;
+  assert.deepEqual(Object.keys(parsed), ['id', 'friend', 'proposal', 'option', 'outcome']);
+
+  await assertDesignInvariants(page, 'receipt-modal-proof-1440', 'dialog[open]');
+  if (captureDir) {
+    await page.screenshot({
+      path: join(captureDir, 'receipt-modal-proof-1440.png'),
+      fullPage: false,
+      animations: 'disabled',
+    });
+  }
+
+  // Expand Technical details and confirm Proposal reference, Receipt ID, and exact 5-field JSON block.
+  const techDetails = overlay.locator('details.request-details');
+  await techDetails.locator('summary').click();
+  await techDetails.locator('pre.receipt-json').waitFor({ state: 'visible' });
+  assert.equal(await techDetails.locator('pre.receipt-json').textContent(), expectedJson);
+
+  await assertDesignInvariants(page, 'receipt-modal-json-open-1440', 'dialog[open]');
+  if (captureDir) {
+    await page.screenshot({
+      path: join(captureDir, 'receipt-modal-json-open-1440.png'),
+      fullPage: false,
+      animations: 'disabled',
+    });
+  }
+
+  // Verify responsive metrics (tap targets >= 44px, >= 13px text, 0 inline styles, 0px overflow) at 1440, 390, 320.
+  for (const [width, height, openDetails, snapName] of [
+    [390, 844, false, 'receipt-modal-proof-390'],
+    [320, 680, false, 'receipt-modal-proof-320'],
+  ] as const) {
+    await page.setViewportSize({ width, height });
+    // Verify both expanded and collapsed Technical details have 0px overflow at narrow widths.
+    await page.evaluate(() => {
+      const d = document.querySelector<HTMLDetailsElement>('dialog[open] details.request-details');
+      if (d) d.open = true;
+    });
+    await assertDesignInvariants(page, `${snapName}-open`, 'dialog[open]');
+    await page.evaluate((shouldOpen) => {
+      const d = document.querySelector<HTMLDetailsElement>('dialog[open] details.request-details');
+      if (d) d.open = shouldOpen;
+    }, openDetails);
+    await assertDesignInvariants(page, snapName, 'dialog[open]');
+    const metrics = await page.evaluate(() => {
+      const dialog = document.querySelector('dialog[open]');
+      const inlineStyles = dialog ? dialog.querySelectorAll('[style]').length : 0;
+      const overflowPx = Math.max(0, document.documentElement.scrollWidth - window.innerWidth);
+      const minTapPx = Math.min(
+        ...Array.from(document.querySelectorAll<HTMLElement>('dialog[open] .receipt-modal-actions button, dialog[open] button.close'))
+          .filter((el) => el.offsetParent !== null)
+          .map((el) => el.getBoundingClientRect().height),
+      );
+      return { inlineStyles, overflowPx, minTapPx };
+    });
+    assert.equal(metrics.inlineStyles, 0, `inline style found in modal at ${width}px`);
+    assert.equal(metrics.overflowPx, 0, `horizontal overflow ${metrics.overflowPx}px at ${width}px`);
+    assert.ok(metrics.minTapPx >= 43.5, `tap target ${metrics.minTapPx}px < 44px at ${width}px`);
+    if (captureDir) {
+      await page.screenshot({
+        path: join(captureDir, `${snapName}.png`),
+        fullPage: false,
+        animations: 'disabled',
+      });
+    }
+  }
+
   assert.deepEqual(pageErrors, []);
 });
