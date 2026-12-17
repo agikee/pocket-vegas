@@ -1384,7 +1384,17 @@ export function agentsPage(
         '>' +
         h(hostSubmitLabel(selectedHost)) +
         '</button>') +
-    '</div></form>';
+    '</div>' +
+    (a
+      ? '<div class="boundary-assurance agent-boundary-note" data-agent-boundary-note>' +
+        '<p class="boundary-label can-see">' +
+        icon('lock') +
+        'Credential scope and revocation</p>' +
+        '<p class="note">This agent can only perform the checked actions above. Disconnecting revokes its credential immediately without touching your private local files or past five-field receipts.</p>' +
+        link('Owner control and revocability', 'security/owner-control') +
+        '</div>'
+      : '') +
+    '</form>';
   const linkAside =
     '<aside class="side link-aside"><h2 class="panel-title">How linking works</h2>' +
     '<dl class="link-facts">' +

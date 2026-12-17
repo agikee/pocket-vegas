@@ -4332,3 +4332,149 @@ test('#friend/:id surfaces private allowlist & daily-cap boundary note and links
 
   assert.deepEqual(pageErrors, []);
 });
+
+test('#agent/:id surfaces credential scope & instant-revocation boundary note for local and remote MCP agents and links to #security/owner-control', async (t) => {
+  const stack = await startStack(t);
+  const browser = await launchBrowser(t);
+  const captureDir = process.env.PV_CAPTURE_SCREENSHOT_DIR || '';
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  t.after(() => ctx.close());
+  const page = await ctx.newPage();
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+
+  async function snapUnstitched(name: string, width: number, minHeight: number): Promise<void> {
+    if (!captureDir) return;
+    await page.setViewportSize({ width, height: minHeight });
+    await page.evaluate(() => window.scrollTo(0, 0));
+    const docHeight = await page.evaluate(() => Math.ceil(document.documentElement.scrollHeight));
+    await page.setViewportSize({ width, height: Math.max(minHeight, docHeight) });
+    await page.screenshot({
+      path: join(captureDir, `${name}.png`),
+      fullPage: false,
+      animations: 'disabled',
+    });
+    await page.setViewportSize({ width, height: minHeight });
+  }
+
+  await register(page, stack.origin, 'Devon Lane');
+
+  const agents = await page.evaluate(async () => {
+    const createLocal = await fetch('/api/v1/agents', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Codex Desk',
+        host: 'codex',
+        scopes: ['friends', 'requests', 'receipts'],
+      }),
+    });
+    if (!createLocal.ok) throw new Error('create local agent failed');
+    const local = (await createLocal.json()) as { id: string };
+
+    const createRemote = await fetch('/api/v1/agents', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Claude Web',
+        host: 'remote-mcp',
+        scopes: ['friends', 'requests', 'receipts'],
+      }),
+    });
+    if (!createRemote.ok) throw new Error('create remote-mcp agent failed');
+    const remote = (await createRemote.json()) as { id: string };
+
+    return { localId: local.id, remoteId: remote.id };
+  });
+
+  // 1. Local agent #agent/:id displays inline boundary note directly below .form-foot.
+  await page.goto(`${stack.origin}/#agent/${agents.localId}`);
+  await page.getByRole('heading', { name: 'Codex Desk', exact: true }).waitFor({ timeout: 10000 });
+  const localNote = page.locator('form[data-op="agent"] .agent-boundary-note[data-agent-boundary-note]');
+  await localNote.waitFor({ state: 'visible', timeout: 10000 });
+  const localText = (await localNote.textContent()) ?? '';
+  assert.match(localText, /Credential scope and revocation/);
+  assert.match(
+    localText,
+    /This agent can only perform the checked actions above\. Disconnecting revokes its credential immediately without touching your private local files or past five-field receipts\./,
+  );
+  assert.equal(localText.includes('—'), false, 'em-dash found in agent boundary note');
+  const localOwnerLink = localNote.locator('a[href="#security/owner-control"]');
+  assert.equal(await localOwnerLink.count(), 1);
+  assert.equal((await localOwnerLink.textContent())?.trim(), 'Owner control and revocability');
+
+  // Verify placement directly after .form-foot inside form[data-op="agent"].
+  const placedAfterFoot = await page.evaluate(() => {
+    const foot = document.querySelector('form[data-op="agent"] .form-foot');
+    const note = document.querySelector('form[data-op="agent"] [data-agent-boundary-note]');
+    return Boolean(foot && note && foot.nextElementSibling === note);
+  });
+  assert.equal(placedAfterFoot, true, 'expected .agent-boundary-note immediately after .form-foot');
+
+  // 2. Verify strict CSP, typography >= 13px, tap target >= 44px, and 0px horizontal overflow at 1440, 390, 320.
+  assert.equal(
+    await page.evaluate(() => document.querySelectorAll('form[data-op="agent"] [style]').length),
+    0,
+    'inline style found in agent form before screenshot capture',
+  );
+  for (const [width, height, snapName] of [
+    [1440, 900, 'agent-boundary-1440'],
+    [390, 844, 'agent-boundary-390'],
+    [320, 680, 'agent-boundary-320'],
+  ] as const) {
+    await page.setViewportSize({ width, height });
+    await assertDesignInvariants(page, snapName);
+    const metrics = await page.evaluate(() => {
+      const box = document.querySelector<HTMLElement>('form[data-op="agent"] [data-agent-boundary-note]');
+      const label = box?.querySelector<HTMLElement>('.boundary-label');
+      const p = box?.querySelector<HTMLElement>('p.note');
+      const a = box?.querySelector<HTMLElement>('a[href="#security/owner-control"]');
+      const inlineStyles =
+        (box?.hasAttribute('style') ? 1 : 0) +
+        (box ? box.querySelectorAll('[style]').length : 0);
+      const dataUris = Array.from(document.querySelectorAll('img[src], [href]')).filter((el) =>
+        (el.getAttribute('src') ?? el.getAttribute('href') ?? '').startsWith('data:'),
+      ).length;
+      const overflowPx = Math.max(0, document.documentElement.scrollWidth - window.innerWidth);
+      return {
+        labelFontSize: label ? parseFloat(getComputedStyle(label).fontSize) : 0,
+        pFontSize: p ? parseFloat(getComputedStyle(p).fontSize) : 0,
+        aFontSize: a ? parseFloat(getComputedStyle(a).fontSize) : 0,
+        tapHeight: a ? a.getBoundingClientRect().height : 0,
+        inlineStyles,
+        dataUris,
+        overflowPx,
+      };
+    });
+    assert.ok(metrics.labelFontSize >= 13, `boundary label ${metrics.labelFontSize}px < 13px at ${width}px`);
+    assert.ok(metrics.pFontSize >= 13, `boundary copy ${metrics.pFontSize}px < 13px at ${width}px`);
+    assert.ok(metrics.aFontSize >= 13, `boundary link ${metrics.aFontSize}px < 13px at ${width}px`);
+    assert.ok(metrics.tapHeight >= 43.5, `boundary link tap height ${metrics.tapHeight}px < 44px at ${width}px`);
+    assert.equal(metrics.inlineStyles, 0, `inline style found in agent boundary note at ${width}px`);
+    assert.equal(metrics.dataUris, 0, `data: URI found at ${width}px`);
+    assert.equal(metrics.overflowPx, 0, `horizontal overflow ${metrics.overflowPx}px at ${width}px`);
+    await snapUnstitched(snapName, width, height);
+  }
+
+  // 3. Remote MCP #agent/:id also renders the same inline boundary note and navigates to #security/owner-control.
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(`${stack.origin}/#agent/${agents.remoteId}`);
+  await page.getByRole('heading', { name: 'Claude Web', exact: true }).waitFor({ timeout: 10000 });
+  const remoteNote = page.locator('form[data-op="agent"] .agent-boundary-note[data-agent-boundary-note]');
+  await remoteNote.waitFor({ state: 'visible', timeout: 10000 });
+  const remoteOwnerLink = remoteNote.locator('a[href="#security/owner-control"]');
+  assert.equal(await remoteOwnerLink.count(), 1);
+  await remoteOwnerLink.click();
+  const ownerControlHeading = page.locator('#security-owner-control');
+  await ownerControlHeading.waitFor({ state: 'visible', timeout: 10000 });
+  assert.equal(await page.evaluate(() => location.hash), '#security/owner-control');
+  assert.equal((await ownerControlHeading.textContent())?.trim(), 'Owner control and revocability');
+  assert.equal(await page.evaluate(() => document.activeElement?.id), 'security-owner-control');
+
+  // 4. #agents/link does not duplicate the boundary note (it uses the How linking works aside).
+  await page.goto(`${stack.origin}/#agents/link`);
+  await page.getByRole('heading', { name: 'Link an agent', exact: true }).waitFor({ timeout: 10000 });
+  assert.equal(await page.locator('[data-agent-boundary-note]').count(), 0);
+
+  assert.deepEqual(pageErrors, []);
+});
