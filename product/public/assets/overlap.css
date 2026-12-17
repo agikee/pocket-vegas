@@ -3482,6 +3482,10 @@ td {
   font-size: var(--text-ui);
 }
 
+.entry-aside-link {
+  margin-top: 8px;
+}
+
 .public-handle .handle-input {
   display: flex;
   align-items: center;

@@ -3665,3 +3665,137 @@ test('#settings renders live A2A Trust & Access Posture summary with jump links 
 
   assert.deepEqual(pageErrors, []);
 });
+
+test('#signup links to #security in .entry-aside and preserves signup draft and focus across round-trip', async (t) => {
+  const stack = await startStack(t);
+  const browser = await launchBrowser(t);
+  const captureDir = process.env.PV_CAPTURE_SCREENSHOT_DIR || '';
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  t.after(() => ctx.close());
+  const page = await ctx.newPage();
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+
+  async function snapUnstitched(name: string, width: number, minHeight: number): Promise<void> {
+    if (!captureDir) return;
+    await page.setViewportSize({ width, height: minHeight });
+    await page.evaluate(() => window.scrollTo(0, 0));
+    const docHeight = await page.evaluate(() => document.documentElement.scrollHeight);
+    await page.setViewportSize({ width, height: Math.max(minHeight, docHeight) });
+    await page.screenshot({
+      path: join(captureDir, `${name}.png`),
+      fullPage: false,
+      animations: 'disabled',
+    });
+    await page.setViewportSize({ width, height: minHeight });
+  }
+
+  // 1. Open #signup and verify .entry-aside has Security & A2A architecture link.
+  await page.goto(`${stack.origin}/#signup`);
+  await page.getByRole('heading', { level: 1, name: 'Create your account' }).waitFor({ timeout: 10000 });
+  const asideLink = page.locator('#signup-security-link');
+  await asideLink.waitFor({ state: 'visible', timeout: 10000 });
+  assert.equal((await asideLink.textContent())?.trim(), 'Security & A2A architecture');
+  assert.equal(await asideLink.getAttribute('href'), '#security');
+
+  // Fill signup draft fields and check agreement.
+  await page.locator('[data-op="signup"] input[name="name"]').fill('Morgan Lane');
+  await page.locator('[data-op="signup"] input[name="email"]').fill('morgan@example.test');
+  await page.locator('[data-op="signup"] input[name="handle"]').fill('morganlane');
+  await page.locator('[data-op="signup"] input[name="password"]').fill('correct horse battery staple');
+  await page.locator('#signup-agreement').check();
+
+  // Verify strict CSP, zero em-dashes, tap targets >= 44px, font >= 13px, 0px overflow across 1440 / 390 / 320.
+  for (const [width, height, snapName] of [
+    [1440, 900, ''],
+    [390, 844, 'signup-security-link-390'],
+    [320, 680, 'signup-security-link-320'],
+  ] as const) {
+    await page.setViewportSize({ width, height });
+    await assertDesignInvariants(page, snapName || 'signup-security-link-1440-metrics');
+    const metrics = await page.evaluate(() => {
+      const linkEl = document.getElementById('signup-security-link');
+      const rect = linkEl?.getBoundingClientRect();
+      const fontSize = linkEl ? parseFloat(getComputedStyle(linkEl).fontSize) : 0;
+      const overflowPx = Math.max(0, document.documentElement.scrollWidth - window.innerWidth);
+      const inlineStyles = document.querySelectorAll('.entry-aside [style]').length;
+      const asideText = document.querySelector('.entry-aside')?.textContent ?? '';
+      return {
+        visible: Boolean(linkEl && rect && rect.width > 0 && rect.height > 0),
+        tapHeight: rect?.height ?? 0,
+        fontSize,
+        overflowPx,
+        inlineStyles,
+        hasEmDash: asideText.includes('—'),
+      };
+    });
+    assert.equal(metrics.visible, true, `#signup-security-link must be visible at ${width}px`);
+    assert.ok(metrics.tapHeight >= 43.5, `tap height ${metrics.tapHeight}px < 44px at ${width}px`);
+    assert.ok(metrics.fontSize >= 13, `font size ${metrics.fontSize}px < 13px at ${width}px`);
+    assert.equal(metrics.overflowPx, 0, `horizontal overflow ${metrics.overflowPx}px at ${width}px`);
+    assert.equal(metrics.inlineStyles, 0, `inline style found in .entry-aside at ${width}px`);
+    assert.equal(metrics.hasEmDash, false, `em-dash found in .entry-aside at ${width}px`);
+    if (snapName) {
+      await snapUnstitched(snapName, width, height);
+    }
+  }
+
+  // 2. Click #signup-security-link -> #security and verify Back to signup primary action.
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await asideLink.click();
+  await page.getByRole('heading', { level: 1, name: 'Security & A2A architecture' }).waitFor({ timeout: 10000 });
+  assert.equal(await page.evaluate(() => location.hash), '#security');
+  const actions = await page.locator('.security-document .policy-actions a').allTextContents();
+  assert.deepEqual(actions, ['Back to signup', 'Back to home', 'Read Terms & Privacy']);
+  const backBtn = page.locator('.security-document .policy-actions a.primary');
+  assert.equal((await backBtn.textContent())?.trim(), 'Back to signup');
+  assert.equal(await backBtn.getAttribute('href'), '#signup');
+
+  if (captureDir) {
+    await backBtn.scrollIntoViewIfNeeded();
+    await page.screenshot({
+      path: join(captureDir, 'security-back-to-signup-1440.png'),
+      fullPage: false,
+      animations: 'disabled',
+    });
+  }
+
+  // 3. Return to #signup via Back to signup -> verify all fields + checkbox + focus on #signup-security-link.
+  await backBtn.click();
+  await page.getByRole('heading', { level: 1, name: 'Create your account' }).waitFor({ timeout: 10000 });
+  assert.equal(await page.evaluate(() => location.hash), '#signup');
+  assert.equal(await page.locator('[data-op="signup"] input[name="name"]').inputValue(), 'Morgan Lane');
+  assert.equal(await page.locator('[data-op="signup"] input[name="email"]').inputValue(), 'morgan@example.test');
+  assert.equal(await page.locator('[data-op="signup"] input[name="handle"]').inputValue(), 'morganlane');
+  assert.equal(
+    await page.locator('[data-op="signup"] input[name="password"]').inputValue(),
+    'correct horse battery staple',
+  );
+  assert.equal(await page.locator('#signup-agreement').isChecked(), true);
+  assert.equal(await page.evaluate(() => document.activeElement?.id), 'signup-security-link');
+
+  if (captureDir) {
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await page.screenshot({
+      path: join(captureDir, 'signup-security-link-1440.png'),
+      fullPage: false,
+      animations: 'disabled',
+    });
+  }
+
+  // 4. Footer #security-link round-trip from #signup preserves draft and returns focus to #security-link.
+  await page.locator('#security-link').click();
+  await page.getByRole('heading', { level: 1, name: 'Security & A2A architecture' }).waitFor({ timeout: 10000 });
+  await page.locator('.security-document .policy-actions a.primary').click();
+  await page.getByRole('heading', { level: 1, name: 'Create your account' }).waitFor({ timeout: 10000 });
+  assert.equal(await page.locator('[data-op="signup"] input[name="name"]').inputValue(), 'Morgan Lane');
+  assert.equal(await page.locator('#signup-agreement').isChecked(), true);
+  assert.equal(await page.evaluate(() => document.activeElement?.id), 'security-link');
+
+  // 5. #login also renders #signup-security-link inside .entry-aside.
+  await page.goto(`${stack.origin}/#login`);
+  await page.getByRole('heading', { level: 1, name: 'Welcome back' }).waitFor({ timeout: 10000 });
+  await page.locator('#signup-security-link').waitFor({ state: 'visible', timeout: 10000 });
+
+  assert.deepEqual(pageErrors, []);
+});

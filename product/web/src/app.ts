@@ -402,7 +402,9 @@ async function render(focus = false): Promise<void> {
       : null;
   if (destination !== 'signup' || section !== 'check') emailRequest = null;
   clearTimeout(resendTimer);
-  if (destination !== 'signup' && destination !== 'terms') forgetSignup();
+  if (destination !== 'signup' && destination !== 'terms' && destination !== 'security') {
+    forgetSignup();
+  }
   const details = main.querySelector<HTMLFormElement>('[data-op="signup"]');
   if (destination === 'terms' && details) {
     const returnFocus =
@@ -411,6 +413,10 @@ async function render(focus = false): Promise<void> {
         : section === 'privacy'
           ? 'signup-privacy-link'
           : 'policy-link';
+    saveSignupDraft(details, returnFocus);
+  } else if (destination === 'security' && details) {
+    const returnFocus =
+      document.activeElement?.id === 'security-link' ? 'security-link' : 'signup-security-link';
     saveSignupDraft(details, returnFocus);
   }
   const overlay = $<HTMLDialogElement>('overlay');
@@ -544,7 +550,16 @@ async function render(focus = false): Promise<void> {
       if (section === 'service') restoredFocus = $opt('policy-terms');
       if (section === 'privacy') restoredFocus = $opt('policy-privacy');
     } else if (view === 'security') {
-      main.innerHTML = securityPage({ signedIn: Boolean(me) });
+      main.innerHTML = securityPage({
+        signedIn: Boolean(me),
+        returnTo: signupDraft?.google
+          ? 'signup/google'
+          : signupDraft?.email
+            ? 'signup/email'
+            : signupDraft
+              ? 'signup'
+              : '',
+      });
       if (
         section &&
         ['threat-model', 'isolation', 'receipt-contract', 'owner-control', 'discovery'].includes(section)

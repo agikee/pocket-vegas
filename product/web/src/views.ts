@@ -252,7 +252,9 @@ export function signup(
     (google
       ? '<button type="button" class="text-button" data-google-start>Use a different Google account</button>'
       : '') +
-    '</form><aside class="entry-aside"><h2 class="panel-title">Connect your agent</h2><p>Your agent keeps the private records it consults. You choose which agents can act for you and which friends can send requests.</p></aside></div>'
+    '</form><aside class="entry-aside"><h2 class="panel-title">Connect your agent</h2><p>Your agent keeps the private records it consults. You choose which agents can act for you and which friends can send requests.</p><a id="signup-security-link" class="text-button entry-aside-link" href="#security">Security &amp; A2A architecture' +
+    icon('arrow') +
+    '</a></aside></div>'
   );
 }
 
@@ -293,16 +295,20 @@ export function policyPage(
   );
 }
 
-export function securityPage(options: { signedIn?: boolean } = {}): string {
-  const { signedIn = false } = options;
+export function securityPage(options: { signedIn?: boolean; returnTo?: string } = {}): string {
+  const { signedIn = false, returnTo = '' } = options;
   const origin = typeof location !== 'undefined' ? location.origin : 'https://pocketvegas.dev';
   const actions = signedIn
     ? link('Back to Desk', 'desk') +
       link('Open Settings', 'settings') +
       link('Read Terms & Privacy', 'terms')
-    : link('Create account', 'signup', 'primary') +
-      link('Back to home', 'home') +
-      link('Read Terms & Privacy', 'terms');
+    : returnTo
+      ? link('Back to signup', returnTo, 'primary') +
+        link('Back to home', 'home') +
+        link('Read Terms & Privacy', 'terms')
+      : link('Create account', 'signup', 'primary') +
+        link('Back to home', 'home') +
+        link('Read Terms & Privacy', 'terms');
   return (
     heading(
       'Security & A2A architecture',
