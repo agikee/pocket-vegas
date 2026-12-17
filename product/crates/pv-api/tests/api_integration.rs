@@ -5302,4 +5302,70 @@ async fn a2a_agent_card_and_security_txt_discovery() {
         .await
         .unwrap();
     assert_eq!(sec_post.status().as_u16(), 405);
+
+    // 3. GET, HEAD & POST on RFC 8414 and RFC 9728 /.well-known/* endpoints
+    for path in [
+        "/.well-known/oauth-authorization-server",
+        "/.well-known/oauth-protected-resource/mcp",
+        "/.well-known/oauth-protected-resource",
+    ] {
+        let get_resp = http
+            .get(format!("{}{}", env.origin, path))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(get_resp.status().as_u16(), 200, "GET {path} failed");
+        let gh = get_resp.headers();
+        assert_eq!(gh.get("content-type").unwrap(), "application/json");
+        assert_eq!(gh.get("access-control-allow-origin").unwrap(), "*");
+        assert_eq!(
+            gh.get("cross-origin-resource-policy").unwrap(),
+            "cross-origin"
+        );
+        assert_eq!(gh.get("cache-control").unwrap(), "public, max-age=300");
+        assert_eq!(gh.get("x-content-type-options").unwrap(), "nosniff");
+        assert_eq!(gh.get("x-frame-options").unwrap(), "DENY");
+        let body_bytes = get_resp.bytes().await.unwrap();
+        let parsed: Value = serde_json::from_slice(&body_bytes).unwrap();
+        if path == "/.well-known/oauth-authorization-server" {
+            assert_eq!(parsed["issuer"], env.origin);
+            assert_eq!(parsed["code_challenge_methods_supported"], json!(["S256"]));
+        } else {
+            assert_eq!(parsed["resource"], format!("{}/mcp", env.origin));
+            assert_eq!(parsed["authorization_servers"], json!([env.origin]));
+        }
+
+        let head_resp = http
+            .head(format!("{}{}", env.origin, path))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(head_resp.status().as_u16(), 200, "HEAD {path} failed");
+        let hh = head_resp.headers();
+        assert_eq!(hh.get("content-type").unwrap(), "application/json");
+        assert_eq!(
+            hh.get("content-length").unwrap(),
+            &body_bytes.len().to_string()
+        );
+        assert_eq!(hh.get("access-control-allow-origin").unwrap(), "*");
+        assert_eq!(
+            hh.get("cross-origin-resource-policy").unwrap(),
+            "cross-origin"
+        );
+        assert_eq!(hh.get("cache-control").unwrap(), "public, max-age=300");
+        assert_eq!(hh.get("x-content-type-options").unwrap(), "nosniff");
+        assert_eq!(hh.get("x-frame-options").unwrap(), "DENY");
+        assert!(head_resp.bytes().await.unwrap().is_empty());
+
+        let post_resp = http
+            .post(format!("{}{}", env.origin, path))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            post_resp.status().as_u16(),
+            405,
+            "POST {path} must return 405"
+        );
+    }
 }

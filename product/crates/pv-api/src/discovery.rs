@@ -6,18 +6,19 @@ use crate::hosted::GRANT_SCOPE;
 const SECURITY_TXT_EXPIRES: &str = "2027-12-15T23:59:59Z";
 const DISCOVERY_CACHE_CONTROL: &str = "public, max-age=300";
 
-pub fn agent_card_headers() -> Vec<(HeaderName, String)> {
+pub fn discovery_headers() -> Vec<(HeaderName, String)> {
     vec![
         (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*".to_string()),
         (header::CACHE_CONTROL, DISCOVERY_CACHE_CONTROL.to_string()),
     ]
 }
 
+pub fn agent_card_headers() -> Vec<(HeaderName, String)> {
+    discovery_headers()
+}
+
 pub fn security_txt_headers() -> Vec<(HeaderName, String)> {
-    vec![
-        (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*".to_string()),
-        (header::CACHE_CONTROL, DISCOVERY_CACHE_CONTROL.to_string()),
-    ]
+    discovery_headers()
 }
 
 pub fn build_agent_card(origin: &str) -> Value {
@@ -193,6 +194,23 @@ mod tests {
                 "friend_lookup",
                 "read_receipts"
             ]
+        );
+    }
+
+    #[test]
+    fn discovery_headers_set_public_cors_and_cache_control() {
+        let headers = discovery_headers();
+        assert_eq!(headers, agent_card_headers());
+        assert_eq!(headers, security_txt_headers());
+        assert!(
+            headers
+                .iter()
+                .any(|(k, v)| *k == header::ACCESS_CONTROL_ALLOW_ORIGIN && v == "*")
+        );
+        assert!(
+            headers
+                .iter()
+                .any(|(k, v)| *k == header::CACHE_CONTROL && v == DISCOVERY_CACHE_CONTROL)
         );
     }
 

@@ -1300,6 +1300,7 @@ mod tests {
             "/.well-known/security.txt",
             "/.well-known/oauth-authorization-server",
             "/.well-known/oauth-protected-resource/mcp",
+            "/.well-known/oauth-protected-resource",
             "/oauth/register",
             "/oauth/token",
         ] {

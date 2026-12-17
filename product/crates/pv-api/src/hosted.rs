@@ -574,7 +574,7 @@ pub async fn handle_hosted_route(
     if path == "/.well-known/oauth-protected-resource/mcp"
         || path == "/.well-known/oauth-protected-resource"
     {
-        ensure(method == "GET", 405, "method")?;
+        ensure(matches!(method, "GET" | "HEAD"), 405, "method")?;
         return Ok(HostedResponse::Json(
             200,
             Some(json!({
@@ -582,12 +582,12 @@ pub async fn handle_hosted_route(
                 "authorization_servers": [state.origin],
                 "scopes_supported": [GRANT_SCOPE],
             })),
-            vec![],
+            crate::discovery::discovery_headers(),
         ));
     }
 
     if path == "/.well-known/oauth-authorization-server" {
-        ensure(method == "GET", 405, "method")?;
+        ensure(matches!(method, "GET" | "HEAD"), 405, "method")?;
         return Ok(HostedResponse::Json(
             200,
             Some(json!({
@@ -603,7 +603,7 @@ pub async fn handle_hosted_route(
                 "client_id_metadata_document_supported": false,
                 "scopes_supported": [GRANT_SCOPE],
             })),
-            vec![],
+            crate::discovery::discovery_headers(),
         ));
     }
 
