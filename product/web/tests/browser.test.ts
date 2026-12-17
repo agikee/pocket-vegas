@@ -4151,14 +4151,18 @@ test('#security/discovery live Verify Agent Card check verifies 200 card, expand
   const resultEl = page.locator('[data-verify-card-result]');
   assert.equal(await resultEl.isHidden(), true);
 
-  // 1. Live 200 verification against local pv-api with credentials omitted on both well-known endpoints.
+  // 1. Live 200 verification against local pv-api with credentials omitted on all three well-known endpoints.
   const cardRequests: { cookie: string | undefined; auth: string | undefined }[] = [];
+  const oauthMetaRequests: { cookie: string | undefined; auth: string | undefined }[] = [];
   const mcpMetaRequests: { cookie: string | undefined; auth: string | undefined }[] = [];
   const onRequest = (req: import('playwright').Request) => {
     const pathname = new URL(req.url()).pathname;
     if (pathname === '/.well-known/agent-card.json') {
       const hdrs = req.headers();
       cardRequests.push({ cookie: hdrs['cookie'], auth: hdrs['authorization'] });
+    } else if (pathname === '/.well-known/oauth-authorization-server') {
+      const hdrs = req.headers();
+      oauthMetaRequests.push({ cookie: hdrs['cookie'], auth: hdrs['authorization'] });
     } else if (pathname === '/.well-known/oauth-protected-resource/mcp') {
       const hdrs = req.headers();
       mcpMetaRequests.push({ cookie: hdrs['cookie'], auth: hdrs['authorization'] });
@@ -4174,6 +4178,17 @@ test('#security/discovery live Verify Agent Card check verifies 200 card, expand
   assert.equal(cardRequests.length, 1, 'expected exactly one agent-card.json fetch');
   assert.equal(cardRequests[0]?.cookie, undefined, 'agent-card.json fetch must omit Cookie header');
   assert.equal(cardRequests[0]?.auth, undefined, 'agent-card.json fetch must omit Authorization header');
+  assert.equal(oauthMetaRequests.length, 1, 'expected exactly one oauth-authorization-server fetch');
+  assert.equal(
+    oauthMetaRequests[0]?.cookie,
+    undefined,
+    'oauth-authorization-server fetch must omit Cookie header',
+  );
+  assert.equal(
+    oauthMetaRequests[0]?.auth,
+    undefined,
+    'oauth-authorization-server fetch must omit Authorization header',
+  );
   assert.equal(mcpMetaRequests.length, 1, 'expected exactly one oauth-protected-resource/mcp fetch');
   assert.equal(
     mcpMetaRequests[0]?.cookie,
@@ -4196,13 +4211,17 @@ test('#security/discovery live Verify Agent Card check verifies 200 card, expand
     verifiedText.includes(`MCP resource metadata: ${stack.origin}/mcp (issuer ${stack.origin})`),
     'expected RFC 9728 MCP resource metadata bullet in verified panel',
   );
-  assert.equal(await verifiedPanel.locator('.verify-card-checks li').count(), 5);
+  assert.ok(
+    verifiedText.includes(`OAuth 2.1 metadata: ${stack.origin} (PKCE S256)`),
+    'expected RFC 8414 OAuth 2.1 metadata bullet in verified panel',
+  );
+  assert.equal(await verifiedPanel.locator('.verify-card-checks li').count(), 6);
 
   // Strict CSP, zero em-dashes, font >= 13px, tap >= 44px, 0px overflow across 1440 / 390 / 320.
   for (const [width, height, snapName, focusSnapName] of [
-    [1440, 900, 'security-verify-verified-1440', 'verify-rfc9728-1440'],
-    [390, 844, 'security-verify-390', 'verify-rfc9728-390'],
-    [320, 680, 'security-verify-320', 'verify-rfc9728-320'],
+    [1440, 900, 'security-verify-verified-1440', 'verify-rfc8414-1440'],
+    [390, 844, 'security-verify-390', 'verify-rfc8414-390'],
+    [320, 680, 'security-verify-320', 'verify-rfc8414-320'],
   ] as const) {
     await page.setViewportSize({ width, height });
     await page.evaluate(() => {
@@ -4400,6 +4419,69 @@ test('#security/discovery live Verify Agent Card check verifies 200 card, expand
   );
   assert.equal(/[—–]/.test(mcp404Text), false);
   await page.unroute('**/.well-known/oauth-protected-resource/mcp');
+
+  // 3d. Mismatch state when RFC 8414 OAuth 2.1 metadata is drifted (issuer, endpoints, PKCE S256).
+  await page.route('**/.well-known/oauth-authorization-server', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        issuer: 'https://wrong.example',
+        authorization_endpoint: 'https://wrong.example/oauth/authorize',
+        code_challenge_methods_supported: ['plain'],
+      }),
+    });
+  });
+  await verifyBtn.click();
+  await mismatchPanel.waitFor({ state: 'visible', timeout: 10000 });
+  const driftedOauthText = (await mismatchPanel.textContent()) ?? '';
+  assert.match(driftedOauthText, /Agent Card check found differences/);
+  assert.ok(
+    driftedOauthText.includes(`OAuth 2.1 metadata issuer does not match ${stack.origin}.`),
+    'expected OAuth issuer mismatch bullet',
+  );
+  assert.ok(
+    driftedOauthText.includes('OAuth 2.1 metadata is missing authorization_endpoint or token_endpoint.'),
+    'expected OAuth missing endpoint bullet',
+  );
+  assert.ok(
+    driftedOauthText.includes(
+      'OAuth 2.1 metadata does not advertise PKCE S256 in code_challenge_methods_supported.',
+    ),
+    'expected OAuth PKCE S256 mismatch bullet',
+  );
+  assert.equal(/[—–]/.test(driftedOauthText), false);
+  await page.unroute('**/.well-known/oauth-authorization-server');
+
+  // 3e. Mismatch state when RFC 8414 OAuth 2.1 metadata returns HTTP 404.
+  await page.route('**/.well-known/oauth-authorization-server', async (route) => {
+    await route.fulfill({ status: 404, contentType: 'text/plain', body: 'not found' });
+  });
+  await verifyBtn.click();
+  await mismatchPanel.waitFor({ state: 'visible', timeout: 10000 });
+  const oauth404Text = (await mismatchPanel.textContent()) ?? '';
+  assert.match(oauth404Text, /Agent Card check found differences/);
+  assert.match(
+    oauth404Text,
+    /OAuth 2.1 metadata \(\/\.well-known\/oauth-authorization-server\) returned HTTP 404\./,
+  );
+  assert.equal(/[—–]/.test(oauth404Text), false);
+  await page.unroute('**/.well-known/oauth-authorization-server');
+
+  // 3f. Mismatch state when RFC 8414 OAuth 2.1 metadata fails with a network error.
+  await page.route('**/.well-known/oauth-authorization-server', async (route) => {
+    await route.abort('failed');
+  });
+  await verifyBtn.click();
+  await mismatchPanel.waitFor({ state: 'visible', timeout: 10000 });
+  const oauthNetErrText = (await mismatchPanel.textContent()) ?? '';
+  assert.match(oauthNetErrText, /Agent Card check found differences/);
+  assert.match(
+    oauthNetErrText,
+    /Could not reach OAuth 2.1 metadata \(\/\.well-known\/oauth-authorization-server\) from this browser\./,
+  );
+  assert.equal(/[—–]/.test(oauthNetErrText), false);
+  await page.unroute('**/.well-known/oauth-authorization-server');
 
   // 4. 404 fallback via page.route.
   await page.route('**/.well-known/agent-card.json', async (route) => {
