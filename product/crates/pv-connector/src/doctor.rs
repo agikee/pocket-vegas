@@ -664,6 +664,185 @@ async fn check_mcp_resource_metadata(origin: &str) -> (CheckItem, Value) {
     }
 }
 
+fn is_rooted_at_origin(url: Option<&str>, expected_origin: &str) -> bool {
+    let Some(u) = url else {
+        return false;
+    };
+    let prefix = format!("{expected_origin}/");
+    u.starts_with(&prefix) && u.len() > prefix.len()
+}
+
+fn verify_oauth_authorization_server_payload(origin: &str, payload: &Value) -> (CheckItem, Value) {
+    let expected_origin = origin.trim_end_matches('/');
+    let endpoint = format!("{expected_origin}/.well-known/oauth-authorization-server");
+    let mut issues: Vec<String> = Vec::new();
+
+    let found_issuer = payload.get("issuer").and_then(Value::as_str);
+    if found_issuer.map(|s| s.trim_end_matches('/')) != Some(expected_origin) {
+        issues.push(format!("issuer does not match {expected_origin}"));
+    }
+
+    let challenge_methods: Option<Vec<String>> = payload
+        .get("code_challenge_methods_supported")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(ToString::to_string)
+                .collect()
+        });
+    let supports_s256 = challenge_methods
+        .as_ref()
+        .is_some_and(|methods| methods.iter().any(|m| m == "S256"));
+    if !supports_s256 {
+        issues.push("code_challenge_methods_supported does not include \"S256\"".to_string());
+    }
+
+    let auth_endpoint = payload
+        .get("authorization_endpoint")
+        .and_then(Value::as_str);
+    if !is_rooted_at_origin(auth_endpoint, expected_origin) {
+        issues.push(format!(
+            "authorization_endpoint is not rooted at {expected_origin}"
+        ));
+    }
+
+    let token_endpoint = payload.get("token_endpoint").and_then(Value::as_str);
+    if !is_rooted_at_origin(token_endpoint, expected_origin) {
+        issues.push(format!("token_endpoint is not rooted at {expected_origin}"));
+    }
+
+    if issues.is_empty() {
+        let check = CheckItem::ok(
+            "oauth_authorization_server",
+            format!(
+                "Verified RFC 8414 OAuth Authorization Server Metadata at {endpoint} (issuer={expected_origin}, PKCE=S256)"
+            ),
+        );
+        let meta = json!({
+            "status": "verified",
+            "endpoint": endpoint,
+            "issuer": found_issuer,
+            "authorizationEndpoint": auth_endpoint,
+            "tokenEndpoint": token_endpoint,
+            "codeChallengeMethodsSupported": challenge_methods,
+        });
+        (check, meta)
+    } else {
+        let check = CheckItem::warn(
+            "oauth_authorization_server",
+            format!(
+                "OAuth Authorization Server Metadata mismatch at {endpoint}: {}",
+                issues.join("; ")
+            ),
+            "Verify /.well-known/oauth-authorization-server and /#security on your PocketVegas origin before authorizing OAuth clients."
+                .to_string(),
+        );
+        let meta = json!({
+            "status": "mismatch",
+            "endpoint": endpoint,
+            "issuer": found_issuer,
+            "authorizationEndpoint": auth_endpoint,
+            "tokenEndpoint": token_endpoint,
+            "codeChallengeMethodsSupported": challenge_methods,
+            "issues": issues,
+        });
+        (check, meta)
+    }
+}
+
+async fn check_oauth_authorization_server(origin: &str) -> (CheckItem, Value) {
+    let expected_origin = origin.trim_end_matches('/');
+    let endpoint = format!("{expected_origin}/.well-known/oauth-authorization-server");
+    let http = Client::builder()
+        .timeout(manifest_check_timeout())
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap_or_else(|_| Client::new());
+
+    match http.get(&endpoint).send().await {
+        Ok(resp) if resp.status() == reqwest::StatusCode::OK => match resp.json::<Value>().await {
+            Ok(payload) => verify_oauth_authorization_server_payload(expected_origin, &payload),
+            Err(_) => {
+                let check = CheckItem::warn(
+                    "oauth_authorization_server",
+                    format!("Invalid JSON returned by {endpoint}"),
+                    "Verify /.well-known/oauth-authorization-server on your PocketVegas origin."
+                        .to_string(),
+                );
+                let meta = json!({
+                    "status": "unavailable",
+                    "endpoint": endpoint,
+                });
+                (check, meta)
+            }
+        },
+        Ok(resp) if resp.status().as_u16() == 404 => {
+            let check = CheckItem::warn(
+                "oauth_authorization_server",
+                format!(
+                    "OAuth Authorization Server Metadata not published at {endpoint} (HTTP 404)"
+                ),
+                "Upgrade or deploy pv-api with RFC 8414 /.well-known/oauth-authorization-server support to verify OAuth 2.1 discovery."
+                    .to_string(),
+            );
+            let meta = json!({
+                "status": "unavailable",
+                "endpoint": endpoint,
+                "httpStatus": 404,
+            });
+            (check, meta)
+        }
+        Ok(resp) => {
+            let code = resp.status().as_u16();
+            let check = CheckItem::warn(
+                "oauth_authorization_server",
+                format!(
+                    "OAuth Authorization Server Metadata endpoint {endpoint} returned HTTP {code}"
+                ),
+                "Verify /.well-known/oauth-authorization-server availability on your PocketVegas origin."
+                    .to_string(),
+            );
+            let meta = json!({
+                "status": "unavailable",
+                "endpoint": endpoint,
+                "httpStatus": code,
+            });
+            (check, meta)
+        }
+        Err(e) if e.is_timeout() => {
+            let check = CheckItem::warn(
+                "oauth_authorization_server",
+                format!(
+                    "OAuth Authorization Server Metadata check timed out at {endpoint} (failed open)"
+                ),
+                "Check network latency or verify /.well-known/oauth-authorization-server on your PocketVegas origin."
+                    .to_string(),
+            );
+            let meta = json!({
+                "status": "unavailable",
+                "endpoint": endpoint,
+            });
+            (check, meta)
+        }
+        Err(_) => {
+            let check = CheckItem::warn(
+                "oauth_authorization_server",
+                format!(
+                    "OAuth Authorization Server Metadata unreachable at {endpoint} (failed open)"
+                ),
+                "Check connectivity or verify /.well-known/oauth-authorization-server on your PocketVegas origin."
+                    .to_string(),
+            );
+            let meta = json!({
+                "status": "unavailable",
+                "endpoint": endpoint,
+            });
+            (check, meta)
+        }
+    }
+}
+
 pub async fn run_doctor(agent_file: &Path) -> Result<Value> {
     run_doctor_with_discovered(agent_file, &[]).await
 }
@@ -676,6 +855,7 @@ pub async fn run_doctor_with_discovered(
     let mut update_check: Option<Value> = None;
     let mut a2a_discovery: Option<Value> = None;
     let mut mcp_resource_metadata: Option<Value> = None;
+    let mut oauth_authorization_server: Option<Value> = None;
     let local_version = env!("CARGO_PKG_VERSION");
 
     if discovered.len() > 1 {
@@ -803,10 +983,16 @@ pub async fn run_doctor_with_discovered(
             }
         }
 
-        let ((ver_check, ver_meta), (a2a_check, a2a_meta), (mcp_check, mcp_meta)) = tokio::join!(
+        let (
+            (ver_check, ver_meta),
+            (a2a_check, a2a_meta),
+            (mcp_check, mcp_meta),
+            (oauth_check, oauth_meta),
+        ) = tokio::join!(
             check_manifest_version(&c.origin, local_version),
             check_a2a_discovery(&c.origin),
             check_mcp_resource_metadata(&c.origin),
+            check_oauth_authorization_server(&c.origin),
         );
         checks.push(ver_check);
         update_check = Some(ver_meta);
@@ -814,6 +1000,8 @@ pub async fn run_doctor_with_discovered(
         a2a_discovery = Some(a2a_meta);
         checks.push(mcp_check);
         mcp_resource_metadata = Some(mcp_meta);
+        checks.push(oauth_check);
+        oauth_authorization_server = Some(oauth_meta);
 
         match agent_api(agent_file) {
             Ok(api) => {
@@ -1091,6 +1279,9 @@ pub async fn run_doctor_with_discovered(
     if let Some(mcp_meta) = mcp_resource_metadata {
         report.insert("mcpResourceMetadata".into(), mcp_meta);
     }
+    if let Some(oauth_meta) = oauth_authorization_server {
+        report.insert("oauthAuthorizationServer".into(), oauth_meta);
+    }
     report.insert(
         "checks".into(),
         Value::Array(checks.iter().map(CheckItem::to_json).collect()),
@@ -1318,6 +1509,162 @@ mod tests {
         assert!(!check.detail.contains('—'));
         let fix = check.fix.as_deref().unwrap();
         assert!(fix.contains("/.well-known/oauth-protected-resource/mcp"));
+        assert!(!fix.contains('—'));
+
+        assert_eq!(meta["status"], "unavailable");
+        assert!(meta.get("httpStatus").is_none());
+    }
+
+    #[tokio::test]
+    async fn oauth_authorization_server_verifies_valid_200_without_credentials() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let origin = format!("http://{addr}");
+        let body = json!({
+            "issuer": origin,
+            "authorization_endpoint": format!("{origin}/oauth/authorize"),
+            "token_endpoint": format!("{origin}/oauth/token"),
+            "code_challenge_methods_supported": ["S256"],
+            "response_types_supported": ["code"],
+        })
+        .to_string();
+
+        let handle = tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let n = stream.read(&mut buf).await.unwrap_or(0);
+            let req_text = String::from_utf8_lossy(&buf[..n]).into_owned();
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(resp.as_bytes()).await;
+            let _ = stream.shutdown().await;
+            req_text
+        });
+
+        let (check, meta) = check_oauth_authorization_server(&origin).await;
+        let raw_req = handle.await.unwrap();
+
+        assert!(raw_req.starts_with("GET /.well-known/oauth-authorization-server HTTP/"));
+        let lower = raw_req.to_ascii_lowercase();
+        assert!(!lower.contains("authorization:"));
+        assert!(!lower.contains("cookie:"));
+
+        assert_eq!(check.name, "oauth_authorization_server");
+        assert_eq!(check.status, "ok");
+        assert!(check.fix.is_none());
+        assert!(!check.detail.contains('—'));
+        assert!(check.detail.contains("PKCE=S256"));
+        assert!(check.detail.contains(&origin));
+
+        assert_eq!(meta["status"], "verified");
+        assert_eq!(meta["issuer"], origin);
+        assert_eq!(
+            meta["authorizationEndpoint"],
+            format!("{origin}/oauth/authorize")
+        );
+        assert_eq!(meta["tokenEndpoint"], format!("{origin}/oauth/token"));
+        assert_eq!(meta["codeChallengeMethodsSupported"], json!(["S256"]));
+
+        let report = json!({
+            "version": env!("CARGO_PKG_VERSION"),
+            "checks": [check.to_json()],
+            "oauthAuthorizationServer": meta,
+        });
+        let human = format_doctor_report(&report);
+        assert!(human.contains("[OK]   oauth_authorization_server:"));
+        assert!(!human.contains('—'));
+    }
+
+    #[tokio::test]
+    async fn oauth_authorization_server_warns_on_issuer_pkce_and_endpoint_mismatch() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let origin = format!("http://{addr}");
+        let body = json!({
+            "issuer": "https://other.example",
+            "authorization_endpoint": format!("{origin}.evil.example/oauth/authorize"),
+            "token_endpoint": "https://other.example/oauth/token",
+            "code_challenge_methods_supported": ["plain"],
+        })
+        .to_string();
+
+        let handle = tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let n = stream.read(&mut buf).await.unwrap_or(0);
+            let req_text = String::from_utf8_lossy(&buf[..n]).into_owned();
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(resp.as_bytes()).await;
+            let _ = stream.shutdown().await;
+            req_text
+        });
+
+        let (check, meta) = check_oauth_authorization_server(&origin).await;
+        let _ = handle.await.unwrap();
+
+        assert_eq!(check.name, "oauth_authorization_server");
+        assert_eq!(check.status, "warn");
+        assert!(!check.detail.contains('—'));
+        assert!(check.detail.contains("issuer does not match"));
+        assert!(check.detail.contains("S256"));
+        assert!(
+            check
+                .detail
+                .contains("authorization_endpoint is not rooted at")
+        );
+        assert!(check.detail.contains("token_endpoint is not rooted at"));
+        let fix = check.fix.as_deref().unwrap();
+        assert!(fix.contains("/.well-known/oauth-authorization-server"));
+        assert!(fix.contains("/#security"));
+        assert!(!fix.contains('—'));
+
+        assert_eq!(meta["status"], "mismatch");
+        assert_eq!(meta["issues"].as_array().unwrap().len(), 4);
+    }
+
+    #[tokio::test]
+    async fn oauth_authorization_server_warns_gracefully_on_404() {
+        let (origin, handle) =
+            spawn_one_shot_http_server("404 Not Found", r#"{"error":"not_found"}"#.to_string())
+                .await;
+
+        let (check, meta) = check_oauth_authorization_server(&origin).await;
+        let _ = handle.await.unwrap();
+
+        assert_eq!(check.name, "oauth_authorization_server");
+        assert_eq!(check.status, "warn");
+        assert!(check.detail.contains("404"));
+        assert!(!check.detail.contains('—'));
+        let fix = check.fix.as_deref().unwrap();
+        assert!(fix.contains("/.well-known/oauth-authorization-server"));
+        assert!(!fix.contains('—'));
+
+        assert_eq!(meta["status"], "unavailable");
+        assert_eq!(meta["httpStatus"], 404);
+    }
+
+    #[tokio::test]
+    async fn oauth_authorization_server_warns_gracefully_on_transport_error() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        drop(listener);
+        let origin = format!("http://{addr}");
+
+        let (check, meta) = check_oauth_authorization_server(&origin).await;
+
+        assert_eq!(check.name, "oauth_authorization_server");
+        assert_eq!(check.status, "warn");
+        assert!(check.detail.contains("unreachable"));
+        assert!(!check.detail.contains('—'));
+        let fix = check.fix.as_deref().unwrap();
+        assert!(fix.contains("/.well-known/oauth-authorization-server"));
         assert!(!fix.contains('—'));
 
         assert_eq!(meta["status"], "unavailable");
