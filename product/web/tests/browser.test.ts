@@ -3259,6 +3259,13 @@ test('#security A2A Trust & Architecture page works signed-out and signed-in wit
     /translates option locally/,
   );
 
+  const discoveryLabels = await page.locator('.security-endpoints > div > dt').allTextContents();
+  assert.deepEqual(discoveryLabels, [
+    'A2A Agent Card',
+    'OAuth 2.1 metadata',
+    'MCP resource metadata',
+    'Streamable HTTP MCP',
+  ]);
   assert.equal(
     await page.locator('#discovery-agent-card').textContent(),
     `${stack.origin}/.well-known/agent-card.json`,
@@ -3266,6 +3273,11 @@ test('#security A2A Trust & Architecture page works signed-out and signed-in wit
   assert.equal(
     await page.locator('#discovery-oauth-metadata').textContent(),
     `${stack.origin}/.well-known/oauth-authorization-server`,
+  );
+  await page.locator('#discovery-protected-resource').waitFor({ state: 'visible' });
+  assert.equal(
+    await page.locator('#discovery-protected-resource').textContent(),
+    `${stack.origin}/.well-known/oauth-protected-resource/mcp`,
   );
   assert.equal(
     await page.locator('#discovery-mcp-endpoint').textContent(),
@@ -3296,6 +3308,23 @@ test('#security A2A Trust & Architecture page works signed-out and signed-in wit
   const copiedDiscoveryUrl = await page.evaluate(() => navigator.clipboard.readText());
   assert.equal(copiedDiscoveryUrl, `${stack.origin}/.well-known/agent-card.json`);
 
+  // Verify 1-click Copy on MCP Protected Resource Metadata URL writes exact URL to clipboard and shows Copied state.
+  const copyProtectedResourceBtn = page.locator('button[data-copy-setup="discovery-protected-resource"]');
+  assert.equal(
+    await copyProtectedResourceBtn.getAttribute('aria-label'),
+    'Copy MCP resource metadata URL',
+  );
+  await copyProtectedResourceBtn.click();
+  await page.waitForFunction(
+    () =>
+      document
+        .querySelector('button[data-copy-setup="discovery-protected-resource"]')
+        ?.getAttribute('data-copied') === 'true',
+  );
+  assert.match((await copyProtectedResourceBtn.textContent()) ?? '', /Copied/);
+  const copiedProtectedResourceUrl = await page.evaluate(() => navigator.clipboard.readText());
+  assert.equal(copiedProtectedResourceUrl, `${stack.origin}/.well-known/oauth-protected-resource/mcp`);
+
   // Capture #security/discovery at 1440px while Copied state + toast are visible.
   await snapUnstitched('security-discovery-1440', 1440, 900);
 
@@ -3314,6 +3343,7 @@ test('#security A2A Trust & Architecture page works signed-out and signed-in wit
       const mainText = document.querySelector('main')?.textContent ?? '';
       const hasEmDash = /[—–]/.test(mainText);
       const inlineStyles = document.querySelectorAll('main [style], footer [style]').length;
+      const dataUris = document.querySelectorAll('[src^="data:"], [href^="data:"]').length;
       const overflowPx = Math.max(0, document.documentElement.scrollWidth - window.innerWidth);
       const minFontPx = Math.min(
         ...Array.from(document.querySelectorAll<HTMLElement>('main p, main li, main dt, main dd, main a, main code, footer a'))
@@ -3329,10 +3359,11 @@ test('#security A2A Trust & Architecture page works signed-out and signed-in wit
           .filter((el) => el.offsetParent !== null)
           .map((el) => el.getBoundingClientRect().height),
       );
-      return { hasEmDash, inlineStyles, overflowPx, minFontPx, minTapPx };
+      return { hasEmDash, inlineStyles, dataUris, overflowPx, minFontPx, minTapPx };
     });
     assert.equal(metrics.hasEmDash, false, `em-dash found at ${width}px`);
     assert.equal(metrics.inlineStyles, 0, `inline style found at ${width}px`);
+    assert.equal(metrics.dataUris, 0, `data: URI found at ${width}px`);
     assert.equal(metrics.overflowPx, 0, `horizontal overflow ${metrics.overflowPx}px at ${width}px`);
     assert.ok(metrics.minFontPx >= 13, `font size ${metrics.minFontPx}px < 13px at ${width}px`);
     assert.ok(metrics.minTapPx >= 43.5, `tap target ${metrics.minTapPx}px < 44px at ${width}px`);

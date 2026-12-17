@@ -390,6 +390,12 @@ export function securityPage(options: { signedIn?: boolean; returnTo?: string } 
     '</code>' +
     '<button type="button" class="secondary" data-copy-setup="discovery-oauth-metadata" aria-label="Copy OAuth 2.1 metadata URL">Copy</button>' +
     '</div></dd></div>' +
+    '<div><dt>MCP resource metadata</dt><dd><div class="security-endpoint-row">' +
+    '<code class="security-endpoint-url" id="discovery-protected-resource" tabindex="0">' +
+    h(origin + '/.well-known/oauth-protected-resource/mcp') +
+    '</code>' +
+    '<button type="button" class="secondary" data-copy-setup="discovery-protected-resource" aria-label="Copy MCP resource metadata URL">Copy</button>' +
+    '</div></dd></div>' +
     '<div><dt>Streamable HTTP MCP</dt><dd><div class="security-endpoint-row">' +
     '<code class="security-endpoint-url" id="discovery-mcp-endpoint" tabindex="0">' +
     h(origin + '/mcp') +
