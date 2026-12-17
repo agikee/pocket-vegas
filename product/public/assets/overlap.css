@@ -2593,6 +2593,16 @@ td {
   margin-bottom: 6px;
 }
 
+.requests-boundary-note {
+  margin-top: 22px;
+  padding-top: 18px;
+  border-top: 1px solid var(--rule);
+}
+
+.requests-boundary-note .boundary-label {
+  margin-bottom: 6px;
+}
+
 /* Agents & pairing flow */
 .agent-entry {
   background: transparent;

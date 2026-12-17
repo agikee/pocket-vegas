@@ -359,6 +359,14 @@ export function requestsPage(s: SignedInState, controls: boolean): string {
     ? '<div class="empty-practice-action"><span class="sr-only" id="requests-practice-prompt">Pick a dinner spot with the practice agent.</span>' +
       '<button type="button" class="secondary" data-copy-setup="requests-practice-prompt">Copy practice prompt</button></div>'
     : '';
+  const roomIsolationNote =
+    '<section class="boundary-assurance requests-boundary-note" data-requests-boundary-note aria-label="Temporary room isolation">' +
+    '<p class="boundary-label can-see">' +
+    icon('lock') +
+    'Temporary room isolation</p>' +
+    '<p class="note">Every decision runs inside a disposable kernel-isolated room with no network access. Room dialogue is discarded on close and never written to receipts or logs.</p>' +
+    link('Kernel room isolation', 'security/isolation') +
+    '</section>';
   return (
     heading(
       'Requests',
@@ -409,6 +417,7 @@ export function requestsPage(s: SignedInState, controls: boolean): string {
       : '') +
     '</div><aside class="side">' +
     nextActionPanel(s) +
+    roomIsolationNote +
     '</aside></div>'
   );
 }

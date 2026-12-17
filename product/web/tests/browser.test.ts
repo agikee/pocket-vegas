@@ -4616,3 +4616,129 @@ test('Decision Receipt modal links 5-field proof directly to #security/receipt-c
 
   assert.deepEqual(pageErrors, []);
 });
+
+test('#requests surfaces temporary-room isolation boundary note linking to #security/isolation (Issue #28)', async (t) => {
+  const stack = await startStack(t);
+  const browser = await launchBrowser(t);
+  const captureDir = process.env.PV_CAPTURE_SCREENSHOT_DIR || '';
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const page = await ctx.newPage();
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+
+  await register(page, stack.origin, 'Morgan Ellis');
+
+  // 1. Empty #requests state: temporary-room isolation note is visible inside aside.side below .owner-next.
+  await page.locator('nav a[href="#requests"]').click();
+  await page.getByRole('heading', { name: 'Requests', exact: true }).waitFor({ state: 'visible', timeout: 10000 });
+
+  const isolationNote = page.locator('aside.side section.boundary-assurance.requests-boundary-note[data-requests-boundary-note]');
+  await isolationNote.waitFor({ state: 'visible', timeout: 10000 });
+  const emptyNoteText = (await isolationNote.textContent()) ?? '';
+  assert.match(emptyNoteText, /Temporary room isolation/);
+  assert.match(emptyNoteText, /disposable kernel-isolated room with no network access/i);
+  assert.match(emptyNoteText, /discarded on close and never written to receipts or logs/i);
+  assert.equal(emptyNoteText.includes('—'), false, 'em-dash found in requests isolation boundary note');
+
+  const placedAfterNext = await page.evaluate(() => {
+    const next = document.querySelector('aside.side .owner-next');
+    const note = document.querySelector('aside.side [data-requests-boundary-note]');
+    return Boolean(next && note && next.nextElementSibling === note);
+  });
+  assert.equal(placedAfterNext, true, 'expected [data-requests-boundary-note] directly after .owner-next in aside.side');
+
+  // 2. Populated #requests state: mock a receipt and verify note stays visible across viewports + strict CSP invariants.
+  const sampleReceipt = {
+    id: 'rec_isolation_demo_01',
+    friend: 'Samira Chen',
+    proposal: 'prop_isolation_demo_01',
+    outcome: 'agreed' as const,
+    option: 2,
+    kind: 'generic',
+    createdAt: new Date().toISOString(),
+  };
+  await page.route('**/api/v1/receipts', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify([sampleReceipt]),
+    }),
+  );
+  await page.route('**/api/v1/decision-changes*', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        requests: { order: [], changed: [] },
+        receipts: { order: [-1], changed: [{ tag: 'rec-iso-0', row: sampleReceipt }] },
+      }),
+    }),
+  );
+
+  await page.locator('nav a[href="#desk"]').click();
+  await page.locator('nav a[href="#requests"]').click();
+  await page.locator(`button[data-receipt="${sampleReceipt.id}"]`).waitFor({ state: 'visible', timeout: 10000 });
+  await isolationNote.waitFor({ state: 'visible', timeout: 10000 });
+
+  const isolationLink = isolationNote.locator('a.text-button[href="#security/isolation"]');
+  await isolationLink.waitFor({ state: 'visible', timeout: 10000 });
+  assert.equal(((await isolationLink.textContent()) ?? '').trim(), 'Kernel room isolation');
+
+  for (const [width, height, snapName] of [
+    [1440, 900, 'requests-isolation-1440'],
+    [390, 844, 'requests-isolation-390'],
+    [320, 680, 'requests-isolation-320'],
+  ] as const) {
+    await page.setViewportSize({ width, height });
+    await assertDesignInvariants(page, snapName);
+    const metrics = await page.evaluate(() => {
+      const note = document.querySelector<HTMLElement>('[data-requests-boundary-note]');
+      const label = note?.querySelector<HTMLElement>('.boundary-label');
+      const copy = note?.querySelector<HTMLElement>('.note');
+      const link = note?.querySelector<HTMLElement>('a.text-button');
+      const inlineStyles = document.querySelectorAll('[style]').length;
+      const dataUris = Array.from(document.querySelectorAll('img[src], [href]')).filter((el) =>
+        (el.getAttribute('src') ?? el.getAttribute('href') ?? '').startsWith('data:'),
+      ).length;
+      const overflowPx = Math.max(0, document.documentElement.scrollWidth - window.innerWidth);
+      return {
+        labelFontSize: label ? parseFloat(getComputedStyle(label).fontSize) : 0,
+        copyFontSize: copy ? parseFloat(getComputedStyle(copy).fontSize) : 0,
+        linkFontSize: link ? parseFloat(getComputedStyle(link).fontSize) : 0,
+        linkHeight: link ? link.getBoundingClientRect().height : 0,
+        inlineStyles,
+        dataUris,
+        overflowPx,
+      };
+    });
+    assert.ok(metrics.labelFontSize >= 13, `label font ${metrics.labelFontSize}px < 13px at ${width}px`);
+    assert.ok(metrics.copyFontSize >= 13, `copy font ${metrics.copyFontSize}px < 13px at ${width}px`);
+    assert.ok(metrics.linkFontSize >= 13, `link font ${metrics.linkFontSize}px < 13px at ${width}px`);
+    assert.ok(metrics.linkHeight >= 43.5, `Kernel room isolation tap height ${metrics.linkHeight}px < 44px at ${width}px`);
+    assert.equal(metrics.inlineStyles, 0, `inline style found at ${width}px`);
+    assert.equal(metrics.dataUris, 0, `data: URI found at ${width}px`);
+    assert.equal(metrics.overflowPx, 0, `horizontal overflow ${metrics.overflowPx}px at ${width}px`);
+    if (captureDir) {
+      if (width < 1440) {
+        await isolationNote.scrollIntoViewIfNeeded();
+      }
+      await page.screenshot({
+        path: join(captureDir, `${snapName}.png`),
+        fullPage: false,
+        animations: 'disabled',
+      });
+    }
+  }
+
+  // 3. Click Kernel room isolation -> navigates to #security/isolation and focuses #security-isolation.
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await isolationLink.click();
+
+  const isolationHeading = page.locator('#security-isolation');
+  await isolationHeading.waitFor({ state: 'visible', timeout: 10000 });
+  assert.equal(await page.evaluate(() => location.hash), '#security/isolation');
+  assert.equal((await isolationHeading.textContent())?.trim(), 'Kernel room isolation');
+  assert.equal(await page.evaluate(() => document.activeElement?.id), 'security-isolation');
+
+  assert.deepEqual(pageErrors, []);
+});
