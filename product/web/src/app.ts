@@ -66,6 +66,7 @@ import {
   hostSubmitLabel,
   hosted,
   isHostSlug,
+  linkBoundaryNote,
   pairingBody,
   segmentSummary,
   setConnectorPlatforms,
@@ -926,6 +927,10 @@ function updateHostForm(form: HTMLFormElement): void {
   if (guideEl) {
     guideEl.innerHTML = hostGuideMarkup(host, pilot());
   }
+  const boundaryNoteEl = form.querySelector<HTMLElement>('[data-link-boundary-note]');
+  if (boundaryNoteEl) boundaryNoteEl.dataset.linkBoundarySegment = group;
+  const boundaryCopyEl = form.querySelector<HTMLElement>('[data-link-boundary-copy]');
+  if (boundaryCopyEl) boundaryCopyEl.textContent = linkBoundaryNote(host);
   for (const key of Object.keys(permissions)) {
     const input = formInput(form, key);
     if (!input) continue;

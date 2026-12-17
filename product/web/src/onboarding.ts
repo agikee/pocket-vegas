@@ -209,6 +209,12 @@ export function hostSubmitLabel(host: string): string {
   return 'Create pairing code';
 }
 
+export function linkBoundaryNote(host: string): string {
+  return hostGroup(host) === 'remote'
+    ? 'This connection only grants the actions checked above over HTTPS. Room transcripts are discarded on close, and you can revoke access anytime.'
+    : 'This pairing only grants the actions checked above. Your private local files stay on your device, and you can revoke this credential anytime.';
+}
+
 export function remoteMcpPreview(pilot = false): string {
   return (
     '<details class="request-details dots-guide"><summary>View remote MCP setup</summary><ol>' +

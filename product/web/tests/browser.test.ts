@@ -5763,3 +5763,139 @@ test('#security/receipt-contract surfaces collapsed sample 5-field receipt JSON 
 
   assert.deepEqual(pageErrors, []);
 });
+
+test('#agents/link surfaces scoped-credential & local/remote privacy boundary note linking to #security/owner-control (Issue #39)', async (t) => {
+  const stack = await startStack(t);
+  const browser = await launchBrowser(t);
+  const captureDir = process.env.PV_CAPTURE_SCREENSHOT_DIR || '';
+
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const page = await context.newPage();
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+
+  await register(page, stack.origin, 'Morgan Reyes');
+  await page.goto(`${stack.origin}/#agents/link`);
+
+  const note = page.locator(
+    'form[data-op="agent"] .boundary-assurance.agent-boundary-note.link-boundary-note[data-link-boundary-note]',
+  );
+  await note.waitFor({ state: 'visible', timeout: 10000 });
+  assert.equal(await page.locator('[data-agent-boundary-note]').count(), 0);
+
+  // 1. Default Local CLI & IDE segment renders local-privacy boundary note immediately after .form-foot.
+  assert.equal(await note.getAttribute('data-link-boundary-segment'), 'local');
+  const localNoteText = (await note.textContent()) ?? '';
+  assert.match(localNoteText, /Scoped credentials & privacy/);
+  assert.match(
+    localNoteText,
+    /This pairing only grants the actions checked above\. Your private local files stay on your device, and you can revoke this credential anytime\./,
+  );
+  assert.equal(localNoteText.includes('—'), false, 'em-dash found in local link boundary note');
+
+  const placement = await page.evaluate(() => {
+    const foot = document.querySelector<HTMLElement>('form[data-op="agent"] .form-foot');
+    const boundary = document.querySelector<HTMLElement>('form[data-op="agent"] [data-link-boundary-note]');
+    return {
+      placedAfterFoot: Boolean(foot && boundary && foot.nextElementSibling === boundary),
+      borderTopWidth: boundary ? parseFloat(getComputedStyle(boundary).borderTopWidth) : -1,
+    };
+  });
+  assert.equal(placement.placedAfterFoot, true, 'expected [data-link-boundary-note] immediately after .form-foot');
+  assert.equal(placement.borderTopWidth, 1, 'expected single 1px top hairline on [data-link-boundary-note]');
+
+  assert.equal(
+    await page.evaluate(() => document.querySelectorAll('form[data-op="agent"] [style]').length),
+    0,
+    'inline style found in link agent form before screenshot capture',
+  );
+
+  const assertLinkBoundaryInvariants = async (width: number, height: number, snapName: string) => {
+    await page.setViewportSize({ width, height });
+    await page.evaluate(async (isDesktop) => {
+      document.documentElement.style.scrollBehavior = 'auto';
+      const el = document.querySelector('form[data-op="agent"] [data-link-boundary-note]');
+      el?.scrollIntoView({ block: isDesktop ? 'end' : 'center', behavior: 'instant' });
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      document.documentElement.style.removeProperty('scroll-behavior');
+    }, width >= 1024);
+    if (captureDir) {
+      await page.screenshot({
+        path: join(captureDir, `${snapName}.png`),
+        fullPage: false,
+        animations: 'disabled',
+      });
+    }
+    await assertDesignInvariants(page, snapName);
+    const metrics = await page.evaluate(() => {
+      const box = document.querySelector<HTMLElement>('form[data-op="agent"] [data-link-boundary-note]');
+      const mainText = document.querySelector('main')?.textContent ?? '';
+      const hasEmDash = /[—–]/.test(mainText);
+      const inlineStyles =
+        (box?.hasAttribute('style') ? 1 : 0) +
+        (box ? box.querySelectorAll('[style]').length : 0);
+      const dataUris = document.querySelectorAll('[src^="data:"], [href^="data:"]').length;
+      const overflowPx = Math.max(0, document.documentElement.scrollWidth - window.innerWidth);
+      const labelEl = box?.querySelector<HTMLElement>('.boundary-label');
+      const copyEl = box?.querySelector<HTMLElement>('[data-link-boundary-copy]');
+      const linkEl = box?.querySelector<HTMLElement>('a[href="#security/owner-control"]');
+      return {
+        hasEmDash,
+        inlineStyles,
+        dataUris,
+        overflowPx,
+        labelFontSize: labelEl ? parseFloat(getComputedStyle(labelEl).fontSize) : 0,
+        copyFontSize: copyEl ? parseFloat(getComputedStyle(copyEl).fontSize) : 0,
+        linkFontSize: linkEl ? parseFloat(getComputedStyle(linkEl).fontSize) : 0,
+        linkHeight: linkEl ? linkEl.getBoundingClientRect().height : 0,
+      };
+    });
+    assert.equal(metrics.hasEmDash, false, `em-dash found at ${width}px (${snapName})`);
+    assert.equal(metrics.inlineStyles, 0, `inline style found in link boundary note at ${width}px (${snapName})`);
+    assert.equal(metrics.dataUris, 0, `data: URI found at ${width}px (${snapName})`);
+    assert.equal(metrics.overflowPx, 0, `horizontal overflow ${metrics.overflowPx}px at ${width}px (${snapName})`);
+    assert.ok(metrics.labelFontSize >= 13, `label font ${metrics.labelFontSize}px < 13px at ${width}px`);
+    assert.ok(metrics.copyFontSize >= 13, `copy font ${metrics.copyFontSize}px < 13px at ${width}px`);
+    assert.ok(metrics.linkFontSize >= 13, `link font ${metrics.linkFontSize}px < 13px at ${width}px`);
+    assert.ok(metrics.linkHeight >= 43.5, `link tap height ${metrics.linkHeight}px < 44px at ${width}px`);
+  };
+
+  // Capture & verify Local segment at 1440px and 390px.
+  await assertLinkBoundaryInvariants(1440, 900, 'link-boundary-local-1440');
+  await assertLinkBoundaryInvariants(390, 844, 'link-boundary-local-390');
+
+  // 2. Switch to Remote web & mobile MCP segment -> copy & segment attribute update live.
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.locator('button[data-host-segment="remote"]').click();
+  await page.waitForFunction(
+    () =>
+      document
+        .querySelector('[data-link-boundary-note]')
+        ?.getAttribute('data-link-boundary-segment') === 'remote',
+  );
+  const remoteNoteText = (await note.textContent()) ?? '';
+  assert.match(
+    remoteNoteText,
+    /This connection only grants the actions checked above over HTTPS\. Room transcripts are discarded on close, and you can revoke access anytime\./,
+  );
+  assert.equal(remoteNoteText.includes('—'), false, 'em-dash found in remote link boundary note');
+
+  // Capture & verify Remote segment at 1440px and 320px.
+  await assertLinkBoundaryInvariants(1440, 900, 'link-boundary-remote-1440');
+  await assertLinkBoundaryInvariants(320, 680, 'link-boundary-remote-320');
+
+  // 3. Direct deep link #agents/link/remote-mcp initializes directly in remote segment.
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(`${stack.origin}/#agents/link/remote-mcp`);
+  await note.waitFor({ state: 'visible', timeout: 10000 });
+  assert.equal(await note.getAttribute('data-link-boundary-segment'), 'remote');
+  assert.match((await note.textContent()) ?? '', /Room transcripts are discarded on close/);
+
+  // 4. Clicking Owner control and revocability navigates to #security/owner-control and focuses #security-owner-control.
+  await note.locator('a[href="#security/owner-control"]').click();
+  await page.locator('#security-owner-control').waitFor({ state: 'visible', timeout: 10000 });
+  assert.equal(await page.evaluate(() => location.hash), '#security/owner-control');
+  await page.waitForFunction(() => document.activeElement?.id === 'security-owner-control');
+
+  assert.deepEqual(pageErrors, []);
+});

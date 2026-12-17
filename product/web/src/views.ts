@@ -31,11 +31,13 @@ import {
   cloudUnavailable,
   connectionPanel,
   hosted,
+  hostGroup,
   hostGuideMarkup,
   hostName,
   hostSelect,
   hostNote,
   hostSubmitLabel,
+  linkBoundaryNote,
   stateLabel,
   supportsAction,
 } from './onboarding.ts';
@@ -1448,7 +1450,17 @@ export function agentsPage(
         '<p class="note">This agent can only perform the checked actions above. Disconnecting revokes its credential immediately without touching your private local files or past five-field receipts.</p>' +
         link('Owner control and revocability', 'security/owner-control') +
         '</div>'
-      : '') +
+      : '<div class="boundary-assurance agent-boundary-note link-boundary-note" data-link-boundary-note data-link-boundary-segment="' +
+        h(hostGroup(selectedHost)) +
+        '">' +
+        '<p class="boundary-label can-see">' +
+        icon('lock') +
+        'Scoped credentials &amp; privacy</p>' +
+        '<p class="note" data-link-boundary-copy>' +
+        h(linkBoundaryNote(selectedHost)) +
+        '</p>' +
+        link('Owner control and revocability', 'security/owner-control') +
+        '</div>') +
     '</form>';
   const linkAside =
     '<aside class="side link-aside"><h2 class="panel-title">How linking works</h2>' +
