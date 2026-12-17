@@ -270,7 +270,12 @@ export function policyPage(
       ? '<p>Your processing permission applies to future conversations. Private requests are unavailable on this installation.</p>'
       : '';
   const title = heading('Terms & Privacy');
-  if (!policyAvailable(notice)) return title + unavailablePolicy() + link(action, destination);
+  const actions =
+    '<div class="policy-actions">' +
+    link(action, destination) +
+    link('Security & A2A architecture', 'security') +
+    '</div>';
+  if (!policyAvailable(notice)) return title + unavailablePolicy() + actions;
   return (
     title +
     '<article class="policy-document"><section aria-labelledby="policy-terms"><h2 id="policy-terms" tabindex="-1">Terms of Service</h2>' +
@@ -289,9 +294,9 @@ export function policyPage(
     h(notice.termsVersion) +
     ' · Privacy version ' +
     h(notice.privacyVersion) +
-    '</p><div class="policy-actions">' +
-    link(action, destination) +
-    '</div></article>'
+    '</p>' +
+    actions +
+    '</article>'
   );
 }
 

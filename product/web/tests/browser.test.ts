@@ -5028,3 +5028,138 @@ test('#friends surfaces mutual-trust boundary note linking to #security/owner-co
 
   assert.deepEqual(pageErrors, []);
 });
+
+test('#terms and #terms/privacy cross-link to #security in .policy-actions (Issue #31)', async (t) => {
+  const stack = await startStack(t);
+  const browser = await launchBrowser(t);
+  const captureDir = process.env.PV_CAPTURE_SCREENSHOT_DIR || '';
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const page = await ctx.newPage();
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+
+  // 1. Signed-out #terms and #terms/privacy render Go to signup + Security & A2A architecture.
+  await page.goto(`${stack.origin}/#terms`);
+  await page.getByRole('heading', { level: 1, name: 'Terms & Privacy' }).waitFor({ state: 'visible', timeout: 10000 });
+  const termsLinks = page.locator('.policy-document .policy-actions a');
+  assert.deepEqual(
+    (await termsLinks.allTextContents()).map((s) => s.trim()),
+    ['Go to signup', 'Security & A2A architecture'],
+  );
+  assert.equal(await termsLinks.nth(0).getAttribute('href'), '#signup');
+  assert.equal(await termsLinks.nth(1).getAttribute('href'), '#security');
+
+  await page.goto(`${stack.origin}/#terms/privacy`);
+  await page.locator('#policy-privacy').waitFor({ state: 'visible', timeout: 10000 });
+  assert.deepEqual(
+    (await termsLinks.allTextContents()).map((s) => s.trim()),
+    ['Go to signup', 'Security & A2A architecture'],
+  );
+  const actionsText = (await page.locator('.policy-document .policy-actions').textContent()) ?? '';
+  assert.equal(actionsText.includes('—'), false, 'em-dash found in .policy-actions');
+
+  const viewports = [
+    [1440, 900, 'terms-security-link-1440'],
+    [390, 844, 'terms-security-link-390'],
+    [320, 680, 'terms-security-link-320'],
+  ] as const;
+
+  for (const [width, height, snapName] of viewports) {
+    await page.setViewportSize({ width, height });
+    await assertDesignInvariants(page, snapName);
+    const metrics = await page.evaluate(() => {
+      const links = Array.from(document.querySelectorAll<HTMLElement>('.policy-document .policy-actions a'));
+      const fontSizes = links.map((el) => parseFloat(getComputedStyle(el).fontSize));
+      const tapHeights = links.map((el) => el.getBoundingClientRect().height);
+      const inlineStyles = document.querySelectorAll('[style]').length;
+      const dataUris = Array.from(document.querySelectorAll('img[src], [href]')).filter((el) =>
+        (el.getAttribute('src') ?? el.getAttribute('href') ?? '').startsWith('data:'),
+      ).length;
+      const overflowPx = Math.max(0, document.documentElement.scrollWidth - window.innerWidth);
+      return { fontSizes, tapHeights, inlineStyles, dataUris, overflowPx };
+    });
+    assert.equal(metrics.fontSizes.length, 2, `expected 2 links in .policy-actions at ${width}px`);
+    for (const fs of metrics.fontSizes) {
+      assert.ok(fs >= 13, `link font size ${fs}px < 13px at ${width}px`);
+    }
+    for (const h of metrics.tapHeights) {
+      assert.ok(h >= 43.5, `link tap height ${h}px < 44px at ${width}px`);
+    }
+    assert.equal(metrics.inlineStyles, 0, `inline style found at ${width}px`);
+    assert.equal(metrics.dataUris, 0, `data: URI found at ${width}px`);
+    assert.equal(metrics.overflowPx, 0, `horizontal overflow ${metrics.overflowPx}px at ${width}px`);
+  }
+
+  if (captureDir) {
+    for (const [width, height, snapName] of viewports) {
+      await page.setViewportSize({ width, height });
+      await page.locator('.policy-document .policy-actions').scrollIntoViewIfNeeded();
+      await page.screenshot({
+        path: join(captureDir, `${snapName}.png`),
+        fullPage: false,
+        animations: 'disabled',
+      });
+    }
+  }
+
+  // Clicking Security & A2A architecture while signed out navigates cleanly to #security.
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.locator('.policy-document .policy-actions a[href="#security"]').click();
+  await page.getByRole('heading', { level: 1, name: 'Security & A2A architecture' }).waitFor({ state: 'visible', timeout: 10000 });
+  assert.equal(await page.evaluate(() => location.hash), '#security');
+
+  // 2. Active signup draft round-trip: #signup -> #terms/privacy -> #security -> Back to signup preserves draft.
+  await page.goto(`${stack.origin}/#signup`);
+  await page.getByRole('heading', { level: 1, name: 'Create your account' }).waitFor({ state: 'visible', timeout: 10000 });
+  await page.locator('[data-op="signup"] input[name="name"]').fill('Taylor Brooks');
+  await page.locator('[data-op="signup"] input[name="email"]').fill('taylor@example.test');
+  await page.locator('[data-op="signup"] input[name="handle"]').fill('taylorbrooks');
+  await page.locator('[data-op="signup"] input[name="password"]').fill('correct horse battery staple');
+  await page.locator('#signup-agreement').check();
+
+  await page.locator('.signup-agreement a[href="#terms/privacy"]').click();
+  await page.locator('#policy-privacy').waitFor({ state: 'visible', timeout: 10000 });
+  assert.deepEqual(
+    (await page.locator('.policy-document .policy-actions a').allTextContents()).map((s) => s.trim()),
+    ['Back to signup', 'Security & A2A architecture'],
+  );
+
+  await page.locator('.policy-document .policy-actions a[href="#security"]').click();
+  await page.getByRole('heading', { level: 1, name: 'Security & A2A architecture' }).waitFor({ state: 'visible', timeout: 10000 });
+  assert.equal(await page.evaluate(() => location.hash), '#security');
+  const backBtn = page.locator('.security-document .policy-actions a.primary');
+  assert.equal(((await backBtn.textContent()) ?? '').trim(), 'Back to signup');
+  await backBtn.click();
+
+  await page.getByRole('heading', { level: 1, name: 'Create your account' }).waitFor({ state: 'visible', timeout: 10000 });
+  assert.equal(await page.evaluate(() => location.hash), '#signup');
+  assert.equal(await page.locator('[data-op="signup"] input[name="name"]').inputValue(), 'Taylor Brooks');
+  assert.equal(await page.locator('[data-op="signup"] input[name="email"]').inputValue(), 'taylor@example.test');
+  assert.equal(await page.locator('[data-op="signup"] input[name="handle"]').inputValue(), 'taylorbrooks');
+  assert.equal(
+    await page.locator('[data-op="signup"] input[name="password"]').inputValue(),
+    'correct horse battery staple',
+  );
+  assert.equal(await page.locator('#signup-agreement').isChecked(), true);
+
+  // 3. Signed-in #terms/privacy shows Back to Settings + Security & A2A architecture and navigates cleanly to #security.
+  await register(page, stack.origin, 'Jordan Rivera');
+  await page.goto(`${stack.origin}/#terms/privacy`);
+  await page.locator('#policy-privacy').waitFor({ state: 'visible', timeout: 10000 });
+  assert.deepEqual(
+    (await page.locator('.policy-document .policy-actions a').allTextContents()).map((s) => s.trim()),
+    ['Back to Settings', 'Security & A2A architecture'],
+  );
+  assert.equal(await page.locator('.policy-document .policy-actions a').nth(0).getAttribute('href'), '#settings');
+  assert.equal(await page.locator('.policy-document .policy-actions a').nth(1).getAttribute('href'), '#security');
+
+  await page.locator('.policy-document .policy-actions a[href="#security"]').click();
+  await page.getByRole('heading', { level: 1, name: 'Security & A2A architecture' }).waitFor({ state: 'visible', timeout: 10000 });
+  assert.equal(await page.evaluate(() => location.hash), '#security');
+  assert.deepEqual(
+    (await page.locator('.security-document .policy-actions a').allTextContents()).map((s) => s.trim()),
+    ['Back to Desk', 'Open Settings', 'Read Terms & Privacy'],
+  );
+
+  assert.deepEqual(pageErrors, []);
+});
