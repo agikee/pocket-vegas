@@ -1896,7 +1896,7 @@ async function verifyLiveAgentCard(button: HTMLButtonElement): Promise<void> {
   resultEl.innerHTML =
     '<div class="receipt-proof verify-card-panel" data-verify-state="loading">' +
     '<p class="boundary-label">Checking live Agent Card...</p>' +
-    '<p class="verify-card-summary">Fetching <code class="spec-token">/.well-known/agent-card.json</code>, <code class="spec-token">/.well-known/oauth-authorization-server</code>, and <code class="spec-token">/.well-known/oauth-protected-resource/mcp</code> without credentials.</p>' +
+    '<p class="verify-card-summary">Fetching <code class="spec-token">/.well-known/agent-card.json</code>, <code class="spec-token">/.well-known/oauth-authorization-server</code>, <code class="spec-token">/.well-known/oauth-protected-resource/mcp</code>, and <code class="spec-token">/.well-known/security.txt</code> without credentials.</p>' +
     '</div>';
 
   const renderError = (summaryHtml: string): void => {
@@ -1957,10 +1957,41 @@ async function verifyLiveAgentCard(button: HTMLButtonElement): Promise<void> {
         }),
       );
 
-    const [res, oauthMetaResult, mcpMetaResult] = await Promise.all([
+    const fetchTextOpts: RequestInit = {
+      method: 'GET',
+      credentials: 'omit',
+      headers: { Accept: 'text/plain' },
+      signal: controller.signal,
+    };
+    const fetchSecurityTxt = (): Promise<{ ok: true; text: string } | { ok: false; issue: string }> =>
+      fetch('/.well-known/security.txt', fetchTextOpts).then(
+        async (secRes) => {
+          if (!secRes.ok) {
+            return {
+              ok: false as const,
+              issue: 'Security contact (/.well-known/security.txt) returned HTTP ' + secRes.status + '.',
+            };
+          }
+          try {
+            return { ok: true as const, text: await secRes.text() };
+          } catch {
+            return {
+              ok: false as const,
+              issue: 'Could not reach security contact (/.well-known/security.txt) from this browser.',
+            };
+          }
+        },
+        () => ({
+          ok: false as const,
+          issue: 'Could not reach security contact (/.well-known/security.txt) from this browser.',
+        }),
+      );
+
+    const [res, oauthMetaResult, mcpMetaResult, securityTxtResult] = await Promise.all([
       fetch('/.well-known/agent-card.json', fetchOpts),
       fetchWellKnownJson('/.well-known/oauth-authorization-server', 'OAuth 2.1 metadata'),
       fetchWellKnownJson('/.well-known/oauth-protected-resource/mcp', 'MCP resource metadata'),
+      fetchSecurityTxt(),
     ]);
     if (!res.ok) {
       renderError(
@@ -2069,6 +2100,53 @@ async function verifyLiveAgentCard(button: HTMLButtonElement): Promise<void> {
       }
     }
 
+    const expectedSecurityCanonical = expectedOrigin + '/.well-known/security.txt';
+    let securityExpiresDate = '';
+    if (!securityTxtResult.ok) {
+      issues.push(securityTxtResult.issue);
+    } else {
+      const contacts: string[] = [];
+      const canonicals: string[] = [];
+      const expiresValues: string[] = [];
+      for (const rawLine of securityTxtResult.text.split(/\r?\n/)) {
+        const line = rawLine.trim();
+        if (!line || line.startsWith('#')) continue;
+        const match = /^([A-Za-z-]+):\s*(.*)$/.exec(line);
+        if (!match) continue;
+        const field = (match[1] ?? '').toLowerCase();
+        const value = (match[2] ?? '').trim();
+        if (!value) continue;
+        if (field === 'contact') contacts.push(value);
+        else if (field === 'canonical') canonicals.push(value);
+        else if (field === 'expires') expiresValues.push(value);
+      }
+      if (contacts.length === 0) {
+        issues.push('Security contact (/.well-known/security.txt) is missing a Contact field.');
+      }
+      if (!canonicals.includes(expectedSecurityCanonical)) {
+        issues.push(
+          'Security contact (/.well-known/security.txt) Canonical does not match ' +
+            expectedSecurityCanonical +
+            '.',
+        );
+      }
+      const expiresRaw = expiresValues[0] ?? '';
+      const isoTimestampPattern =
+        /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/i;
+      const expiresMs = isoTimestampPattern.test(expiresRaw) ? Date.parse(expiresRaw) : Number.NaN;
+      if (!Number.isFinite(expiresMs)) {
+        issues.push('Security contact (/.well-known/security.txt) is missing a valid Expires timestamp.');
+      } else if (expiresMs <= Date.now()) {
+        issues.push(
+          'Security contact (/.well-known/security.txt) Expires timestamp (' +
+            expiresRaw +
+            ') is in the past.',
+        );
+      } else {
+        securityExpiresDate = new Date(expiresMs).toISOString().slice(0, 10);
+      }
+    }
+
     const prettyJson = JSON.stringify(card, null, 2);
     if (!resultEl.isConnected) return;
     if (issues.length === 0) {
@@ -2092,6 +2170,11 @@ async function verifyLiveAgentCard(button: HTMLButtonElement): Promise<void> {
         '<li>OAuth 2.1 metadata: <code class="spec-token">' +
         h(expectedOrigin) +
         '</code> (PKCE <code class="spec-token">S256</code>)</li>' +
+        '<li>Security contact: <code class="spec-token">' +
+        h(expectedSecurityCanonical) +
+        '</code> (expires <code class="spec-token">' +
+        h(securityExpiresDate) +
+        '</code>)</li>' +
         '</ul>' +
         '<details class="request-details verify-card-json">' +
         '<summary>Inspect raw Agent Card JSON</summary>' +

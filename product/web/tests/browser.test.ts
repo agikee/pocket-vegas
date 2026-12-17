@@ -4312,10 +4312,11 @@ test('#security/discovery live Verify Agent Card check verifies 200 card, expand
   const resultEl = page.locator('[data-verify-card-result]');
   assert.equal(await resultEl.isHidden(), true);
 
-  // 1. Live 200 verification against local pv-api with credentials omitted on all three well-known endpoints.
+  // 1. Live 200 verification against local pv-api with credentials omitted on all four well-known endpoints.
   const cardRequests: { cookie: string | undefined; auth: string | undefined }[] = [];
   const oauthMetaRequests: { cookie: string | undefined; auth: string | undefined }[] = [];
   const mcpMetaRequests: { cookie: string | undefined; auth: string | undefined }[] = [];
+  const securityTxtRequests: { cookie: string | undefined; auth: string | undefined }[] = [];
   const onRequest = (req: import('playwright').Request) => {
     const pathname = new URL(req.url()).pathname;
     if (pathname === '/.well-known/agent-card.json') {
@@ -4327,6 +4328,9 @@ test('#security/discovery live Verify Agent Card check verifies 200 card, expand
     } else if (pathname === '/.well-known/oauth-protected-resource/mcp') {
       const hdrs = req.headers();
       mcpMetaRequests.push({ cookie: hdrs['cookie'], auth: hdrs['authorization'] });
+    } else if (pathname === '/.well-known/security.txt') {
+      const hdrs = req.headers();
+      securityTxtRequests.push({ cookie: hdrs['cookie'], auth: hdrs['authorization'] });
     }
   };
   page.on('request', onRequest);
@@ -4361,6 +4365,17 @@ test('#security/discovery live Verify Agent Card check verifies 200 card, expand
     undefined,
     'oauth-protected-resource/mcp fetch must omit Authorization header',
   );
+  assert.equal(securityTxtRequests.length, 1, 'expected exactly one security.txt fetch');
+  assert.equal(
+    securityTxtRequests[0]?.cookie,
+    undefined,
+    'security.txt fetch must omit Cookie header',
+  );
+  assert.equal(
+    securityTxtRequests[0]?.auth,
+    undefined,
+    'security.txt fetch must omit Authorization header',
+  );
 
   const verifiedText = (await verifiedPanel.textContent()) ?? '';
   assert.match(verifiedText, /Live Agent Card verified/);
@@ -4376,13 +4391,17 @@ test('#security/discovery live Verify Agent Card check verifies 200 card, expand
     verifiedText.includes(`OAuth 2.1 metadata: ${stack.origin} (PKCE S256)`),
     'expected RFC 8414 OAuth 2.1 metadata bullet in verified panel',
   );
-  assert.equal(await verifiedPanel.locator('.verify-card-checks li').count(), 6);
+  assert.ok(
+    verifiedText.includes(`Security contact: ${stack.origin}/.well-known/security.txt (expires 2027-12-15)`),
+    'expected RFC 9116 security.txt bullet in verified panel',
+  );
+  assert.equal(await verifiedPanel.locator('.verify-card-checks li').count(), 7);
 
   // Strict CSP, zero em-dashes, font >= 13px, tap >= 44px, 0px overflow across 1440 / 390 / 320.
   for (const [width, height, snapName, focusSnapName] of [
-    [1440, 900, 'security-verify-verified-1440', 'verify-rfc8414-1440'],
-    [390, 844, 'security-verify-390', 'verify-rfc8414-390'],
-    [320, 680, 'security-verify-320', 'verify-rfc8414-320'],
+    [1440, 900, 'security-verify-verified-1440', 'verify-rfc9116-1440'],
+    [390, 844, 'security-verify-390', 'verify-rfc9116-390'],
+    [320, 680, 'security-verify-320', 'verify-rfc9116-320'],
   ] as const) {
     await page.setViewportSize({ width, height });
     await page.evaluate(() => {
@@ -4643,6 +4662,101 @@ test('#security/discovery live Verify Agent Card check verifies 200 card, expand
   );
   assert.equal(/[—–]/.test(oauthNetErrText), false);
   await page.unroute('**/.well-known/oauth-authorization-server');
+
+  // 3g. Mismatch state when RFC 9116 security.txt has missing Contact, drifted Canonical, and expired Expires.
+  await page.route('**/.well-known/security.txt', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'text/plain; charset=utf-8',
+      body: [
+        'Canonical: https://wrong.example/.well-known/security.txt',
+        'Expires: 2020-01-01T00:00:00Z',
+        '',
+      ].join('\n'),
+    });
+  });
+  await verifyBtn.click();
+  await mismatchPanel.waitFor({ state: 'visible', timeout: 10000 });
+  const driftedSecText = (await mismatchPanel.textContent()) ?? '';
+  assert.match(driftedSecText, /Agent Card check found differences/);
+  assert.ok(
+    driftedSecText.includes('Security contact (/.well-known/security.txt) is missing a Contact field.'),
+    'expected missing Contact mismatch bullet',
+  );
+  assert.ok(
+    driftedSecText.includes(
+      `Security contact (/.well-known/security.txt) Canonical does not match ${stack.origin}/.well-known/security.txt.`,
+    ),
+    'expected drifted Canonical mismatch bullet',
+  );
+  assert.ok(
+    driftedSecText.includes(
+      'Security contact (/.well-known/security.txt) Expires timestamp (2020-01-01T00:00:00Z) is in the past.',
+    ),
+    'expected expired Expires mismatch bullet',
+  );
+  assert.equal(await mismatchPanel.locator('details.verify-card-json').isVisible(), true);
+  assert.equal(/[—–]/.test(driftedSecText), false);
+  await page.unroute('**/.well-known/security.txt');
+
+  // 3h. Mismatch state when RFC 9116 security.txt has an invalid Expires timestamp.
+  await page.route('**/.well-known/security.txt', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'text/plain; charset=utf-8',
+      body: [
+        `Contact: ${stack.origin}/#security`,
+        `Canonical: ${stack.origin}/.well-known/security.txt`,
+        'Expires: not-a-timestamp',
+        '',
+      ].join('\n'),
+    });
+  });
+  await verifyBtn.click();
+  await mismatchPanel.waitFor({ state: 'visible', timeout: 10000 });
+  const invalidExpSecText = (await mismatchPanel.textContent()) ?? '';
+  assert.match(invalidExpSecText, /Agent Card check found differences/);
+  assert.ok(
+    invalidExpSecText.includes(
+      'Security contact (/.well-known/security.txt) is missing a valid Expires timestamp.',
+    ),
+    'expected invalid Expires mismatch bullet',
+  );
+  assert.equal(await mismatchPanel.locator('details.verify-card-json').isVisible(), true);
+  assert.equal(/[—–]/.test(invalidExpSecText), false);
+  await page.unroute('**/.well-known/security.txt');
+
+  // 3i. Mismatch state when RFC 9116 security.txt returns HTTP 404.
+  await page.route('**/.well-known/security.txt', async (route) => {
+    await route.fulfill({ status: 404, contentType: 'text/plain', body: 'not found' });
+  });
+  await verifyBtn.click();
+  await mismatchPanel.waitFor({ state: 'visible', timeout: 10000 });
+  const sec404Text = (await mismatchPanel.textContent()) ?? '';
+  assert.match(sec404Text, /Agent Card check found differences/);
+  assert.match(
+    sec404Text,
+    /Security contact \(\/\.well-known\/security\.txt\) returned HTTP 404\./,
+  );
+  assert.equal(await mismatchPanel.locator('details.verify-card-json').isVisible(), true);
+  assert.equal(/[—–]/.test(sec404Text), false);
+  await page.unroute('**/.well-known/security.txt');
+
+  // 3j. Mismatch state when RFC 9116 security.txt fails with a network error.
+  await page.route('**/.well-known/security.txt', async (route) => {
+    await route.abort('failed');
+  });
+  await verifyBtn.click();
+  await mismatchPanel.waitFor({ state: 'visible', timeout: 10000 });
+  const secNetErrText = (await mismatchPanel.textContent()) ?? '';
+  assert.match(secNetErrText, /Agent Card check found differences/);
+  assert.match(
+    secNetErrText,
+    /Could not reach security contact \(\/\.well-known\/security\.txt\) from this browser\./,
+  );
+  assert.equal(await mismatchPanel.locator('details.verify-card-json').isVisible(), true);
+  assert.equal(/[—–]/.test(secNetErrText), false);
+  await page.unroute('**/.well-known/security.txt');
 
   // 4. 404 fallback via page.route.
   await page.route('**/.well-known/agent-card.json', async (route) => {
