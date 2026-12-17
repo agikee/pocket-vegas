@@ -5621,3 +5621,160 @@ async fn cli_doctor_verifies_a2a_agent_card_valid_missing_mismatched_and_timeout
     server_handle.abort();
     let _ = fs::remove_dir_all(&root);
 }
+
+#[tokio::test]
+async fn cli_doctor_verifies_all_well_known_discovery_endpoints_against_real_pv_api() {
+    let env = TestEnv::start(55658).await;
+    let bin = env!("CARGO_BIN_EXE_pocketvegas");
+
+    let mut owner = OwnerHttp::new(&env.origin);
+    owner.signup("Discovery Owner", "disc_owner").await;
+
+    let agent = owner
+        .call(
+            "POST",
+            "/agents",
+            Some(json!({
+                "name": "Discovery Cursor",
+                "host": "cursor",
+                "scopes": ["friends", "requests", "receipts"]
+            })),
+        )
+        .await;
+    let aid = agent["id"].as_str().unwrap().to_string();
+    let home_dir = env.dir.join("home-disc");
+    let daemon_dir = env.dir.join("daemons-disc");
+    fs::create_dir_all(&home_dir).unwrap();
+    fs::create_dir_all(&daemon_dir).unwrap();
+    let agent_file = home_dir
+        .join(".config/pocketvegas/connections")
+        .join(&aid)
+        .join("agent.json");
+    link_device(
+        &env.origin,
+        agent["pairingCode"].as_str().unwrap(),
+        &agent_file,
+        Some(&aid),
+        Some("cursor"),
+    )
+    .await
+    .unwrap();
+    let raw_agent: Value = serde_json::from_str(&fs::read_to_string(&agent_file).unwrap()).unwrap();
+    let secret_tok = raw_agent["token"].as_str().unwrap().to_string();
+
+    // 1. JSON output against live pv-api verifies all three /.well-known/* discovery endpoints
+    let doc_json_out = tokio::process::Command::new(bin)
+        .args(["doctor", "--json"])
+        .env("HOME", &home_dir)
+        .env("PV_DAEMON_DIR", &daemon_dir)
+        .env("PV_DAEMON_NO_SERVICE_MGR", "1")
+        .env_remove("PV_AGENT_FILE")
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        doc_json_out.status.success(),
+        "doctor --json failed: {}",
+        String::from_utf8_lossy(&doc_json_out.stderr)
+    );
+    let json_stdout = String::from_utf8_lossy(&doc_json_out.stdout);
+    let json_stderr = String::from_utf8_lossy(&doc_json_out.stderr);
+    assert!(!json_stdout.contains(&secret_tok));
+    assert!(!json_stderr.contains(&secret_tok));
+    assert!(!json_stdout.contains('—'));
+
+    let report: Value = serde_json::from_str(&json_stdout).unwrap();
+    assert_eq!(report["ok"], true, "expected doctor ok: {report}");
+
+    let expected_origin = env.origin.trim_end_matches('/');
+    let expected_resource = format!("{expected_origin}/mcp");
+
+    assert_eq!(report["a2aDiscovery"]["status"], "verified");
+    assert_eq!(report["a2aDiscovery"]["transcriptRetention"], "none");
+
+    assert_eq!(report["mcpResourceMetadata"]["status"], "verified");
+    assert_eq!(report["mcpResourceMetadata"]["resource"], expected_resource);
+    let auth_servers = report["mcpResourceMetadata"]["authorizationServers"]
+        .as_array()
+        .expect("authorizationServers array");
+    assert!(
+        auth_servers
+            .iter()
+            .any(|v| v.as_str().map(|s| s.trim_end_matches('/')) == Some(expected_origin)),
+        "expected authorizationServers to contain {expected_origin}: {report}"
+    );
+
+    assert_eq!(report["oauthAuthorizationServer"]["status"], "verified");
+    assert_eq!(
+        report["oauthAuthorizationServer"]["issuer"],
+        expected_origin
+    );
+    let pkce_methods = report["oauthAuthorizationServer"]["codeChallengeMethodsSupported"]
+        .as_array()
+        .expect("codeChallengeMethodsSupported array");
+    assert!(
+        pkce_methods.iter().any(|v| v.as_str() == Some("S256")),
+        "expected PKCE S256 support: {report}"
+    );
+    assert!(
+        report["oauthAuthorizationServer"]["authorizationEndpoint"]
+            .as_str()
+            .is_some_and(|u| u.starts_with(&format!("{expected_origin}/"))),
+        "expected authorizationEndpoint rooted at {expected_origin}: {report}"
+    );
+    assert!(
+        report["oauthAuthorizationServer"]["tokenEndpoint"]
+            .as_str()
+            .is_some_and(|u| u.starts_with(&format!("{expected_origin}/"))),
+        "expected tokenEndpoint rooted at {expected_origin}: {report}"
+    );
+
+    let checks = report["checks"].as_array().unwrap();
+    for check_name in [
+        "a2a_discovery",
+        "mcp_resource_metadata",
+        "oauth_authorization_server",
+    ] {
+        let item = checks
+            .iter()
+            .find(|c| c["name"] == check_name)
+            .unwrap_or_else(|| panic!("missing check {check_name} in {report}"));
+        assert_eq!(
+            item["status"], "ok",
+            "expected {check_name} status ok, got: {item}"
+        );
+    }
+
+    // 2. Human output against live pv-api prints [OK] lines for all three discovery checks
+    let doc_human_out = tokio::process::Command::new(bin)
+        .args(["doctor"])
+        .env("HOME", &home_dir)
+        .env("PV_DAEMON_DIR", &daemon_dir)
+        .env("PV_DAEMON_NO_SERVICE_MGR", "1")
+        .env_remove("PV_AGENT_FILE")
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        doc_human_out.status.success(),
+        "doctor human failed: {}",
+        String::from_utf8_lossy(&doc_human_out.stderr)
+    );
+    let human_stdout = String::from_utf8_lossy(&doc_human_out.stdout);
+    let human_stderr = String::from_utf8_lossy(&doc_human_out.stderr);
+    assert!(!human_stdout.contains(&secret_tok));
+    assert!(!human_stderr.contains(&secret_tok));
+    assert!(!human_stdout.contains('—'));
+    assert!(
+        human_stdout.contains("[OK]   a2a_discovery:"),
+        "missing a2a_discovery OK line:\n{human_stdout}"
+    );
+    assert!(
+        human_stdout.contains("[OK]   mcp_resource_metadata:"),
+        "missing mcp_resource_metadata OK line:\n{human_stdout}"
+    );
+    assert!(
+        human_stdout.contains("[OK]   oauth_authorization_server:"),
+        "missing oauth_authorization_server OK line:\n{human_stdout}"
+    );
+}
