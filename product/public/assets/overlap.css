@@ -2603,6 +2603,16 @@ td {
   margin-bottom: 6px;
 }
 
+.friends-boundary-note {
+  margin-top: 18px;
+  padding-top: 0;
+  border-top: 0;
+}
+
+.friends-boundary-note .boundary-label {
+  margin-bottom: 6px;
+}
+
 /* Agents & pairing flow */
 .agent-entry {
   background: transparent;

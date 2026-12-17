@@ -4853,3 +4853,134 @@ test('landing #landing-privacy surfaces A2A Agent Card discovery Q&A and links V
 
   assert.deepEqual(pageErrors, []);
 });
+
+test('#friends surfaces mutual-trust boundary note linking to #security/owner-control (Issue #30)', async (t) => {
+  const stack = await startStack(t);
+  const browser = await launchBrowser(t);
+  const captureDir = process.env.PV_CAPTURE_SCREENSHOT_DIR || '';
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const page = await ctx.newPage();
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+
+  await register(page, stack.origin, 'Morgan Ellis');
+
+  // 1. Empty #friends state: mutual-trust boundary note is visible inside aside.side directly after .your-handle.
+  await page.locator('nav a[href="#friends"]').click();
+  await page.getByRole('heading', { name: 'Friends', exact: true }).waitFor({ state: 'visible', timeout: 10000 });
+
+  const boundaryNote = page.locator('aside.side section.boundary-assurance.friends-boundary-note[data-friends-boundary-note]');
+  await boundaryNote.waitFor({ state: 'visible', timeout: 10000 });
+  const emptyNoteText = (await boundaryNote.textContent()) ?? '';
+  assert.match(emptyNoteText, /Mutual trust & permissions/);
+  assert.match(emptyNoteText, /Adding or accepting a friend never exposes your private local files/i);
+  assert.match(emptyNoteText, /Incoming requests stay off unless you allow them, and you can revoke access anytime/i);
+  assert.equal(emptyNoteText.includes('—'), false, 'em-dash found in friends mutual-trust boundary note');
+
+  const placedAfterOwn = await page.evaluate(() => {
+    const own = document.querySelector('aside.side .your-handle');
+    const note = document.querySelector('aside.side [data-friends-boundary-note]');
+    return Boolean(own && note && own.nextElementSibling === note);
+  });
+  assert.equal(placedAfterOwn, true, 'expected [data-friends-boundary-note] directly after .your-handle in aside.side');
+
+  // 2. Populated #friends state: mock an accepted friend and verify note stays visible across viewports + strict CSP invariants.
+  const sampleFriend = {
+    id: 'fr_boundary_demo_01',
+    state: 'accepted' as const,
+    direction: 'sent' as const,
+    peer: {
+      name: 'Samira Chen',
+      handle: 'samira_chen',
+    },
+    outgoing: { invite: true },
+    incoming: { invite: false },
+  };
+  await page.route('**/api/v1/friends', (route) => {
+    if (route.request().method() === 'GET') {
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify([sampleFriend]),
+      });
+    }
+    return route.continue();
+  });
+
+  await page.locator('nav a[href="#desk"]').click();
+  await page.locator('nav a[href="#friends"]').click();
+  await page.locator(`a[href="#friend/${sampleFriend.id}"]`).first().waitFor({ state: 'visible', timeout: 10000 });
+  await boundaryNote.waitFor({ state: 'visible', timeout: 10000 });
+
+  const ownerControlLink = boundaryNote.locator('a.text-button[href="#security/owner-control"]');
+  await ownerControlLink.waitFor({ state: 'visible', timeout: 10000 });
+  assert.equal(((await ownerControlLink.textContent()) ?? '').trim(), 'Owner control and revocability');
+
+  const viewports = [
+    [1440, 900, 'friends-boundary-1440'],
+    [390, 844, 'friends-boundary-390'],
+    [320, 680, 'friends-boundary-320'],
+  ] as const;
+
+  for (const [width, height, snapName] of viewports) {
+    await page.setViewportSize({ width, height });
+    await assertDesignInvariants(page, snapName);
+    const metrics = await page.evaluate(() => {
+      const note = document.querySelector<HTMLElement>('[data-friends-boundary-note]');
+      const label = note?.querySelector<HTMLElement>('.boundary-label');
+      const copy = note?.querySelector<HTMLElement>('.note');
+      const linkEl = note?.querySelector<HTMLElement>('a.text-button');
+      const inlineStyles = document.querySelectorAll('[style]').length;
+      const dataUris = Array.from(document.querySelectorAll('img[src], [href]')).filter((el) =>
+        (el.getAttribute('src') ?? el.getAttribute('href') ?? '').startsWith('data:'),
+      ).length;
+      const overflowPx = Math.max(0, document.documentElement.scrollWidth - window.innerWidth);
+      return {
+        labelFontSize: label ? parseFloat(getComputedStyle(label).fontSize) : 0,
+        copyFontSize: copy ? parseFloat(getComputedStyle(copy).fontSize) : 0,
+        linkFontSize: linkEl ? parseFloat(getComputedStyle(linkEl).fontSize) : 0,
+        linkHeight: linkEl ? linkEl.getBoundingClientRect().height : 0,
+        inlineStyles,
+        dataUris,
+        overflowPx,
+      };
+    });
+    assert.ok(metrics.labelFontSize >= 13, `label font ${metrics.labelFontSize}px < 13px at ${width}px`);
+    assert.ok(metrics.copyFontSize >= 13, `copy font ${metrics.copyFontSize}px < 13px at ${width}px`);
+    assert.ok(metrics.linkFontSize >= 13, `link font ${metrics.linkFontSize}px < 13px at ${width}px`);
+    assert.ok(metrics.linkHeight >= 43.5, `Owner control and revocability tap height ${metrics.linkHeight}px < 44px at ${width}px`);
+    assert.equal(metrics.inlineStyles, 0, `inline style found at ${width}px`);
+    assert.equal(metrics.dataUris, 0, `data: URI found at ${width}px`);
+    assert.equal(metrics.overflowPx, 0, `horizontal overflow ${metrics.overflowPx}px at ${width}px`);
+  }
+
+  if (captureDir) {
+    for (const [width, height, snapName] of viewports) {
+      await page.setViewportSize({ width, height });
+      if (width >= 1440) {
+        const fullHeight = await page.evaluate(() => Math.max(900, document.documentElement.scrollHeight));
+        await page.setViewportSize({ width, height: fullHeight });
+        await page.evaluate(() => window.scrollTo(0, 0));
+      } else {
+        await boundaryNote.scrollIntoViewIfNeeded();
+      }
+      await page.screenshot({
+        path: join(captureDir, `${snapName}.png`),
+        fullPage: false,
+        animations: 'disabled',
+      });
+    }
+  }
+
+  // 3. Click Owner control and revocability -> navigates to #security/owner-control and focuses #security-owner-control.
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await ownerControlLink.click();
+
+  const ownerControlHeading = page.locator('#security-owner-control');
+  await ownerControlHeading.waitFor({ state: 'visible', timeout: 10000 });
+  assert.equal(await page.evaluate(() => location.hash), '#security/owner-control');
+  assert.equal((await ownerControlHeading.textContent())?.trim(), 'Owner control and revocability');
+  assert.equal(await page.evaluate(() => document.activeElement?.id), 'security-owner-control');
+
+  assert.deepEqual(pageErrors, []);
+});

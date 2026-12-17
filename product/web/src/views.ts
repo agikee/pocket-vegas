@@ -819,6 +819,14 @@ export function friendsPage(s: SignedInState): string {
       : empty('No pending requests', 'Friend requests appear here.')) +
     '</section>';
   const activeOnly = pending.length > 0 && !s.friends.some((f) => f.state === 'accepted');
+  const boundaryNote =
+    '<section class="boundary-assurance friends-boundary-note" data-friends-boundary-note aria-label="Mutual trust and permissions">' +
+    '<p class="boundary-label can-see">' +
+    icon('lock') +
+    'Mutual trust &amp; permissions</p>' +
+    '<p class="note">Adding or accepting a friend never exposes your private local files. Incoming requests stay off unless you allow them, and you can revoke access anytime.</p>' +
+    link('Owner control and revocability', 'security/owner-control') +
+    '</section>';
   return (
     heading(
       'Friends',
@@ -830,6 +838,7 @@ export function friendsPage(s: SignedInState): string {
     '</div><aside class="side">' +
     find +
     own +
+    boundaryNote +
     '</aside></div>'
   );
 }
