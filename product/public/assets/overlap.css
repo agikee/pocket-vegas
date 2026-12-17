@@ -4361,6 +4361,16 @@ dialog[open] {
   overflow-wrap: anywhere;
 }
 
+.receipt-proof:has(.receipt-proof-link) {
+  padding-bottom: 6px;
+}
+
+.receipt-proof-link {
+  min-height: 44px;
+  margin-top: 4px;
+  font-size: var(--text-meta);
+}
+
 .receipt-json {
   margin: 12px 0 6px;
   font-size: var(--text-meta);

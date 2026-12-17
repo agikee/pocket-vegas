@@ -4478,3 +4478,141 @@ test('#agent/:id surfaces credential scope & instant-revocation boundary note fo
 
   assert.deepEqual(pageErrors, []);
 });
+
+test('Decision Receipt modal links 5-field proof directly to #security/receipt-contract with clean close and focus (issue #27)', async (t) => {
+  const stack = await startStack(t);
+  const browser = await launchBrowser(t);
+  const captureDir = process.env.PV_CAPTURE_SCREENSHOT_DIR || '';
+  const ctx = await browser.newContext({
+    viewport: { width: 1440, height: 900 },
+    permissions: ['clipboard-read', 'clipboard-write'],
+  });
+  const page = await ctx.newPage();
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+
+  await register(page, stack.origin, 'Maya Lin');
+
+  const sampleReceipt = {
+    id: '8a71e03a-2727-4222-8333-444444444444',
+    proposal: '4d2f9b1c-2727-4666-8777-888888888888',
+    friend: 'Sam Rivera',
+    outcome: 'agreed' as const,
+    option: 1,
+    kind: 'generic',
+    createdAt: new Date().toISOString(),
+  };
+
+  await page.route('**/api/v1/receipts', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify([sampleReceipt]),
+    }),
+  );
+  await page.route('**/api/v1/decision-changes*', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        requests: { order: [], changed: [] },
+        receipts: { order: [-1], changed: [{ tag: 'rec-contract-0', row: sampleReceipt }] },
+      }),
+    }),
+  );
+
+  await page.locator('nav a[href="#requests"]').click();
+  const viewReceiptBtn = page.locator(`button[data-receipt="${sampleReceipt.id}"]`);
+  await viewReceiptBtn.waitFor({ state: 'visible', timeout: 10000 });
+  await viewReceiptBtn.click();
+
+  const overlay = page.locator('dialog#overlay[open]');
+  await overlay.waitFor({ state: 'visible', timeout: 10000 });
+
+  const contractLink = overlay.locator('.receipt-proof a.text-button.receipt-proof-link[href="#security/receipt-contract"]');
+  await contractLink.waitFor({ state: 'visible', timeout: 10000 });
+  assert.equal(((await contractLink.textContent()) ?? '').trim(), 'Five-field receipt contract');
+
+  const proofText = (await overlay.locator('.receipt-proof').textContent()) ?? '';
+  assert.equal(proofText.includes('—'), false, 'em-dash found in receipt proof');
+
+  // Verify placement directly after .receipt-proof-copy inside .receipt-proof.
+  const placedAfterCopy = await page.evaluate(() => {
+    const copy = document.querySelector('dialog[open] .receipt-proof .receipt-proof-copy');
+    const link = document.querySelector('dialog[open] .receipt-proof .receipt-proof-link');
+    return Boolean(copy && link && copy.nextElementSibling === link);
+  });
+  assert.equal(placedAfterCopy, true, 'expected .receipt-proof-link immediately after .receipt-proof-copy');
+
+  // Verify strict CSP, >= 13px text, >= 44px tap targets, and 0px horizontal overflow at 1440, 390, 320.
+  for (const [width, height, snapName] of [
+    [1440, 900, 'receipt-modal-contract-link-1440'],
+    [390, 844, 'receipt-modal-contract-link-390'],
+    [320, 680, 'receipt-modal-contract-link-320'],
+  ] as const) {
+    await page.setViewportSize({ width, height });
+    await assertDesignInvariants(page, snapName, 'dialog[open]');
+    const metrics = await page.evaluate(() => {
+      const dialog = document.querySelector<HTMLElement>('dialog[open]');
+      const head = dialog?.querySelector<HTMLElement>('.receipt-proof-head');
+      const copy = dialog?.querySelector<HTMLElement>('.receipt-proof-copy');
+      const link = dialog?.querySelector<HTMLElement>('.receipt-proof-link');
+      const inlineStyles = dialog ? dialog.querySelectorAll('[style]').length : 0;
+      const dataUris = Array.from(document.querySelectorAll('img[src], [href]')).filter((el) =>
+        (el.getAttribute('src') ?? el.getAttribute('href') ?? '').startsWith('data:'),
+      ).length;
+      const overflowPx = Math.max(0, document.documentElement.scrollWidth - window.innerWidth);
+      const minTapPx = Math.min(
+        ...Array.from(
+          document.querySelectorAll<HTMLElement>(
+            'dialog[open] .receipt-proof-link, dialog[open] .receipt-modal-actions button, dialog[open] button.close',
+          ),
+        )
+          .filter((el) => el.offsetParent !== null)
+          .map((el) => el.getBoundingClientRect().height),
+      );
+      return {
+        headFontSize: head ? parseFloat(getComputedStyle(head).fontSize) : 0,
+        copyFontSize: copy ? parseFloat(getComputedStyle(copy).fontSize) : 0,
+        linkFontSize: link ? parseFloat(getComputedStyle(link).fontSize) : 0,
+        linkHeight: link ? link.getBoundingClientRect().height : 0,
+        minTapPx,
+        inlineStyles,
+        dataUris,
+        overflowPx,
+      };
+    });
+    assert.ok(metrics.headFontSize >= 13, `receipt proof head ${metrics.headFontSize}px < 13px at ${width}px`);
+    assert.ok(metrics.copyFontSize >= 13, `receipt proof copy ${metrics.copyFontSize}px < 13px at ${width}px`);
+    assert.ok(metrics.linkFontSize >= 13, `receipt proof link ${metrics.linkFontSize}px < 13px at ${width}px`);
+    assert.ok(metrics.linkHeight >= 43.5, `receipt proof link tap height ${metrics.linkHeight}px < 44px at ${width}px`);
+    assert.ok(metrics.minTapPx >= 43.5, `modal tap target ${metrics.minTapPx}px < 44px at ${width}px`);
+    assert.equal(metrics.inlineStyles, 0, `inline style found in modal at ${width}px`);
+    assert.equal(metrics.dataUris, 0, `data: URI found at ${width}px`);
+    assert.equal(metrics.overflowPx, 0, `horizontal overflow ${metrics.overflowPx}px at ${width}px`);
+    if (captureDir) {
+      await page.screenshot({
+        path: join(captureDir, `${snapName}.png`),
+        fullPage: false,
+        animations: 'disabled',
+      });
+    }
+  }
+
+  // Click Five-field receipt contract -> closes modal cleanly, navigates to #security/receipt-contract, focuses heading.
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await contractLink.click();
+
+  const contractHeading = page.locator('#security-receipt-contract');
+  await contractHeading.waitFor({ state: 'visible', timeout: 10000 });
+  assert.equal(
+    await page.evaluate(() => Boolean(document.querySelector<HTMLDialogElement>('dialog#overlay')?.open)),
+    false,
+    'expected dialog#overlay to be closed after clicking Five-field receipt contract',
+  );
+  assert.equal(await page.evaluate(() => location.hash), '#security/receipt-contract');
+  assert.equal((await contractHeading.textContent())?.trim(), 'Five-field receipt contract');
+  assert.equal(await page.evaluate(() => document.activeElement?.id), 'security-receipt-contract');
+
+  assert.deepEqual(pageErrors, []);
+});

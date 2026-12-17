@@ -2556,6 +2556,11 @@ document.addEventListener('click', async (event) => {
             icon('lock') +
             '<span>5-field exit boundary</span></p>' +
             '<p class="receipt-proof-copy">Only these 5 authorized fields left the sandbox: <code class="spec-token">id</code>, <code class="spec-token">friend</code>, <code class="spec-token">proposal</code>, <code class="spec-token">option</code>, <code class="spec-token">outcome</code>. Room dialogue was discarded on close and zero private records were stored.</p>' +
+            link(
+              'Five-field receipt contract',
+              'security/receipt-contract',
+              'text-button receipt-proof-link',
+            ) +
             '</div>' +
             '<details class="request-details"><summary>Technical details</summary>' +
             detailsHtml([
