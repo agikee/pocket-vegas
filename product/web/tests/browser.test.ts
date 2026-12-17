@@ -2095,12 +2095,63 @@ test('friends client-side filter, / keyboard shortcut, and requests segmented fi
   await page.locator('[data-friend-filter]').waitFor({ timeout: 10000 });
   await page.locator('nav a[href="#requests"]').click();
   await page.locator('[data-requests-search]').waitFor({ timeout: 10000 });
+  assert.equal(
+    await page.locator('[data-requests-search]').getAttribute('placeholder'),
+    'Filter by friend, @handle, or ID',
+    '#requests search placeholder must advertise friend, @handle, or ID',
+  );
 
   // "/" shortcut focuses #requests-filter-input
   await page.locator('h1').click();
   await page.keyboard.press('/');
   const reqFocusedId = await page.evaluate(() => document.activeElement?.id ?? '');
   assert.equal(reqFocusedId, 'requests-filter-input', '"/" shortcut must focus requests search input');
+
+  // Filter by @handle (handle differs from display name) across open + receipts
+  await page.locator('[data-requests-search]').fill('@ada_love');
+  assert.equal(await page.locator('[data-requests-search-count]').textContent(), '2 of 6');
+  assert.equal(
+    await page.locator('[data-requests-section="open"] [data-request-search]:not([hidden])').count(),
+    1,
+  );
+  assert.equal(
+    await page.locator('[data-requests-section="receipts"] [data-request-search]:not([hidden])').count(),
+    1,
+  );
+  await assertDesignInvariants(page, 'requests-handle-filter-1440');
+  if (captureDir) {
+    await page.screenshot({
+      path: join(captureDir, 'requests-handle-filter-1440.png'),
+      animations: 'disabled',
+    });
+  }
+
+  // Mobile 390px and 320px captures with active @handle filter + stacked toolbar
+  await page.setViewportSize({ width: 390, height: 844 });
+  await assertDesignInvariants(page, 'requests-handle-filter-390');
+  if (captureDir) {
+    await page.screenshot({
+      path: join(captureDir, 'requests-handle-filter-390.png'),
+      animations: 'disabled',
+    });
+  }
+  await page.setViewportSize({ width: 320, height: 680 });
+  await assertDesignInvariants(page, 'requests-handle-filter-320');
+  if (captureDir) {
+    await page.screenshot({
+      path: join(captureDir, 'requests-handle-filter-320.png'),
+      animations: 'disabled',
+    });
+  }
+  await page.setViewportSize({ width: 1440, height: 900 });
+
+  // Filter by @handle matching a receipt only, and handle without leading "@"
+  await page.locator('[data-requests-search]').fill('@grace_h');
+  assert.equal(await page.locator('[data-requests-search-count]').textContent(), '1 of 6');
+  assert.equal(await page.locator('[data-requests-section="open"]').isVisible(), false);
+  assert.equal(await page.locator('[data-requests-section="receipts"]').isVisible(), true);
+  await page.locator('[data-requests-search]').fill('linus_t');
+  assert.equal(await page.locator('[data-requests-search-count]').textContent(), '2 of 6');
 
   // Filter by friend name across open + receipts
   await page.locator('[data-requests-search]').fill('ada');
@@ -2159,6 +2210,14 @@ test('friends client-side filter, / keyboard shortcut, and requests segmented fi
   );
   await page.locator('[data-requests-filter="all"]').click();
 
+  // Zero-match empty state with @handle preserves raw "@unknown_handle" text
+  await page.locator('[data-requests-search]').fill('@unknown_handle');
+  await page.locator('[data-requests-search-empty]:not([hidden])').waitFor();
+  assert.equal(
+    await page.locator('[data-requests-search-empty-text]').textContent(),
+    'No requests match "@unknown_handle".',
+  );
+
   // Zero-match empty state on All tab + Clear filter button
   await page.locator('[data-requests-search]').fill('zzz_nomatch');
   await page.locator('[data-requests-search-empty]:not([hidden])').waitFor();
@@ -2183,9 +2242,64 @@ test('friends client-side filter, / keyboard shortcut, and requests segmented fi
   assert.equal(await page.locator('[data-requests-section="open"]').isVisible(), true);
   assert.equal(await page.locator('[data-requests-section="receipts"]').isVisible(), true);
 
+  // Live refresh preserves active @handle query, focus, and caret position
+  await page.locator('[data-requests-search]').fill('@ada_love');
+  await page.evaluate(() => {
+    const input = document.getElementById('requests-filter-input') as HTMLInputElement | null;
+    input?.focus();
+    input?.setSelectionRange(4, 4);
+  });
+  const liveReceipts = [
+    ...expandedReceipts,
+    {
+      id: 'rec-5',
+      proposal: 'eeeeeeee-1111-2222-3333-444444444444',
+      friend: 'Ada Lovelace',
+      option: 3,
+      outcome: 'agreed',
+    },
+  ];
+  await page.unroute('**/api/v1/decision-changes');
+  await page.route('**/api/v1/decision-changes', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        requests: {
+          order: expandedRequests.map((_, idx) => -1 - idx),
+          changed: expandedRequests.map((row, idx) => ({ tag: `req-live-${idx}`, row })),
+        },
+        receipts: {
+          order: liveReceipts.map((_, idx) => -1 - idx),
+          changed: liveReceipts.map((row, idx) => ({ tag: `rec-live-${idx}`, row })),
+        },
+      }),
+    }),
+  );
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await page.waitForFunction(
+    () => document.querySelector('[data-requests-search-count]')?.textContent === '3 of 7',
+    { timeout: 10000 },
+  );
+  const preservedState = await page.evaluate(() => {
+    const input = document.getElementById('requests-filter-input') as HTMLInputElement | null;
+    return {
+      activeId: document.activeElement?.id ?? '',
+      value: input?.value ?? '',
+      selStart: input?.selectionStart ?? -1,
+      selEnd: input?.selectionEnd ?? -1,
+    };
+  });
+  assert.deepEqual(preservedState, {
+    activeId: 'requests-filter-input',
+    value: '@ada_love',
+    selStart: 4,
+    selEnd: 4,
+  });
+
   // Escape clears non-empty query
   await page.locator('[data-requests-search]').fill('linus');
-  assert.equal(await page.locator('[data-requests-search-count]').textContent(), '2 of 6');
+  assert.equal(await page.locator('[data-requests-search-count]').textContent(), '2 of 7');
   await page.keyboard.press('Escape');
   assert.equal(await page.locator('[data-requests-search]').inputValue(), '');
   assert.equal(await page.locator('[data-requests-search-count]').textContent(), '');

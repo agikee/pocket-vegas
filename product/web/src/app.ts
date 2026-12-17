@@ -1248,7 +1248,7 @@ function applyRequestsFilter(root: ParentNode): void {
     searchInput.value = requestsSearchQuery;
   }
   const raw = searchInput ? searchInput.value.trim() : '';
-  const needle = raw.toLowerCase();
+  const needle = raw.replace(/^@+/, '').toLowerCase();
 
   const openSection = root.querySelector<HTMLElement>('[data-requests-section="open"]');
   const receiptsSection = root.querySelector<HTMLElement>('[data-requests-section="receipts"]');

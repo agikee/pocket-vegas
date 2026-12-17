@@ -151,7 +151,23 @@ function pendingExpiryNote(expiresAt: string | null | undefined): string {
   return 'Awaiting reply';
 }
 
-function requestCard(r: RequestRow): string {
+function friendHandlesByName(friends: Friend[]): Map<string, string[]> {
+  const map = new Map<string, string[]>();
+  for (const f of friends) {
+    const nameKey = f.peer.name.trim().toLowerCase();
+    const handle = f.peer.handle?.trim().replace(/^@+/, '').toLowerCase();
+    if (!nameKey || !handle) continue;
+    const list = map.get(nameKey);
+    if (list) {
+      if (!list.includes(handle)) list.push(handle);
+    } else {
+      map.set(nameKey, [handle]);
+    }
+  }
+  return map;
+}
+
+function requestCard(r: RequestRow, handles: string[] = []): string {
   const statusBadge =
     r.status === 'approved'
       ? 'Awaiting release'
@@ -197,7 +213,7 @@ function requestCard(r: RequestRow): string {
       h(r.id) +
       '">Withdraw</button></div>';
   }
-  const searchText = [r.friend, r.status, statusBadge, expiryNote, r.proposal, r.id]
+  const searchText = [r.friend, ...handles, r.status, statusBadge, expiryNote, r.proposal, r.id]
     .filter(Boolean)
     .join(' ')
     .toLowerCase();
@@ -326,10 +342,11 @@ export function requestsPage(s: SignedInState, controls: boolean): string {
       receipts.length +
       '</span></button></div>'
     : '';
+  const handlesByName = friendHandlesByName(s.friends);
   const searchBar = showSearch
     ? '<div class="friend-filter-bar requests-search-bar">' +
-      '<label class="sr-only" for="requests-filter-input">Filter requests and receipts by friend, outcome, or ID</label>' +
-      '<input id="requests-filter-input" type="search" class="friend-filter-input" data-requests-search placeholder="Filter by friend, outcome, or ID" autocomplete="off" spellcheck="false">' +
+      '<label class="sr-only" for="requests-filter-input">Filter requests and receipts by friend, @handle, outcome, or ID</label>' +
+      '<input id="requests-filter-input" type="search" class="friend-filter-input" data-requests-search placeholder="Filter by friend, @handle, or ID" autocomplete="off" spellcheck="false">' +
       '<span class="friend-filter-count" data-requests-search-count aria-live="polite"></span></div>'
     : '';
   const filterBar =
@@ -379,7 +396,9 @@ export function requestsPage(s: SignedInState, controls: boolean): string {
       ? filterBar +
         '<section data-requests-section="open"><h2 class="panel-title">Open requests</h2>' +
         (open.length
-          ? open.map(requestCard).join('')
+          ? open
+              .map((r) => requestCard(r, handlesByName.get(r.friend.trim().toLowerCase()) ?? []))
+              .join('')
           : empty('No open requests', 'When an agent sends a proposal, you’ll see it here.')) +
         '</section><section data-requests-section="receipts"><h2 class="panel-title">Decision receipts</h2>' +
         (receipts.length
@@ -387,7 +406,8 @@ export function requestsPage(s: SignedInState, controls: boolean): string {
               .map((r) => {
                 const line = receiptLine(r);
                 const label = 'Copy receipt for ' + line + ' with ' + r.friend;
-                const searchText = [r.friend, line, r.outcome, r.proposal, r.id]
+                const handles = handlesByName.get(r.friend.trim().toLowerCase()) ?? [];
+                const searchText = [r.friend, ...handles, line, r.outcome, r.proposal, r.id]
                   .filter(Boolean)
                   .join(' ')
                   .toLowerCase();

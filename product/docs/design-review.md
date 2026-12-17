@@ -501,3 +501,11 @@ The dedicated design agent designed and visually signed off on Issue #44 (promot
 
 - **Unified 5-row discovery table (`security-txt-row-1440.png`):** Added row 5 (`Security contact`, `#discovery-security-txt`, `origin + '/.well-known/security.txt'`) directly after `Streamable HTTP MCP` with a 1-click `Copy` button (`aria-label="Copy security.txt URL"`, live `Copied ✓` + clipboard toast) and removed the redundant prose paragraph below `.security-verify`, tightening the transition into `.policy-actions`.
 - **Mobile ergonomics & strict CSP (`security-txt-row-390.png`, `security-txt-row-320.png`):** Clean `@media (max-width: 420px)` full-width URL wrapping and `>= 44px` tap targets, `>= 13px` typography, zero em-dashes, strict CSP compliance (0 inline styles, 0 `data:` URIs), and `0px` horizontal overflow down to `320px`. Formal **Visual Sign-Off: PASS**.
+
+
+## `#requests` Friend `@handle` Search Filter Parity (Issue #47) · December 17, 2026
+
+The dedicated design agent designed and visually signed off on Issue #47 (`@handle` indexing, leading-`@` normalization, and updated accessible placeholder/label copy on `#requests` search filter) across 3 fresh unstitched Chromium renders in `ops/design-review/issue-47/` (`requests.ts`, `app.ts`, `browser.test.ts`; zero CSS changes), paired with 37/37 passing Playwright and unit suites under strict CSP.
+
+- **Unified `@handle` matching & non-truncating copy (`requests-handle-filter-1440.png`):** Indexed matched friend handles from `s.friends` into `data-request-search` on both open request cards and receipt rows, normalized leading `@` in `applyRequestsFilter` while preserving raw query text and SSE caret/focus state, and updated `#requests-filter-input` to the 32-character placeholder `Filter by friend, @handle, or ID` (`sr-only` label `Filter requests and receipts by friend, @handle, outcome, or ID`).
+- **Mobile ergonomics & strict CSP (`requests-handle-filter-390.png`, `requests-handle-filter-320.png`):** Clean stacked `.requests-toolbar` rhythm, `>= 44px` tap targets, `>= 13px` typography, zero em-dashes, strict CSP compliance (0 inline styles, 0 `data:` URIs), and `0px` horizontal overflow down to `320px`. Formal **Visual Sign-Off: PASS**.
