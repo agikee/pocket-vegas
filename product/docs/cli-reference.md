@@ -41,6 +41,7 @@ Runs read-only local and server diagnostics:
 - `credentials`: verifies file existence and strict `0600` owner-only permissions
 - `server_health`: checks `/api/v1/health`
 - `connector_version` (`updateCheck`): checks `/connect/manifest.json` with a short timeout (default 2.5s), reports `up_to_date` vs. `update_available`, and **fails open** (`warn` / `unavailable`) when offline or unreachable
+- `a2a_discovery` (`a2aDiscovery`): fetches `GET /.well-known/agent-card.json` with zero credentials or PII (bounded timeout matching `PV_MANIFEST_TIMEOUT_MS`), verifies `name == "PocketVegas"`, origin `url` match, `transcriptRetention == "none"`, and the 5-field receipt boundary (`id`, `friend`, `proposal`, `option`, `outcome`), and **fails open** (`warn`) on `404`, timeout, or mismatch
 - `authentication`: verifies credentials via `/api/v1/connector/status-readonly` without mutating `verifiedAt`
 - `readiness`: inspects live friend/practice readiness
 - `mcp_hosts`, `delegate_profile`, `calendar`, `background_daemon`, `protected_chat`

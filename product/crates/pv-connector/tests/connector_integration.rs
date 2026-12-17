@@ -5296,3 +5296,328 @@ async fn cli_receipts_readonly_filters_limits_empty_multi_connection_and_validat
     assert_eq!(scoped_file_v["count"], 1);
     assert_eq!(scoped_file_v["receipts"][0]["id"], req_cara_id);
 }
+
+#[tokio::test]
+async fn cli_doctor_verifies_a2a_agent_card_valid_missing_mismatched_and_timeout() {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicU8, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let bin = env!("CARGO_BIN_EXE_pocketvegas");
+    let root = std::env::temp_dir().join(format!("pv-doc-a2a-{}", Uuid::new_v4()));
+    let fake_home = root.join("home");
+    let daemon_dir = root.join("daemons");
+    fs::create_dir_all(&fake_home).unwrap();
+    fs::create_dir_all(&daemon_dir).unwrap();
+
+    // Mode:
+    // 0 = valid Agent Card
+    // 1 = 404 Not Found
+    // 2 = mismatched boundary (wrong url + transcriptRetention + receiptFields)
+    // 3 = slow timeout
+    let mode = Arc::new(AtomicU8::new(0));
+    let recorded_card_reqs: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let origin = format!("http://127.0.0.1:{port}");
+    let aid = "dddddddd-4444-4444-8444-444444444444";
+    let secret_tok = "secret_a2a_tok_4444444444444444444444444444";
+
+    let server_mode = Arc::clone(&mode);
+    let server_origin = origin.clone();
+    let server_reqs = Arc::clone(&recorded_card_reqs);
+    let server_handle = tokio::spawn(async move {
+        let local_ver = env!("CARGO_PKG_VERSION");
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            let m = server_mode.load(Ordering::SeqCst);
+            let orig = server_origin.clone();
+            let reqs = Arc::clone(&server_reqs);
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).await.unwrap_or(0);
+                if n == 0 {
+                    return;
+                }
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                let path = req
+                    .lines()
+                    .next()
+                    .and_then(|l| l.split_whitespace().nth(1))
+                    .unwrap_or("/");
+                let (status, body) = match path {
+                    "/api/v1/health" => ("200 OK", json!({ "ok": true }).to_string()),
+                    "/api/v1/connector/status-readonly" => (
+                        "200 OK",
+                        json!({
+                            "id": "dddddddd-4444-4444-8444-444444444444",
+                            "name": "A2A Agent",
+                            "host": "cursor",
+                            "handle": "a2a_owner",
+                            "connected": true,
+                            "verifiedAt": null
+                        })
+                        .to_string(),
+                    ),
+                    "/api/v1/connector/next-action/friend" => (
+                        "200 OK",
+                        json!({
+                            "title": "Ready",
+                            "detail": "Connected and ready",
+                            "ready": true
+                        })
+                        .to_string(),
+                    ),
+                    "/connect/manifest.json" => (
+                        "200 OK",
+                        json!({ "version": local_ver, "artifacts": {} }).to_string(),
+                    ),
+                    "/.well-known/agent-card.json" => {
+                        reqs.lock().unwrap().push(req.clone());
+                        match m {
+                            0 => (
+                                "200 OK",
+                                json!({
+                                    "name": "PocketVegas",
+                                    "url": orig,
+                                    "version": local_ver,
+                                    "capabilities": {
+                                        "streaming": true,
+                                        "extensions": [
+                                            {
+                                                "uri": format!("{orig}/#security"),
+                                                "params": {
+                                                    "receiptFields": ["id", "friend", "proposal", "option", "outcome"],
+                                                    "transcriptRetention": "none",
+                                                    "isolation": "kernel-sandboxed-ephemeral-room"
+                                                }
+                                            }
+                                        ]
+                                    }
+                                })
+                                .to_string(),
+                            ),
+                            1 => ("404 Not Found", json!({ "error": "not_found" }).to_string()),
+                            2 => (
+                                "200 OK",
+                                json!({
+                                    "name": "OtherService",
+                                    "url": "https://other.example",
+                                    "capabilities": {
+                                        "extensions": [
+                                            {
+                                                "uri": "https://other.example/#security",
+                                                "params": {
+                                                    "receiptFields": ["id", "friend", "transcript"],
+                                                    "transcriptRetention": "30d"
+                                                }
+                                            }
+                                        ]
+                                    }
+                                })
+                                .to_string(),
+                            ),
+                            _ => {
+                                tokio::time::sleep(Duration::from_millis(1500)).await;
+                                ("200 OK", json!({ "name": "PocketVegas" }).to_string())
+                            }
+                        }
+                    }
+                    _ => ("404 Not Found", json!({ "error": "not_found" }).to_string()),
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+
+    let agent_file = fake_home
+        .join(".config/pocketvegas/connections")
+        .join(aid)
+        .join("agent.json");
+    fs::create_dir_all(agent_file.parent().unwrap()).unwrap();
+    fs::write(
+        &agent_file,
+        serde_json::to_vec(&json!({
+            "origin": origin,
+            "agentId": aid,
+            "token": secret_tok,
+            "host": "cursor",
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    fs::set_permissions(&agent_file, fs::Permissions::from_mode(0o600)).unwrap();
+
+    // 1. Valid Agent Card -> ok in both --json and human output, with zero credentials sent
+    let d1 = tokio::process::Command::new(bin)
+        .args(["doctor", "--json"])
+        .env("HOME", &fake_home)
+        .env("PV_DAEMON_DIR", &daemon_dir)
+        .env("PV_DAEMON_NO_SERVICE_MGR", "1")
+        .env_remove("PV_AGENT_FILE")
+        .output()
+        .await
+        .unwrap();
+    assert!(d1.status.success());
+    let d1_out = String::from_utf8_lossy(&d1.stdout);
+    assert!(!d1_out.contains(secret_tok));
+    assert!(!d1_out.contains('—'));
+    let d1_json: Value = serde_json::from_str(&d1_out).unwrap();
+    assert_eq!(d1_json["ok"], true);
+    assert_eq!(d1_json["a2aDiscovery"]["status"], "verified");
+    assert_eq!(d1_json["a2aDiscovery"]["transcriptRetention"], "none");
+    let a2a1 = d1_json["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "a2a_discovery")
+        .unwrap();
+    assert_eq!(a2a1["status"], "ok");
+    assert!(
+        a2a1["detail"]
+            .as_str()
+            .unwrap()
+            .contains("transcriptRetention=none")
+    );
+
+    let d1_human = tokio::process::Command::new(bin)
+        .args(["doctor"])
+        .env("HOME", &fake_home)
+        .env("PV_DAEMON_DIR", &daemon_dir)
+        .env("PV_DAEMON_NO_SERVICE_MGR", "1")
+        .env_remove("PV_AGENT_FILE")
+        .output()
+        .await
+        .unwrap();
+    assert!(d1_human.status.success());
+    let d1_human_s = String::from_utf8_lossy(&d1_human.stdout);
+    assert!(d1_human_s.contains("[OK]   a2a_discovery:"));
+    assert!(!d1_human_s.contains('—'));
+    assert!(!d1_human_s.contains(secret_tok));
+
+    // Confirm /.well-known/agent-card.json requests never included Authorization, Cookie, or secret token
+    {
+        let reqs = recorded_card_reqs.lock().unwrap();
+        assert!(!reqs.is_empty(), "expected agent-card.json to be fetched");
+        for raw in reqs.iter() {
+            let lower = raw.to_ascii_lowercase();
+            assert!(
+                !lower.contains("authorization:"),
+                "must not send Authorization header: {raw}"
+            );
+            assert!(
+                !lower.contains("cookie:"),
+                "must not send Cookie header: {raw}"
+            );
+            assert!(
+                !raw.contains(secret_tok),
+                "must not leak token in request: {raw}"
+            );
+            assert!(
+                !raw.contains(aid),
+                "must not send agent id in request: {raw}"
+            );
+        }
+    }
+
+    // 2. Missing / 404 Agent Card -> graceful warn (not fatal failure)
+    mode.store(1, Ordering::SeqCst);
+    let d2 = tokio::process::Command::new(bin)
+        .args(["doctor", "--json"])
+        .env("HOME", &fake_home)
+        .env("PV_DAEMON_DIR", &daemon_dir)
+        .env("PV_DAEMON_NO_SERVICE_MGR", "1")
+        .env_remove("PV_AGENT_FILE")
+        .output()
+        .await
+        .unwrap();
+    assert!(d2.status.success());
+    let d2_out = String::from_utf8_lossy(&d2.stdout);
+    assert!(!d2_out.contains('—'));
+    let d2_json: Value = serde_json::from_str(&d2_out).unwrap();
+    assert_eq!(d2_json["ok"], true);
+    assert_eq!(d2_json["a2aDiscovery"]["status"], "unavailable");
+    assert_eq!(d2_json["a2aDiscovery"]["httpStatus"], 404);
+    let a2a2 = d2_json["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "a2a_discovery")
+        .unwrap();
+    assert_eq!(a2a2["status"], "warn");
+    assert!(a2a2["detail"].as_str().unwrap().contains("404"));
+    assert!(a2a2["fix"].as_str().unwrap().contains("agent-card.json"));
+
+    // 3. Mismatched identity & privacy boundary -> graceful warn with actionable details
+    mode.store(2, Ordering::SeqCst);
+    let d3 = tokio::process::Command::new(bin)
+        .args(["doctor", "--json"])
+        .env("HOME", &fake_home)
+        .env("PV_DAEMON_DIR", &daemon_dir)
+        .env("PV_DAEMON_NO_SERVICE_MGR", "1")
+        .env_remove("PV_AGENT_FILE")
+        .output()
+        .await
+        .unwrap();
+    assert!(d3.status.success());
+    let d3_out = String::from_utf8_lossy(&d3.stdout);
+    assert!(!d3_out.contains('—'));
+    let d3_json: Value = serde_json::from_str(&d3_out).unwrap();
+    assert_eq!(d3_json["ok"], true);
+    assert_eq!(d3_json["a2aDiscovery"]["status"], "mismatch");
+    let a2a3 = d3_json["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "a2a_discovery")
+        .unwrap();
+    assert_eq!(a2a3["status"], "warn");
+    let d3_detail = a2a3["detail"].as_str().unwrap();
+    assert!(d3_detail.contains("PocketVegas"));
+    assert!(d3_detail.contains("transcriptRetention"));
+    assert!(d3_detail.contains("5-field receipt boundary"));
+    assert!(a2a3["fix"].as_str().unwrap().contains("/#security"));
+
+    // 4. Slow Agent Card times out within PV_MANIFEST_TIMEOUT_MS and fails open as warn
+    mode.store(3, Ordering::SeqCst);
+    let started = std::time::Instant::now();
+    let d4 = tokio::process::Command::new(bin)
+        .args(["doctor", "--json"])
+        .env("HOME", &fake_home)
+        .env("PV_DAEMON_DIR", &daemon_dir)
+        .env("PV_DAEMON_NO_SERVICE_MGR", "1")
+        .env("PV_MANIFEST_TIMEOUT_MS", "200")
+        .env_remove("PV_AGENT_FILE")
+        .output()
+        .await
+        .unwrap();
+    assert!(d4.status.success());
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "agent-card check should time out quickly, took {:?}",
+        started.elapsed()
+    );
+    let d4_out = String::from_utf8_lossy(&d4.stdout);
+    assert!(!d4_out.contains('—'));
+    let d4_json: Value = serde_json::from_str(&d4_out).unwrap();
+    assert_eq!(d4_json["ok"], true);
+    assert_eq!(d4_json["a2aDiscovery"]["status"], "unavailable");
+    let a2a4 = d4_json["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "a2a_discovery")
+        .unwrap();
+    assert_eq!(a2a4["status"], "warn");
+    assert!(a2a4["detail"].as_str().unwrap().contains("timed out"));
+
+    server_handle.abort();
+    let _ = fs::remove_dir_all(&root);
+}

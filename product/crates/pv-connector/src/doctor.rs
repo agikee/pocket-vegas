@@ -303,6 +303,217 @@ async fn check_manifest_version(origin: &str, local_version: &str) -> (CheckItem
     }
 }
 
+const EXPECTED_RECEIPT_FIELDS: [&str; 5] = ["id", "friend", "proposal", "option", "outcome"];
+
+fn has_expected_receipt_fields(val: &Value) -> bool {
+    let Some(arr) = val.as_array() else {
+        return false;
+    };
+    if arr.len() != EXPECTED_RECEIPT_FIELDS.len() {
+        return false;
+    }
+    let fields: Vec<&str> = arr.iter().filter_map(Value::as_str).collect();
+    if fields.len() != EXPECTED_RECEIPT_FIELDS.len() {
+        return false;
+    }
+    EXPECTED_RECEIPT_FIELDS
+        .iter()
+        .all(|expected| fields.contains(expected))
+}
+
+fn verify_agent_card_payload(origin: &str, card: &Value) -> (CheckItem, Value) {
+    let expected_origin = origin.trim_end_matches('/');
+    let endpoint = format!("{expected_origin}/.well-known/agent-card.json");
+    let mut issues: Vec<String> = Vec::new();
+
+    let name = card.get("name").and_then(Value::as_str);
+    if name != Some("PocketVegas") {
+        issues.push("name is not \"PocketVegas\"".to_string());
+    }
+
+    let card_url = card
+        .get("url")
+        .and_then(Value::as_str)
+        .map(|u| u.trim_end_matches('/'));
+    if card_url != Some(expected_origin) {
+        issues.push(format!("url does not match origin {expected_origin}"));
+    }
+
+    let extensions = card
+        .get("capabilities")
+        .and_then(|c| c.get("extensions"))
+        .and_then(Value::as_array);
+
+    let mut found_retention: Option<String> = None;
+    let mut found_receipt_fields: Option<Vec<String>> = None;
+    let mut boundary_verified = false;
+
+    if let Some(exts) = extensions {
+        for ext in exts {
+            let Some(params) = ext.get("params").and_then(Value::as_object) else {
+                continue;
+            };
+            let retention = params.get("transcriptRetention").and_then(Value::as_str);
+            let receipt_val = params.get("receiptFields");
+            if let Some(r) = retention {
+                found_retention = Some(r.to_string());
+            }
+            if let Some(arr) = receipt_val.and_then(Value::as_array) {
+                found_receipt_fields = Some(
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(ToString::to_string)
+                        .collect(),
+                );
+            }
+            if retention == Some("none") && receipt_val.is_some_and(has_expected_receipt_fields) {
+                boundary_verified = true;
+                break;
+            }
+        }
+    }
+
+    if !boundary_verified {
+        if found_retention.as_deref() != Some("none") {
+            issues.push("capabilities.extensions missing transcriptRetention=\"none\"".to_string());
+        }
+        let fields_ok = extensions.is_some_and(|exts| {
+            exts.iter().any(|ext| {
+                ext.get("params")
+                    .and_then(|p| p.get("receiptFields"))
+                    .is_some_and(has_expected_receipt_fields)
+            })
+        });
+        if !fields_ok {
+            issues.push(
+                "capabilities.extensions missing 5-field receipt boundary (id, friend, proposal, option, outcome)"
+                    .to_string(),
+            );
+        }
+    }
+
+    if issues.is_empty() {
+        let check = CheckItem::ok(
+            "a2a_discovery",
+            format!(
+                "Verified A2A Agent Card at {endpoint} (transcriptRetention=none, 5-field receipts)"
+            ),
+        );
+        let meta = json!({
+            "status": "verified",
+            "endpoint": endpoint,
+            "name": name,
+            "url": card_url,
+            "transcriptRetention": "none",
+            "receiptFields": EXPECTED_RECEIPT_FIELDS,
+        });
+        (check, meta)
+    } else {
+        let check = CheckItem::warn(
+            "a2a_discovery",
+            format!(
+                "A2A Agent Card boundary mismatch at {endpoint}: {}",
+                issues.join("; ")
+            ),
+            "Verify /.well-known/agent-card.json and /#security on your PocketVegas origin before coordinating with friends."
+                .to_string(),
+        );
+        let meta = json!({
+            "status": "mismatch",
+            "endpoint": endpoint,
+            "name": name,
+            "url": card_url,
+            "transcriptRetention": found_retention,
+            "receiptFields": found_receipt_fields,
+            "issues": issues,
+        });
+        (check, meta)
+    }
+}
+
+async fn check_a2a_discovery(origin: &str) -> (CheckItem, Value) {
+    let expected_origin = origin.trim_end_matches('/');
+    let endpoint = format!("{expected_origin}/.well-known/agent-card.json");
+    let http = Client::builder()
+        .timeout(manifest_check_timeout())
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap_or_else(|_| Client::new());
+
+    match http.get(&endpoint).send().await {
+        Ok(resp) if resp.status().is_success() => match resp.json::<Value>().await {
+            Ok(card) => verify_agent_card_payload(expected_origin, &card),
+            Err(_) => {
+                let check = CheckItem::warn(
+                    "a2a_discovery",
+                    format!("Invalid JSON returned by {endpoint}"),
+                    "Verify /.well-known/agent-card.json on your PocketVegas origin.".to_string(),
+                );
+                let meta = json!({
+                    "status": "unavailable",
+                    "endpoint": endpoint,
+                });
+                (check, meta)
+            }
+        },
+        Ok(resp) if resp.status().as_u16() == 404 => {
+            let check = CheckItem::warn(
+                "a2a_discovery",
+                format!("A2A Agent Card not published at {endpoint} (HTTP 404)"),
+                "Upgrade or deploy pv-api with /.well-known/agent-card.json support to verify A2A discovery metadata."
+                    .to_string(),
+            );
+            let meta = json!({
+                "status": "unavailable",
+                "endpoint": endpoint,
+                "httpStatus": 404,
+            });
+            (check, meta)
+        }
+        Ok(resp) => {
+            let code = resp.status().as_u16();
+            let check = CheckItem::warn(
+                "a2a_discovery",
+                format!("A2A Agent Card endpoint {endpoint} returned HTTP {code}"),
+                "Verify /.well-known/agent-card.json availability on your PocketVegas origin."
+                    .to_string(),
+            );
+            let meta = json!({
+                "status": "unavailable",
+                "endpoint": endpoint,
+                "httpStatus": code,
+            });
+            (check, meta)
+        }
+        Err(e) if e.is_timeout() => {
+            let check = CheckItem::warn(
+                "a2a_discovery",
+                format!("A2A Agent Card check timed out at {endpoint} (failed open)"),
+                "Check network latency or verify /.well-known/agent-card.json on your PocketVegas origin."
+                    .to_string(),
+            );
+            let meta = json!({
+                "status": "unavailable",
+                "endpoint": endpoint,
+            });
+            (check, meta)
+        }
+        Err(_) => {
+            let check = CheckItem::warn(
+                "a2a_discovery",
+                format!("A2A Agent Card unreachable at {endpoint} (failed open)"),
+                "Check connectivity or verify /.well-known/agent-card.json on your PocketVegas origin."
+                    .to_string(),
+            );
+            let meta = json!({
+                "status": "unavailable",
+                "endpoint": endpoint,
+            });
+            (check, meta)
+        }
+    }
+}
+
 pub async fn run_doctor(agent_file: &Path) -> Result<Value> {
     run_doctor_with_discovered(agent_file, &[]).await
 }
@@ -313,6 +524,7 @@ pub async fn run_doctor_with_discovered(
 ) -> Result<Value> {
     let mut checks: Vec<CheckItem> = Vec::new();
     let mut update_check: Option<Value> = None;
+    let mut a2a_discovery: Option<Value> = None;
     let local_version = env!("CARGO_PKG_VERSION");
 
     if discovered.len() > 1 {
@@ -443,6 +655,10 @@ pub async fn run_doctor_with_discovered(
         let (ver_check, ver_meta) = check_manifest_version(&c.origin, local_version).await;
         checks.push(ver_check);
         update_check = Some(ver_meta);
+
+        let (a2a_check, a2a_meta) = check_a2a_discovery(&c.origin).await;
+        checks.push(a2a_check);
+        a2a_discovery = Some(a2a_meta);
 
         match agent_api(agent_file) {
             Ok(api) => {
@@ -713,6 +929,9 @@ pub async fn run_doctor_with_discovered(
     }
     if let Some(uc) = update_check {
         report.insert("updateCheck".into(), uc);
+    }
+    if let Some(a2a) = a2a_discovery {
+        report.insert("a2aDiscovery".into(), a2a);
     }
     report.insert(
         "checks".into(),
