@@ -723,6 +723,14 @@ export function desk(s: SignedInState): string {
   const checklist = setupChecklist(s, Boolean(result));
   const firstName = s.me.name.split(/\s+/)[0] ?? s.me.name;
   const inviteUrl = location.origin + '/#friends/add/@' + s.me.handle;
+  const deskBoundaryNote =
+    '<section class="boundary-assurance desk-boundary-note" data-desk-boundary-note aria-label="Private room boundary">' +
+    '<p class="boundary-label can-see">' +
+    icon('lock') +
+    'Private room boundary</p>' +
+    '<p class="note">Private local files stay on your device. Temporary rooms discard dialogue on close, and only five authorized receipt fields return.</p>' +
+    link('Security & A2A architecture', 'security') +
+    '</section>';
   return (
     '<div class="welcome desk-heading"><h1 tabindex="-1">' +
     h(firstName) +
@@ -739,6 +747,7 @@ export function desk(s: SignedInState): string {
     (receipt ? resultGuide(receipt) : '') +
     (result ? checklist || nextActionPanel(s) : '') +
     deskAgents(s) +
+    deskBoundaryNote +
     '</aside></div><section class="desk-friends"><div class="section-heading"><h2 class="section-title">Friends &amp; permissions</h2>' +
     link('Manage friends', 'friends') +
     '</div>' +

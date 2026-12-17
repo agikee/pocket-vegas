@@ -5326,3 +5326,188 @@ test('#agents scoped-credential & instant-revocation boundary note links to #sec
 
   assert.deepEqual(pageErrors, []);
 });
+
+test('#desk A2A privacy boundary note in .desk-aside links to #security (Issue #34)', async (t) => {
+  const stack = await startStack(t);
+  const browser = await launchBrowser(t);
+  const captureDir = process.env.PV_CAPTURE_SCREENSHOT_DIR || '';
+
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const page = await ctx.newPage();
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+
+  await register(page, stack.origin, 'Morgan Reyes');
+
+  // 1. Fresh/empty #desk state: boundary note renders inside aside.desk-aside directly after section.desk-agents.
+  const boundaryNote = page.locator(
+    'aside.desk-aside section.boundary-assurance.desk-boundary-note[data-desk-boundary-note]',
+  );
+  await boundaryNote.waitFor({ state: 'visible', timeout: 10000 });
+  const emptyNoteText = (await boundaryNote.textContent()) ?? '';
+  assert.match(emptyNoteText, /Private room boundary/);
+  assert.match(emptyNoteText, /Private local files stay on your device/i);
+  assert.match(
+    emptyNoteText,
+    /Temporary rooms discard dialogue on close, and only five authorized receipt fields return/i,
+  );
+  assert.equal(emptyNoteText.includes('—'), false, 'em-dash found in desk privacy boundary note');
+
+  const emptyPlacement = await page.evaluate(() => {
+    const agents = document.querySelector<HTMLElement>('aside.desk-aside > section.desk-agents');
+    const note = document.querySelector<HTMLElement>('aside.desk-aside > [data-desk-boundary-note]');
+    return {
+      placedAfterAgents: Boolean(agents && note && agents.nextElementSibling === note),
+      agentsBorderBottom: agents ? parseFloat(getComputedStyle(agents).borderBottomWidth) : -1,
+      noteBorderTop: note ? parseFloat(getComputedStyle(note).borderTopWidth) : -1,
+    };
+  });
+  assert.equal(
+    emptyPlacement.placedAfterAgents,
+    true,
+    'expected [data-desk-boundary-note] directly after section.desk-agents in empty #desk',
+  );
+  assert.equal(emptyPlacement.agentsBorderBottom, 0, 'expected 0px bottom border on .desk-agents');
+  assert.equal(emptyPlacement.noteBorderTop, 1, 'expected single 1px top hairline on .desk-boundary-note');
+
+  // 2. Populated #desk state (verified agent + released decision receipt): verify visibility, placement & invariants.
+  const sampleAgent = {
+    id: 'ag_desk_boundary_01',
+    name: 'Claude Desktop',
+    host: 'claude-desktop',
+    state: 'linked' as const,
+    scopes: ['friends', 'requests', 'receipts'],
+    verifiedAt: new Date().toISOString(),
+    createdAt: new Date().toISOString(),
+    revision: 1,
+    accessFriend: null,
+  };
+  const sampleReceipt = {
+    id: 'rcpt_desk_boundary_01',
+    friend: 'Alex Rivera',
+    proposal: 'prop_desk_boundary_01',
+    option: 2,
+    outcome: 'agreed' as const,
+  };
+  await page.route('**/api/v1/agents', (route) => {
+    if (route.request().method() === 'GET') {
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify([sampleAgent]),
+      });
+    }
+    return route.continue();
+  });
+  await page.route('**/api/v1/decision-changes', (route) => {
+    if (route.request().method() === 'POST') {
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          receipts: {
+            order: [-1],
+            changed: [{ tag: 'rcpt-tag-1', row: sampleReceipt }],
+          },
+        }),
+      });
+    }
+    return route.continue();
+  });
+
+  await page.locator('nav a[href="#friends"]').click();
+  await page.locator('nav a[href="#desk"]').click();
+  await page.getByRole('heading', { name: 'Latest decision', exact: true }).waitFor({ state: 'visible', timeout: 10000 });
+  await boundaryNote.waitFor({ state: 'visible', timeout: 10000 });
+
+  const populatedPlacement = await page.evaluate(() => {
+    const agents = document.querySelector<HTMLElement>('aside.desk-aside > section.desk-agents');
+    const note = document.querySelector<HTMLElement>('aside.desk-aside > [data-desk-boundary-note]');
+    return {
+      placedAfterAgents: Boolean(agents && note && agents.nextElementSibling === note),
+      noteBorderTop: note ? parseFloat(getComputedStyle(note).borderTopWidth) : -1,
+    };
+  });
+  assert.equal(
+    populatedPlacement.placedAfterAgents,
+    true,
+    'expected [data-desk-boundary-note] directly after section.desk-agents in populated #desk',
+  );
+  assert.equal(populatedPlacement.noteBorderTop, 1, 'expected single 1px top hairline in populated #desk');
+
+  const securityLink = boundaryNote.locator('a.text-button[href="#security"]');
+  await securityLink.waitFor({ state: 'visible', timeout: 10000 });
+  assert.equal(((await securityLink.textContent()) ?? '').trim(), 'Security & A2A architecture');
+
+  const viewports = [
+    [1440, 900, 'desk-boundary-1440'],
+    [390, 844, 'desk-boundary-390'],
+    [320, 680, 'desk-boundary-320'],
+  ] as const;
+
+  for (const [width, height, snapName] of viewports) {
+    await page.setViewportSize({ width, height });
+    await assertDesignInvariants(page, snapName);
+    const metrics = await page.evaluate(() => {
+      const note = document.querySelector<HTMLElement>('[data-desk-boundary-note]');
+      const label = note?.querySelector<HTMLElement>('.boundary-label');
+      const copy = note?.querySelector<HTMLElement>('.note');
+      const linkEl = note?.querySelector<HTMLElement>('a.text-button');
+      const inlineStyles = document.querySelectorAll('[style]').length;
+      const dataUris = Array.from(document.querySelectorAll('img[src], [href]')).filter((el) =>
+        (el.getAttribute('src') ?? el.getAttribute('href') ?? '').startsWith('data:'),
+      ).length;
+      const overflowPx = Math.max(0, document.documentElement.scrollWidth - window.innerWidth);
+      return {
+        labelFontSize: label ? parseFloat(getComputedStyle(label).fontSize) : 0,
+        copyFontSize: copy ? parseFloat(getComputedStyle(copy).fontSize) : 0,
+        linkFontSize: linkEl ? parseFloat(getComputedStyle(linkEl).fontSize) : 0,
+        linkHeight: linkEl ? linkEl.getBoundingClientRect().height : 0,
+        inlineStyles,
+        dataUris,
+        overflowPx,
+      };
+    });
+    assert.ok(metrics.labelFontSize >= 13, `label font ${metrics.labelFontSize}px < 13px at ${width}px`);
+    assert.ok(metrics.copyFontSize >= 13, `copy font ${metrics.copyFontSize}px < 13px at ${width}px`);
+    assert.ok(metrics.linkFontSize >= 13, `link font ${metrics.linkFontSize}px < 13px at ${width}px`);
+    assert.ok(
+      metrics.linkHeight >= 43.5,
+      `Security & A2A architecture tap height ${metrics.linkHeight}px < 44px at ${width}px`,
+    );
+    assert.equal(metrics.inlineStyles, 0, `inline style found at ${width}px`);
+    assert.equal(metrics.dataUris, 0, `data: URI found at ${width}px`);
+    assert.equal(metrics.overflowPx, 0, `horizontal overflow ${metrics.overflowPx}px at ${width}px`);
+  }
+
+  if (captureDir) {
+    for (const [width, height, snapName] of viewports) {
+      await page.setViewportSize({ width, height });
+      if (width >= 1440) {
+        const fullHeight = await page.evaluate(() => Math.max(900, document.documentElement.scrollHeight));
+        await page.setViewportSize({ width, height: fullHeight });
+        await page.evaluate(() => window.scrollTo(0, 0));
+      } else {
+        await boundaryNote.scrollIntoViewIfNeeded();
+      }
+      await page.screenshot({
+        path: join(captureDir, `${snapName}.png`),
+        fullPage: false,
+        animations: 'disabled',
+      });
+    }
+  }
+
+  // 3. Click Security & A2A architecture -> navigates cleanly to #security.
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await securityLink.click();
+
+  await page.locator('#security-isolation').waitFor({ state: 'visible', timeout: 10000 });
+  assert.equal(await page.evaluate(() => location.hash), '#security');
+  assert.equal(
+    await page.getByRole('heading', { level: 1 }).textContent(),
+    'Security & A2A architecture',
+  );
+
+  assert.deepEqual(pageErrors, []);
+});
