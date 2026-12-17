@@ -39,7 +39,7 @@ import {
   stateLabel,
   supportsAction,
 } from './onboarding.ts';
-import { countdownMarkup, meetingList } from './requests.ts';
+import { countdownMarkup, formatReceiptJson, meetingList } from './requests.ts';
 import { agentHostCapabilities } from './readiness.ts';
 
 export const permissions: Record<string, string> = {
@@ -303,6 +303,13 @@ export function policyPage(
 export function securityPage(options: { signedIn?: boolean; returnTo?: string } = {}): string {
   const { signedIn = false, returnTo = '' } = options;
   const origin = typeof location !== 'undefined' ? location.origin : 'https://pocketvegas.dev';
+  const sampleReceiptJson = formatReceiptJson({
+    id: '9f8c2d10-4b7a-4e21-8c3f-6a1d9e02b415',
+    friend: 'Jane',
+    proposal: '3c7e5a82-1d94-4f08-b6a2-8e4c1f70a932',
+    option: 2,
+    outcome: 'agreed',
+  });
   const actions = signedIn
     ? link('Back to Desk', 'desk') +
       link('Open Settings', 'settings') +
@@ -365,6 +372,14 @@ export function securityPage(options: { signedIn?: boolean; returnTo?: string } 
     '<div><dt><code class="spec-token">outcome</code></dt><dd>Authorized decision state only: agreed, no agreement, or unavailable.</dd></div>' +
     '</dl>' +
     '<p>Both owners receive the same five authorized fields. Each personal agent translates <code class="spec-token">option</code> locally using its own private option labels.</p>' +
+    '<details class="request-details security-sample-receipt" data-sample-receipt-details>' +
+    '<summary>Inspect sample 5-field receipt JSON</summary>' +
+    '<pre class="json-block receipt-json"><code id="sample-receipt-json" tabindex="0">' +
+    h(sampleReceiptJson) +
+    '</code></pre>' +
+    '<div class="security-sample-actions">' +
+    '<button type="button" class="secondary" data-copy-setup="sample-receipt-json" aria-label="Copy sample 5-field receipt JSON">Copy JSON</button>' +
+    '</div></details>' +
     '</section>' +
     '<section aria-labelledby="security-owner-control">' +
     '<h2 id="security-owner-control" tabindex="-1">Owner control and revocability</h2>' +

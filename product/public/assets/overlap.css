@@ -3923,8 +3923,28 @@ td {
   margin: 8px 0 4px;
 }
 
+.security-sample-receipt {
+  margin-top: 16px;
+  border-bottom: 0;
+  padding-bottom: 0;
+}
+
+.security-sample-receipt .receipt-json {
+  margin: 8px 0 12px;
+}
+
+.security-sample-actions {
+  display: flex;
+  align-items: center;
+}
+
+.security-sample-actions .secondary {
+  min-height: 44px;
+}
+
 @media (max-width: 420px) {
-  .security-verify-bar .secondary {
+  .security-verify-bar .secondary,
+  .security-sample-actions .secondary {
     width: 100%;
   }
 }

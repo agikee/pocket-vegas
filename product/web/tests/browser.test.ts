@@ -5542,3 +5542,129 @@ test('#desk A2A privacy boundary note in .desk-aside links to #security (Issue #
 
   assert.deepEqual(pageErrors, []);
 });
+
+test('#security/receipt-contract surfaces collapsed sample 5-field receipt JSON with 1-click Copy JSON (Issue #36)', async (t) => {
+  const stack = await startStack(t);
+  const browser = await launchBrowser(t);
+  const captureDir = process.env.PV_CAPTURE_SCREENSHOT_DIR || '';
+
+  const context = await browser.newContext({
+    viewport: { width: 1440, height: 900 },
+    permissions: ['clipboard-read', 'clipboard-write'],
+  });
+  const page = await context.newPage();
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+
+  await page.goto(`${stack.origin}/#security/receipt-contract`);
+  await page.locator('#security-receipt-contract').waitFor({ state: 'visible', timeout: 10000 });
+  assert.equal(await page.evaluate(() => location.hash), '#security/receipt-contract');
+
+  const section = page.locator('section[aria-labelledby="security-receipt-contract"]');
+  const details = section.locator('details.request-details.security-sample-receipt[data-sample-receipt-details]');
+  await details.waitFor({ state: 'visible', timeout: 10000 });
+
+  // 1. Starts collapsed by default.
+  assert.equal(await details.getAttribute('open'), null);
+  const summary = details.locator('summary');
+  assert.equal(((await summary.textContent()) ?? '').trim(), 'Inspect sample 5-field receipt JSON');
+
+  // 2. Expands to reveal valid 5-field JSON with exact keys id/friend/proposal/option/outcome.
+  await summary.click();
+  await page.waitForFunction(
+    () => document.querySelector('details[data-sample-receipt-details]')?.hasAttribute('open') === true,
+  );
+
+  const codeEl = details.locator('#sample-receipt-json');
+  await codeEl.waitFor({ state: 'visible', timeout: 10000 });
+  const rawJson = (await codeEl.textContent()) ?? '';
+  const parsed = JSON.parse(rawJson) as Record<string, unknown>;
+  assert.deepEqual(Object.keys(parsed), ['id', 'friend', 'proposal', 'option', 'outcome']);
+  assert.equal(parsed.friend, 'Jane');
+  assert.equal(parsed.option, 2);
+  assert.equal(parsed.outcome, 'agreed');
+  assert.match(String(parsed.id), /^[0-9a-f-]{36}$/);
+  assert.match(String(parsed.proposal), /^[0-9a-f-]{36}$/);
+
+  // 3. Click Copy JSON -> copies exact JSON to clipboard and displays live Copied feedback.
+  const copyBtn = details.locator('button[data-copy-setup="sample-receipt-json"]');
+  assert.equal(await copyBtn.getAttribute('aria-label'), 'Copy sample 5-field receipt JSON');
+  assert.equal(((await copyBtn.textContent()) ?? '').trim(), 'Copy JSON');
+  await copyBtn.click();
+  await page.waitForFunction(
+    () =>
+      document
+        .querySelector('button[data-copy-setup="sample-receipt-json"]')
+        ?.getAttribute('data-copied') === 'true',
+  );
+  assert.match((await copyBtn.textContent()) ?? '', /Copied/);
+  const copiedText = await page.evaluate(() => navigator.clipboard.readText());
+  assert.equal(copiedText, rawJson);
+  assert.deepEqual(Object.keys(JSON.parse(copiedText) as Record<string, unknown>), [
+    'id',
+    'friend',
+    'proposal',
+    'option',
+    'outcome',
+  ]);
+
+  // 4. Capture screenshots across 1440 / 390 / 320 and assert strict CSP & responsive invariants.
+  const viewports = [
+    [1440, 900, 'security-sample-receipt-1440'],
+    [390, 844, 'security-sample-receipt-390'],
+    [320, 680, 'security-sample-receipt-320'],
+  ] as const;
+
+  for (const [width, height, snapName] of viewports) {
+    await page.setViewportSize({ width, height });
+    await page.evaluate(() => {
+      document
+        .querySelector('details[data-sample-receipt-details]')
+        ?.scrollIntoView({ block: 'center' });
+    });
+    if (captureDir) {
+      await page.screenshot({
+        path: join(captureDir, `${snapName}.png`),
+        fullPage: false,
+        animations: 'disabled',
+      });
+    }
+    await assertDesignInvariants(page, snapName);
+    const metrics = await page.evaluate(() => {
+      const mainText = document.querySelector('main')?.textContent ?? '';
+      const hasEmDash = /[—–]/.test(mainText);
+      const inlineStyles = document.querySelectorAll('main [style], footer [style]').length;
+      const dataUris = document.querySelectorAll('[src^="data:"], [href^="data:"]').length;
+      const overflowPx = Math.max(0, document.documentElement.scrollWidth - window.innerWidth);
+      const summaryEl = document.querySelector<HTMLElement>(
+        'details[data-sample-receipt-details] > summary',
+      );
+      const codeNode = document.querySelector<HTMLElement>('#sample-receipt-json');
+      const copyButton = document.querySelector<HTMLElement>(
+        'button[data-copy-setup="sample-receipt-json"]',
+      );
+      return {
+        hasEmDash,
+        inlineStyles,
+        dataUris,
+        overflowPx,
+        summaryHeight: summaryEl ? summaryEl.getBoundingClientRect().height : 0,
+        summaryFontSize: summaryEl ? parseFloat(getComputedStyle(summaryEl).fontSize) : 0,
+        codeFontSize: codeNode ? parseFloat(getComputedStyle(codeNode).fontSize) : 0,
+        copyHeight: copyButton ? copyButton.getBoundingClientRect().height : 0,
+        copyFontSize: copyButton ? parseFloat(getComputedStyle(copyButton).fontSize) : 0,
+      };
+    });
+    assert.equal(metrics.hasEmDash, false, `em-dash found at ${width}px`);
+    assert.equal(metrics.inlineStyles, 0, `inline style found at ${width}px`);
+    assert.equal(metrics.dataUris, 0, `data: URI found at ${width}px`);
+    assert.equal(metrics.overflowPx, 0, `horizontal overflow ${metrics.overflowPx}px at ${width}px`);
+    assert.ok(metrics.summaryHeight >= 43.5, `summary tap height ${metrics.summaryHeight}px < 44px at ${width}px`);
+    assert.ok(metrics.copyHeight >= 43.5, `Copy JSON tap height ${metrics.copyHeight}px < 44px at ${width}px`);
+    assert.ok(metrics.summaryFontSize >= 13, `summary font ${metrics.summaryFontSize}px < 13px at ${width}px`);
+    assert.ok(metrics.codeFontSize >= 13, `code font ${metrics.codeFontSize}px < 13px at ${width}px`);
+    assert.ok(metrics.copyFontSize >= 13, `copy font ${metrics.copyFontSize}px < 13px at ${width}px`);
+  }
+
+  assert.deepEqual(pageErrors, []);
+});
