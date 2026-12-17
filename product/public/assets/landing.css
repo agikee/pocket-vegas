@@ -824,7 +824,31 @@ body:has(main.landing) .footer svg {
 }
 
 .landing-security-foot {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 28px;
   margin-top: 20px;
+}
+
+.landing-security-foot .landing-jump {
+  max-width: 100%;
+  line-height: 1.35;
+}
+
+.landing-security-foot .landing-jump .icon {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+}
+
+.landing-jump-secondary {
+  color: var(--copy);
+}
+
+.landing-jump-secondary:hover,
+.landing-jump-secondary:focus-visible {
+  color: var(--accent);
 }
 
 /* Band 6: Quiet closing CTA band */

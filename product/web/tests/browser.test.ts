@@ -174,11 +174,11 @@ test('landing walkthrough, two owners, native connector pairing, commands, deleg
     aboveFoldTurn4.t3 <= 900 && aboveFoldTurn4.t4 <= 900 && aboveFoldTurn4.stage <= 900,
     `Expected Turn 3 (${aboveFoldTurn4.t3}px), Turn 4 (${aboveFoldTurn4.t4}px), and .landing-stage (${aboveFoldTurn4.stage}px) above 900px fold`,
   );
-  // Verify redesigned 6-band structure (3 steps, 2 compatibility tracks, 4 privacy pillars, 5 collapsed Q&As, closing CTA)
+  // Verify redesigned 6-band structure (3 steps, 2 compatibility tracks, 4 privacy pillars, 6 collapsed Q&As, closing CTA)
   assert.equal(await a.locator('.landing-steps li').count(), 3);
   assert.equal(await a.locator('.compat-track').count(), 2);
   assert.equal(await a.locator('.privacy-pillars > div').count(), 4);
-  assert.equal(await a.locator('.landing-qa details').count(), 5);
+  assert.equal(await a.locator('.landing-qa details').count(), 6);
   assert.equal(await a.locator('.landing-qa details[open]').count(), 0);
   assert.equal(await a.locator('.landing-close-cta[data-landing-signup]').count(), 1);
   if (process.env.PV_CAPTURE_SCREENSHOT_DIR) {
@@ -4739,6 +4739,117 @@ test('#requests surfaces temporary-room isolation boundary note linking to #secu
   assert.equal(await page.evaluate(() => location.hash), '#security/isolation');
   assert.equal((await isolationHeading.textContent())?.trim(), 'Kernel room isolation');
   assert.equal(await page.evaluate(() => document.activeElement?.id), 'security-isolation');
+
+  assert.deepEqual(pageErrors, []);
+});
+
+test('landing #landing-privacy surfaces A2A Agent Card discovery Q&A and links Verify live Agent Card to #security/discovery (Issue #29)', async (t) => {
+  const stack = await startStack(t);
+  const browser = await launchBrowser(t);
+  const captureDir = process.env.PV_CAPTURE_SCREENSHOT_DIR || '';
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const page = await ctx.newPage();
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+
+  await page.goto(stack.origin);
+  await page.locator('#landing-privacy').waitFor({ state: 'visible', timeout: 10000 });
+
+  // 1. Verify 6th Q&A disclosure expands cleanly with calm, zero-em-dash A2A discovery copy.
+  const qaItems = page.locator('#landing-privacy .landing-qa details');
+  assert.equal(await qaItems.count(), 6, 'expected 6 Q&A disclosures in #landing-privacy .landing-qa');
+
+  const discoveryDetails = qaItems.nth(5);
+  const discoverySummary = discoveryDetails.locator('summary');
+  assert.equal(((await discoverySummary.textContent()) ?? '').trim(), 'How does agent discovery work without exposing me?');
+  assert.equal(await discoveryDetails.evaluate((el: HTMLDetailsElement) => el.open), false);
+
+  await discoverySummary.click();
+  assert.equal(await discoveryDetails.evaluate((el: HTMLDetailsElement) => el.open), true);
+
+  const discoveryBody = discoveryDetails.locator('p');
+  await discoveryBody.waitFor({ state: 'visible', timeout: 10000 });
+  const discoveryText = (await discoveryDetails.textContent()) ?? '';
+  assert.match(discoveryText, /\/\.well-known\/agent-card\.json/);
+  assert.match(discoveryText, /\/mcp/);
+  assert.match(discoveryText, /@handle/);
+  assert.match(discoveryText, /Discovery is strictly separate from trust/i);
+  assert.equal(discoveryText.includes('—'), false, 'em-dash found in A2A discovery Q&A');
+
+  // 2. Verify paired .landing-security-foot links and responsive / strict CSP invariants across 1440px, 390px, 320px.
+  const securityFoot = page.locator('#landing-privacy .landing-security-foot');
+  const fullArchLink = securityFoot.locator('a.landing-jump[href="#security"]');
+  const verifyCardLink = securityFoot.locator('a.landing-jump.landing-jump-secondary[href="#security/discovery"]');
+  await fullArchLink.waitFor({ state: 'visible', timeout: 10000 });
+  await verifyCardLink.waitFor({ state: 'visible', timeout: 10000 });
+  assert.equal(((await fullArchLink.textContent()) ?? '').trim(), 'Read the full security and A2A architecture');
+  assert.equal(((await verifyCardLink.textContent()) ?? '').trim(), 'Verify live Agent Card');
+
+  for (const [width, height, snapName] of [
+    [1440, 900, 'landing-privacy-discovery-1440'],
+    [390, 844, 'landing-privacy-discovery-390'],
+    [320, 680, 'landing-privacy-discovery-320'],
+  ] as const) {
+    await page.setViewportSize({ width, height });
+    await discoveryDetails.scrollIntoViewIfNeeded();
+    await assertDesignInvariants(page, snapName);
+
+    const metrics = await page.evaluate(() => {
+      const qa = document.querySelectorAll<HTMLDetailsElement>('#landing-privacy .landing-qa details')[5];
+      const summary = qa?.querySelector<HTMLElement>('summary');
+      const body = qa?.querySelector<HTMLElement>('p');
+      const code = qa?.querySelector<HTMLElement>('code');
+      const foot = document.querySelector<HTMLElement>('#landing-privacy .landing-security-foot');
+      const links = foot ? Array.from(foot.querySelectorAll<HTMLElement>('a.landing-jump')) : [];
+      const inlineStyles = document.querySelectorAll('[style]').length;
+      const dataUris = Array.from(document.querySelectorAll('img[src], [href]')).filter((el) =>
+        (el.getAttribute('src') ?? el.getAttribute('href') ?? '').startsWith('data:'),
+      ).length;
+      const overflowPx = Math.max(0, document.documentElement.scrollWidth - window.innerWidth);
+      return {
+        summaryFontSize: summary ? parseFloat(getComputedStyle(summary).fontSize) : 0,
+        summaryHeight: summary ? summary.getBoundingClientRect().height : 0,
+        bodyFontSize: body ? parseFloat(getComputedStyle(body).fontSize) : 0,
+        codeFontSize: code ? parseFloat(getComputedStyle(code).fontSize) : 0,
+        linkCount: links.length,
+        minLinkFontSize: links.length ? Math.min(...links.map((el) => parseFloat(getComputedStyle(el).fontSize))) : 0,
+        minLinkHeight: links.length ? Math.min(...links.map((el) => el.getBoundingClientRect().height)) : 0,
+        inlineStyles,
+        dataUris,
+        overflowPx,
+      };
+    });
+
+    assert.ok(metrics.summaryFontSize >= 13, `summary font ${metrics.summaryFontSize}px < 13px at ${width}px`);
+    assert.ok(metrics.summaryHeight >= 43.5, `summary tap height ${metrics.summaryHeight}px < 44px at ${width}px`);
+    assert.ok(metrics.bodyFontSize >= 13, `body font ${metrics.bodyFontSize}px < 13px at ${width}px`);
+    assert.ok(metrics.codeFontSize >= 13, `code font ${metrics.codeFontSize}px < 13px at ${width}px`);
+    assert.equal(metrics.linkCount, 2, `expected 2 footer links at ${width}px`);
+    assert.ok(metrics.minLinkFontSize >= 13, `link font ${metrics.minLinkFontSize}px < 13px at ${width}px`);
+    assert.ok(metrics.minLinkHeight >= 43.5, `link tap height ${metrics.minLinkHeight}px < 44px at ${width}px`);
+    assert.equal(metrics.inlineStyles, 0, `inline style found at ${width}px`);
+    assert.equal(metrics.dataUris, 0, `data: URI found at ${width}px`);
+    assert.equal(metrics.overflowPx, 0, `horizontal overflow ${metrics.overflowPx}px at ${width}px`);
+
+    if (captureDir) {
+      await verifyCardLink.scrollIntoViewIfNeeded();
+      await page.screenshot({
+        path: join(captureDir, `${snapName}.png`),
+        fullPage: false,
+        animations: 'disabled',
+      });
+    }
+  }
+
+  // 3. Click Verify live Agent Card -> navigates to #security/discovery and focuses #security-discovery.
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await verifyCardLink.click();
+
+  const discoveryHeading = page.locator('#security-discovery');
+  await discoveryHeading.waitFor({ state: 'visible', timeout: 10000 });
+  assert.equal(await page.evaluate(() => location.hash), '#security/discovery');
+  assert.equal((await discoveryHeading.textContent())?.trim(), 'Agent discovery and verified provenance');
+  assert.equal(await page.evaluate(() => document.activeElement?.id), 'security-discovery');
 
   assert.deepEqual(pageErrors, []);
 });
