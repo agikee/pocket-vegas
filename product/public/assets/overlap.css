@@ -2558,6 +2558,31 @@ td {
   font-size: var(--text-meta);
 }
 
+.boundary-assurance {
+  margin-top: 10px;
+}
+
+.boundary-assurance .note {
+  font-size: var(--text-meta);
+  line-height: 1.5;
+  color: var(--copy);
+}
+
+.boundary-assurance .text-button {
+  min-height: 44px;
+  margin-top: 4px;
+  font-size: var(--text-meta);
+}
+
+.friend-boundary-fallback {
+  margin-top: 22px;
+  max-width: 68ch;
+}
+
+.friend-boundary-fallback .boundary-assurance {
+  margin-top: 0;
+}
+
 /* Agents & pairing flow */
 .agent-entry {
   background: transparent;

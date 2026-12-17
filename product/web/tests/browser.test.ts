@@ -4192,3 +4192,143 @@ test('#security/discovery live Verify Agent Card check verifies 200 card, expand
 
   assert.deepEqual(pageErrors, []);
 });
+
+test('#friend/:id surfaces private allowlist & daily-cap boundary note and links to #security/owner-control', async (t) => {
+  const stack = await startStack(t);
+  const browser = await launchBrowser(t);
+  const captureDir = process.env.PV_CAPTURE_SCREENSHOT_DIR || '';
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  t.after(() => ctx.close());
+  const page = await ctx.newPage();
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+
+  async function snapUnstitched(name: string, width: number, minHeight: number): Promise<void> {
+    if (!captureDir) return;
+    await page.setViewportSize({ width, height: minHeight });
+    await page.evaluate(() => window.scrollTo(0, 0));
+    const docHeight = await page.evaluate(() => Math.ceil(document.documentElement.scrollHeight));
+    await page.setViewportSize({ width, height: Math.max(minHeight, docHeight) });
+    await page.screenshot({
+      path: join(captureDir, `${name}.png`),
+      fullPage: false,
+      animations: 'disabled',
+    });
+    await page.setViewportSize({ width, height: minHeight });
+  }
+
+  await register(page, stack.origin, 'Morgan Chase');
+
+  const friendId = 'cccc3333-3333-4333-8333-333333333333';
+  await page.route('**/api/v1/friends', (route) => {
+    if (route.request().method() !== 'GET') return route.continue();
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify([
+        {
+          id: friendId,
+          state: 'accepted',
+          direction: 'received',
+          peer: { name: 'Ada Lovelace', handle: 'ada_lovelace' },
+          outgoing: { invite: true, revision: 1 },
+          incoming: { invite: true },
+          canRouteMeeting: true,
+        },
+      ]),
+    });
+  });
+  let failProfile = false;
+  await page.route('**/api/v1/friends/*/profile', (route) => {
+    if (failProfile) {
+      return route.fulfill({
+        status: 503,
+        contentType: 'application/json',
+        body: JSON.stringify({ error: 'profile unavailable' }),
+      });
+    }
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        fields: ['dining_preferences', 'cuisine', 'budget'],
+        dailyLimit: 24,
+        revision: 1,
+        inheritsDefault: true,
+      }),
+    });
+  });
+
+  // 1. Open #friend/:id and verify boundary note inside .visibility-summary.
+  await page.goto(`${stack.origin}/#friend/${friendId}`);
+  await page.getByRole('heading', { name: 'Ada Lovelace', exact: true }).waitFor({ timeout: 10000 });
+  const boundaryNote = page.locator('.visibility-summary [data-friend-boundary-note]');
+  await boundaryNote.waitFor({ state: 'visible', timeout: 10000 });
+  const noteText = (await boundaryNote.textContent()) ?? '';
+  assert.match(
+    noteText,
+    /Neither Ada Lovelace nor any temporary room sees your allowlist, daily cap, or unpermitted local records\./,
+  );
+  const ownerControlLink = boundaryNote.locator('a[href="#security/owner-control"]');
+  assert.equal(await ownerControlLink.count(), 1);
+  assert.equal((await ownerControlLink.textContent())?.trim(), 'Owner control and revocability');
+  assert.equal(noteText.includes('—'), false, 'em-dash found in friend boundary note');
+
+  // 2. Verify strict CSP, typography >= 13px, tap target >= 44px, and 0px horizontal overflow at 1440, 390, 320.
+  for (const [width, height, snapName] of [
+    [1440, 900, 'friend-boundary-1440'],
+    [390, 844, 'friend-boundary-390'],
+    [320, 680, 'friend-boundary-320'],
+  ] as const) {
+    await page.setViewportSize({ width, height });
+    await assertDesignInvariants(page, snapName);
+    const metrics = await page.evaluate(() => {
+      const box = document.querySelector<HTMLElement>('.visibility-summary [data-friend-boundary-note]');
+      const p = box?.querySelector<HTMLElement>('p.note');
+      const a = box?.querySelector<HTMLElement>('a[href="#security/owner-control"]');
+      const inlineStyles = document.querySelectorAll('.visibility-summary [style]').length;
+      const dataUris = Array.from(document.querySelectorAll('img[src], [href]')).filter((el) =>
+        (el.getAttribute('src') ?? el.getAttribute('href') ?? '').startsWith('data:'),
+      ).length;
+      const overflowPx = Math.max(0, document.documentElement.scrollWidth - window.innerWidth);
+      return {
+        pFontSize: p ? parseFloat(getComputedStyle(p).fontSize) : 0,
+        aFontSize: a ? parseFloat(getComputedStyle(a).fontSize) : 0,
+        tapHeight: a ? a.getBoundingClientRect().height : 0,
+        inlineStyles,
+        dataUris,
+        overflowPx,
+      };
+    });
+    assert.ok(metrics.pFontSize >= 13, `boundary copy ${metrics.pFontSize}px < 13px at ${width}px`);
+    assert.ok(metrics.aFontSize >= 13, `boundary link ${metrics.aFontSize}px < 13px at ${width}px`);
+    assert.ok(metrics.tapHeight >= 43.5, `boundary link tap height ${metrics.tapHeight}px < 44px at ${width}px`);
+    assert.equal(metrics.inlineStyles, 0, `inline style found in .visibility-summary at ${width}px`);
+    assert.equal(metrics.dataUris, 0, `data: URI found at ${width}px`);
+    assert.equal(metrics.overflowPx, 0, `horizontal overflow ${metrics.overflowPx}px at ${width}px`);
+    await snapUnstitched(snapName, width, height);
+  }
+
+  // 3. Click Owner control and revocability -> navigates to #security/owner-control and focuses heading.
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await ownerControlLink.click();
+  const ownerControlHeading = page.locator('#security-owner-control');
+  await ownerControlHeading.waitFor({ state: 'visible', timeout: 10000 });
+  assert.equal(await page.evaluate(() => location.hash), '#security/owner-control');
+  assert.equal((await ownerControlHeading.textContent())?.trim(), 'Owner control and revocability');
+  assert.equal(await page.evaluate(() => document.activeElement?.id), 'security-owner-control');
+
+  // 4. Fallback boundary card renders cleanly when profile policy is unavailable.
+  failProfile = true;
+  await page.goto(`${stack.origin}/#friend/${friendId}`);
+  const fallbackRegion = page.locator('.friend-boundary-fallback');
+  await fallbackRegion.waitFor({ state: 'visible', timeout: 10000 });
+  assert.match(
+    (await fallbackRegion.textContent()) ?? '',
+    /Private permission boundary.*Neither Ada Lovelace nor any temporary room sees your allowlist, daily cap, or unpermitted local records\./,
+  );
+  assert.equal(await fallbackRegion.locator('a[href="#security/owner-control"]').count(), 1);
+  assert.equal(await page.evaluate(() => document.querySelectorAll('.friend-boundary-fallback [style]').length), 0);
+
+  assert.deepEqual(pageErrors, []);
+});

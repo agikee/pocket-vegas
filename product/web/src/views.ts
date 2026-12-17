@@ -902,6 +902,28 @@ export function profileSummary(fields: string[]): string {
   return new Intl.ListFormat('en', { style: 'long', type: 'conjunction' }).format(labels) + '.';
 }
 
+function friendBoundaryAssurance(peer: string): string {
+  return (
+    '<div class="boundary-assurance" data-friend-boundary-note>' +
+    '<p class="note">Neither ' +
+    h(peer) +
+    ' nor any temporary room sees your allowlist, daily cap, or unpermitted local records.</p>' +
+    link('Owner control and revocability', 'security/owner-control') +
+    '</div>'
+  );
+}
+
+function friendBoundaryFallback(peer: string): string {
+  return (
+    '<div class="receipt-proof friend-boundary-fallback" role="region" aria-label="Private permission boundary">' +
+    '<p class="boundary-label can-see">' +
+    icon('lock') +
+    'Private permission boundary</p>' +
+    friendBoundaryAssurance(peer) +
+    '</div>'
+  );
+}
+
 function profileEditor(s: SignedInState, friend: Friend): string {
   const policy = s.profile;
   const peer = friend.peer.name;
@@ -909,7 +931,9 @@ function profileEditor(s: SignedInState, friend: Friend): string {
     return (
       '<section class="direction"><h2 class="panel-title">Your delegate with ' +
       h(peer) +
-      '</h2><p class="note">The profile settings could not be loaded.</p><button type="button" class="secondary" data-retry>Try again</button></section>'
+      '</h2><p class="note">The profile settings could not be loaded.</p><button type="button" class="secondary" data-retry>Try again</button>' +
+      friendBoundaryFallback(peer) +
+      '</section>'
     );
   }
   const keys = [...new Set([...DEFAULT_PROFILE_KEYS, 'room_opening', ...policy.fields])];
@@ -982,7 +1006,9 @@ function profileEditor(s: SignedInState, friend: Friend): string {
     '<li>Your field list and daily cap (<span data-limit-preview>' +
     h(policy.dailyLimit) +
     '</span>/day)</li>' +
-    '</ul></div><p class="note boundary-processor">With both owners’ consent, the external model processor receives the permitted inputs above and room dialogue.</p></aside>' +
+    '</ul></div><p class="note boundary-processor">With both owners’ consent, the external model processor receives the permitted inputs above and room dialogue.</p>' +
+    friendBoundaryAssurance(peer) +
+    '</aside>' +
     '</div><div class="form-foot">' +
     submit('Save delegate profile') +
     (!inheritsDefault
@@ -1085,7 +1111,7 @@ export function friendDetail(s: SignedInState, id: string | undefined): string {
     '</p>' +
     friendPromptStarter(s, f) +
     '</section></div>' +
-    (unavailable ? '' : profileEditor(s, f))
+    (unavailable ? friendBoundaryFallback(f.peer.name) : profileEditor(s, f))
   );
 }
 
