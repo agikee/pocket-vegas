@@ -514,6 +514,12 @@ function cliHelpersDisclosure(idPrefix: string, agentId?: string): string {
       note: 'Print the single next step for a friend decision (or pass practice).',
     },
     {
+      key: 'receipts',
+      label: 'List decision receipts',
+      cmd: 'pocketvegas receipts',
+      note: 'Show authorized five-field decision receipts for paired agents (add --friend or --json).',
+    },
+    {
       key: 'doctor',
       label: 'Run diagnostics',
       cmd: 'pocketvegas doctor',
