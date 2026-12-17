@@ -1998,9 +1998,12 @@ async function verifyLiveAgentCard(button: HTMLButtonElement): Promise<void> {
         '</ul>' +
         '<details class="request-details verify-card-json">' +
         '<summary>Inspect raw Agent Card JSON</summary>' +
-        '<pre class="json-block receipt-json">' +
+        '<pre class="json-block receipt-json"><code id="verify-card-json-code" tabindex="0">' +
         h(prettyJson) +
-        '</pre>' +
+        '</code></pre>' +
+        '<div class="security-sample-actions">' +
+        '<button type="button" class="secondary" data-copy-setup="verify-card-json-code" aria-label="Copy live Agent Card JSON">Copy JSON</button>' +
+        '</div>' +
         '</details>' +
         '</div>';
       announce('Live Agent Card verified.');
@@ -2016,9 +2019,12 @@ async function verifyLiveAgentCard(button: HTMLButtonElement): Promise<void> {
         '</ul>' +
         '<details class="request-details verify-card-json">' +
         '<summary>Inspect raw Agent Card JSON</summary>' +
-        '<pre class="json-block receipt-json">' +
+        '<pre class="json-block receipt-json"><code id="verify-card-json-code" tabindex="0">' +
         h(prettyJson) +
-        '</pre>' +
+        '</code></pre>' +
+        '<div class="security-sample-actions">' +
+        '<button type="button" class="secondary" data-copy-setup="verify-card-json-code" aria-label="Copy live Agent Card JSON">Copy JSON</button>' +
+        '</div>' +
         '</details>' +
         '</div>';
       announce('Agent Card check found differences.');

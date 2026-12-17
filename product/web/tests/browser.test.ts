@@ -4118,7 +4118,10 @@ test('#security/discovery live Verify Agent Card check verifies 200 card, expand
   const stack = await startStack(t);
   const browser = await launchBrowser(t);
   const captureDir = process.env.PV_CAPTURE_SCREENSHOT_DIR || '';
-  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const ctx = await browser.newContext({
+    viewport: { width: 1440, height: 900 },
+    permissions: ['clipboard-read', 'clipboard-write'],
+  });
   t.after(() => ctx.close());
   const page = await ctx.newPage();
   const pageErrors: string[] = [];
@@ -4207,17 +4210,79 @@ test('#security/discovery live Verify Agent Card check verifies 200 card, expand
     await snapUnstitched(snapName, width, height);
   }
 
-  // 2. Expand raw Agent Card JSON disclosure and capture 1440px open view.
+  // 2. Expand raw Agent Card JSON disclosure, test 1-click Copy JSON, and capture 1440 / 390 / 320 renders.
   await page.setViewportSize({ width: 1440, height: 900 });
   const jsonDetails = verifiedPanel.locator('details.verify-card-json');
   assert.equal(await jsonDetails.evaluate((el) => (el as HTMLDetailsElement).open), false);
   await jsonDetails.locator('summary').click();
   assert.equal(await jsonDetails.evaluate((el) => (el as HTMLDetailsElement).open), true);
-  const rawJsonText = (await jsonDetails.locator('pre.json-block').textContent()) ?? '';
+  const codeEl = jsonDetails.locator('#verify-card-json-code');
+  await codeEl.waitFor({ state: 'visible', timeout: 10000 });
+  const rawJsonText = (await codeEl.textContent()) ?? '';
   assert.match(rawJsonText, /"name": "PocketVegas"/);
   assert.match(rawJsonText, /"transcriptRetention": "none"/);
-  await assertDesignInvariants(page, 'security-verify-json-open-1440');
-  await snapUnstitched('security-verify-json-open-1440', 1440, 900);
+
+  const copyJsonBtn = jsonDetails.locator('button[data-copy-setup="verify-card-json-code"]');
+  assert.equal(await copyJsonBtn.getAttribute('aria-label'), 'Copy live Agent Card JSON');
+  assert.equal(((await copyJsonBtn.textContent()) ?? '').trim(), 'Copy JSON');
+  await copyJsonBtn.click();
+  await page.waitForFunction(
+    () =>
+      document
+        .querySelector('button[data-copy-setup="verify-card-json-code"]')
+        ?.getAttribute('data-copied') === 'true',
+  );
+  assert.match((await copyJsonBtn.textContent()) ?? '', /Copied/);
+  const copiedLiveJson = await page.evaluate(() => navigator.clipboard.readText());
+  assert.equal(copiedLiveJson, rawJsonText);
+
+  for (const [width, height, snapName] of [
+    [1440, 900, 'verify-card-copy-1440'],
+    [390, 844, 'verify-card-copy-390'],
+    [320, 680, 'verify-card-copy-320'],
+  ] as const) {
+    await page.setViewportSize({ width, height });
+    await page.evaluate(() => {
+      document
+        .querySelector('details.verify-card-json')
+        ?.scrollIntoView({ block: 'center', behavior: 'instant' });
+    });
+    if (captureDir) {
+      await page.screenshot({
+        path: join(captureDir, `${snapName}.png`),
+        fullPage: false,
+        animations: 'disabled',
+      });
+    }
+    await assertDesignInvariants(page, snapName);
+    const openMetrics = await page.evaluate(() => {
+      const box = document.querySelector<HTMLElement>('.security-verify');
+      const copyBtn = box?.querySelector<HTMLElement>(
+        'button[data-copy-setup="verify-card-json-code"]',
+      );
+      const codeNode = box?.querySelector<HTMLElement>('#verify-card-json-code');
+      const dataUris = document.querySelectorAll('[src^="data:"], [href^="data:"]').length;
+      return {
+        copyHeight: copyBtn?.getBoundingClientRect().height ?? 0,
+        copyFontSize: copyBtn ? parseFloat(getComputedStyle(copyBtn).fontSize) : 0,
+        codeFontSize: codeNode ? parseFloat(getComputedStyle(codeNode).fontSize) : 0,
+        overflowPx: Math.max(0, document.documentElement.scrollWidth - window.innerWidth),
+        inlineStyles: box
+          ? box.querySelectorAll('[style]').length + (box.hasAttribute('style') ? 1 : 0)
+          : -1,
+        dataUris,
+        hasEmDash: /[—–]/.test(box?.textContent ?? ''),
+      };
+    });
+    assert.ok(openMetrics.copyHeight >= 43.5, `Copy JSON height ${openMetrics.copyHeight}px < 44px at ${width}px`);
+    assert.ok(openMetrics.copyFontSize >= 13, `Copy JSON font ${openMetrics.copyFontSize}px < 13px at ${width}px`);
+    assert.ok(openMetrics.codeFontSize >= 13, `JSON code font ${openMetrics.codeFontSize}px < 13px at ${width}px`);
+    assert.equal(openMetrics.overflowPx, 0, `horizontal overflow ${openMetrics.overflowPx}px at ${width}px`);
+    assert.equal(openMetrics.inlineStyles, 0, `inline style found at ${width}px`);
+    assert.equal(openMetrics.dataUris, 0, `data: URI found at ${width}px`);
+    assert.equal(openMetrics.hasEmDash, false, `em-dash found at ${width}px`);
+  }
+  await page.setViewportSize({ width: 1440, height: 900 });
 
   // 3. Mismatch state via page.route (non-matching retention & receipt fields).
   await page.route('**/.well-known/agent-card.json', async (route) => {
@@ -4249,6 +4314,19 @@ test('#security/discovery live Verify Agent Card check verifies 200 card, expand
   assert.match(mismatchText, /Missing transcriptRetention: "none"/);
   assert.match(mismatchText, /Missing exact 5-field receipt boundary/);
   assert.equal(/[—–]/.test(mismatchText), false);
+  const mismatchDetails = mismatchPanel.locator('details.verify-card-json');
+  await mismatchDetails.locator('summary').click();
+  const mismatchRawJson = (await mismatchDetails.locator('#verify-card-json-code').textContent()) ?? '';
+  assert.match(mismatchRawJson, /"name": "OtherService"/);
+  const mismatchCopyBtn = mismatchDetails.locator('button[data-copy-setup="verify-card-json-code"]');
+  await mismatchCopyBtn.click();
+  await page.waitForFunction(
+    () =>
+      document
+        .querySelector('[data-verify-state="mismatch"] button[data-copy-setup="verify-card-json-code"]')
+        ?.getAttribute('data-copied') === 'true',
+  );
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), mismatchRawJson);
   await page.unroute('**/.well-known/agent-card.json');
 
   // 4. 404 fallback via page.route.
