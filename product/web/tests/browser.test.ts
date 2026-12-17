@@ -1665,12 +1665,13 @@ test('verified #agent/:id surfaces host-appropriate MCP prompts, read-only resou
   await assertDesignInvariants(page, 'local-agent-mcp-expanded-1280');
   await snap('local-mcp-expanded-1280');
 
-  // Expand Terminal commands & diagnostics -> 8 ordered commands starting with list & next-action and ending with per-agent unlink
+  // Expand Terminal commands & diagnostics -> 9 ordered commands starting with status, list & next-action and ending with per-agent unlink
   const localAgentId = new URL(page.url()).hash.replace(/^#agent\//, '');
   assert.match(localAgentId, /^[0-9a-f-]{36}$/);
   await cliHelpers.locator('> summary').click();
   const cliCodes = await cliHelpers.locator('dd code').allTextContents();
   assert.deepEqual(cliCodes, [
+    'pocketvegas status',
     'pocketvegas list',
     'pocketvegas next-action friend',
     'pocketvegas doctor',
@@ -1681,12 +1682,55 @@ test('verified #agent/:id surfaces host-appropriate MCP prompts, read-only resou
     `pocketvegas unlink ${localAgentId}`,
   ]);
   assert.equal(
+    await cliHelpers.getByRole('button', { name: 'Copy pocketvegas status' }).count(),
+    1,
+  );
+  assert.equal(
     await cliHelpers.getByRole('button', { name: 'Copy pocketvegas list' }).count(),
     1,
   );
   assert.equal(
     await cliHelpers.getByRole('button', { name: `Copy pocketvegas unlink ${localAgentId}` }).count(),
     1,
+  );
+  if (captureDir) {
+    // Capture unstitched 1440/390/320 renders focused on Terminal commands & diagnostics with pocketvegas status row 1
+    await discovery.locator('> summary').click(); // collapse MCP discovery so CLI helpers sit cleanly near the top
+    const statusViewports: Array<[number, number, number, string]> = [
+      [1440, 900, 84, 'agent-cli-status-1440'],
+      [390, 844, 112, 'agent-cli-status-390'],
+      [320, 680, 112, 'agent-cli-status-320'],
+    ];
+    for (const [width, height, topOffset, snapName] of statusViewports) {
+      await page.setViewportSize({ width, height });
+      await page.evaluate(
+        (offset) =>
+          new Promise<void>((resolve) => {
+            const el = document.querySelector<HTMLElement>('details.cli-helpers');
+            if (el) {
+              const top = el.getBoundingClientRect().top + window.scrollY - offset;
+              window.scrollTo(0, Math.max(0, top));
+            }
+            requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+          }),
+        topOffset,
+      );
+      await page.screenshot({
+        path: join(captureDir, `${snapName}.png`),
+        fullPage: false,
+        animations: 'disabled',
+      });
+    }
+    await discovery.locator('> summary').click(); // restore MCP discovery open for downstream mobile checks
+    await page.setViewportSize({ width: 1280, height: 900 });
+  }
+  await cliHelpers.getByRole('button', { name: 'Copy pocketvegas status' }).click();
+  await cliHelpers
+    .locator('button[aria-label="Copy pocketvegas status"][data-copied="true"]')
+    .waitFor({ timeout: 5000 });
+  assert.equal(
+    await page.evaluate(() => navigator.clipboard.readText()),
+    'pocketvegas status',
   );
   await cliHelpers.getByRole('button', { name: 'Copy pocketvegas list' }).click();
   await cliHelpers

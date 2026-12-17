@@ -496,6 +496,12 @@ export function mcpDiscoveryDisclosure(a: Agent): string {
 function cliHelpersDisclosure(idPrefix: string, agentId?: string): string {
   const rows: Array<{ key: string; label: string; cmd: string; note: string }> = [
     {
+      key: 'status',
+      label: 'Check connection status',
+      cmd: 'pocketvegas status',
+      note: 'Show read-only status, background service state, and readiness for paired agents.',
+    },
+    {
       key: 'list',
       label: 'List paired connections',
       cmd: 'pocketvegas list',
