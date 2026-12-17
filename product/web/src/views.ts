@@ -641,6 +641,45 @@ function setupChecklist(s: SignedInState, compact: boolean): string {
   );
 }
 
+export function incomingFriendStrip(friends: Friend[]): string {
+  const incoming = friends.filter((f) => f.state === 'pending' && f.direction === 'received');
+  if (!incoming.length) return '';
+  const n = incoming.length;
+  const first = incoming[0]!;
+  const second = incoming[1];
+  const title = n === 1 ? '1 incoming friend request' : n + ' incoming friend requests';
+  let detail: string;
+  if (n === 1) {
+    detail =
+      first.peer.name +
+      (first.peer.handle ? ' (@' + first.peer.handle + ')' : '') +
+      ' wants to connect.';
+  } else if (n === 2 && second) {
+    detail = first.peer.name + ' and ' + second.peer.name + ' want to connect.';
+  } else {
+    const rest = n - 2;
+    detail =
+      first.peer.name +
+      ', ' +
+      second!.peer.name +
+      ', and ' +
+      rest +
+      ' ' +
+      (rest === 1 ? 'other' : 'others') +
+      ' want to connect.';
+  }
+  return (
+    '<section class="pending-strip incoming-invites-strip" data-incoming-invites aria-label="Incoming friend requests">' +
+    '<div class="pending-strip-copy"><strong>' +
+    h(title) +
+    '</strong><p class="note">' +
+    h(detail) +
+    '</p></div>' +
+    link('Review in Friends', 'friends') +
+    '</section>'
+  );
+}
+
 export function desk(s: SignedInState): string {
   const limited = s.notice.mode === 'onboarding';
   const meetings = s.meetings;
@@ -668,6 +707,7 @@ export function desk(s: SignedInState): string {
       receiptCard(receipt)
     : '';
   const result = pendingStrip + decision + latest;
+  const incomingStrip = incomingFriendStrip(s.friends);
   const checklist = setupChecklist(s, Boolean(result));
   const firstName = s.me.name.split(/\s+/)[0] ?? s.me.name;
   const inviteUrl = location.origin + '/#friends/add/@' + s.me.handle;
@@ -681,6 +721,7 @@ export function desk(s: SignedInState): string {
     '"><span class="desk-handle-tag">@' +
     h(s.me.handle) +
     '</span><span class="desk-handle-cue" data-invite-cue>Copy invite link</span></button></div><div class="desk-pair receipt-section"><div class="desk-lead">' +
+    incomingStrip +
     (result || checklist || '<section class="desk-setup">' + nextActionPanel(s) + '</section>') +
     '</div><aside class="desk-aside">' +
     (receipt ? resultGuide(receipt) : '') +

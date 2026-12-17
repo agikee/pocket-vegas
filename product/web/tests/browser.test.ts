@@ -6,7 +6,7 @@ import test from 'node:test';
 import type { Page } from 'playwright';
 import { pairingBody } from '../src/onboarding.ts';
 import { formatReceiptJson, formatReceiptText } from '../src/requests.ts';
-import { agentsPage, friendPromptStarter } from '../src/views.ts';
+import { agentsPage, friendPromptStarter, incomingFriendStrip } from '../src/views.ts';
 import { binPath, issueSignupInvite, launchBrowser, linkConnectorDevice, spawnPocketVegas, startStack } from './harness.ts';
 
 async function assertDesignInvariants(page: Page, label: string, scope = 'main'): Promise<void> {
@@ -3796,6 +3796,228 @@ test('#signup links to #security in .entry-aside and preserves signup draft and 
   await page.goto(`${stack.origin}/#login`);
   await page.getByRole('heading', { level: 1, name: 'Welcome back' }).waitFor({ timeout: 10000 });
   await page.locator('#signup-security-link').waitFor({ state: 'visible', timeout: 10000 });
+
+  assert.deepEqual(pageErrors, []);
+});
+
+test('incomingFriendStrip formats 0, 1, 2, and 3+ incoming invites with zero em-dashes', () => {
+  const mkFriend = (
+    id: string,
+    name: string,
+    handle: string | undefined,
+    state: 'accepted' | 'pending' | 'declined',
+    direction?: 'sent' | 'received',
+  ) => ({
+    id,
+    revision: 1,
+    state,
+    direction,
+    peer: { id: 'p-' + id, name, ...(handle ? { handle } : {}) },
+    outgoing: { invite: false, revision: 1 },
+    incoming: { invite: false, revision: 1 },
+  });
+
+  // 0 incoming (only accepted and sent pending)
+  assert.equal(
+    incomingFriendStrip([
+      mkFriend('1', 'Maya Lin', 'maya', 'accepted'),
+      mkFriend('2', 'Devon Park', 'devon', 'pending', 'sent'),
+    ]),
+    '',
+  );
+
+  // 1 incoming with handle
+  const one = incomingFriendStrip([mkFriend('1', 'Maya Lin', 'maya', 'pending', 'received')]);
+  assert.match(one, /data-incoming-invites/);
+  assert.match(one, /1 incoming friend request/);
+  assert.match(one, /Maya Lin \(@maya\) wants to connect\./);
+  assert.match(one, /href="#friends">Review in Friends/);
+  assert.equal(/[—–]/.test(one), false);
+  assert.equal(/style=/.test(one), false);
+
+  // 1 incoming without handle
+  const oneNoHandle = incomingFriendStrip([mkFriend('1', 'Maya Lin', undefined, 'pending', 'received')]);
+  assert.match(oneNoHandle, /Maya Lin wants to connect\./);
+  assert.equal(oneNoHandle.includes('(@'), false);
+
+  // 2 incoming
+  const two = incomingFriendStrip([
+    mkFriend('1', 'Maya Lin', 'maya', 'pending', 'received'),
+    mkFriend('2', 'Devon Park', 'devon', 'pending', 'received'),
+  ]);
+  assert.match(two, /2 incoming friend requests/);
+  assert.match(two, /Maya Lin and Devon Park want to connect\./);
+
+  // 3 incoming (1 other)
+  const three = incomingFriendStrip([
+    mkFriend('1', 'Maya Lin', 'maya', 'pending', 'received'),
+    mkFriend('2', 'Devon Park', 'devon', 'pending', 'received'),
+    mkFriend('3', 'Priya Patel', 'priya', 'pending', 'received'),
+  ]);
+  assert.match(three, /3 incoming friend requests/);
+  assert.match(three, /Maya Lin, Devon Park, and 1 other want to connect\./);
+
+  // 4 incoming (2 others)
+  const four = incomingFriendStrip([
+    mkFriend('1', 'Maya Lin', 'maya', 'pending', 'received'),
+    mkFriend('2', 'Devon Park', 'devon', 'pending', 'received'),
+    mkFriend('3', 'Priya Patel', 'priya', 'pending', 'received'),
+    mkFriend('4', 'Samira Okafor', 'samira', 'pending', 'received'),
+  ]);
+  assert.match(four, /4 incoming friend requests/);
+  assert.match(four, /Maya Lin, Devon Park, and 2 others want to connect\./);
+  assert.equal(/[—–]/.test(four), false);
+});
+
+test('#desk surfaces calm incoming friend request strip with live SSE updates and responsive ergonomics', async (t) => {
+  const stack = await startStack(t);
+  const browser = await launchBrowser(t);
+  const captureDir = process.env.PV_CAPTURE_SCREENSHOT_DIR || '';
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  t.after(() => ctx.close());
+  const page = await ctx.newPage();
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+
+  async function snapUnstitched(name: string, width: number, minHeight: number): Promise<void> {
+    if (!captureDir) return;
+    await page.setViewportSize({ width, height: minHeight });
+    await page.evaluate(() => window.scrollTo(0, 0));
+    const docHeight = await page.evaluate(() => document.documentElement.scrollHeight);
+    await page.setViewportSize({ width, height: Math.max(minHeight, docHeight) });
+    await page.screenshot({
+      path: join(captureDir, `${name}.png`),
+      fullPage: false,
+      animations: 'disabled',
+    });
+    await page.setViewportSize({ width, height: minHeight });
+  }
+
+  async function createSenderAndInvite(name: string, handle: string, targetHandle: string): Promise<void> {
+    const senderCtx = await browser.newContext();
+    try {
+      const noticeResp = await senderCtx.request.get(`${stack.origin}/api/v1/notice`);
+      assert.equal(noticeResp.status(), 200);
+      const notice = (await noticeResp.json()) as {
+        version: string;
+        termsVersion: string;
+        privacyVersion: string;
+      };
+      const signupResp = await senderCtx.request.post(`${stack.origin}/api/v1/signup`, {
+        headers: { origin: stack.origin },
+        data: {
+          name,
+          handle,
+          email: `${handle}_${randomUUID().slice(0, 6)}@example.invalid`,
+          password: 'correct horse battery staple',
+          consentVersion: notice.version,
+          consentAllowed: true,
+          agreementAccepted: true,
+          termsVersion: notice.termsVersion,
+          privacyVersion: notice.privacyVersion,
+        },
+      });
+      assert.ok(signupResp.ok(), `signup failed for ${handle}: ${signupResp.status()}`);
+      const inviteResp = await senderCtx.request.post(`${stack.origin}/api/v1/friends`, {
+        headers: { origin: stack.origin },
+        data: { handle: targetHandle },
+      });
+      assert.ok(inviteResp.ok(), `friend invite failed for ${handle}: ${inviteResp.status()}`);
+    } finally {
+      await senderCtx.close();
+    }
+  }
+
+  // 1. Register primary owner and verify strip is hidden when 0 incoming invites exist.
+  await register(page, stack.origin, 'Morgan Lane');
+  const ownHandleTag = (await page.locator('.desk-handle-tag').textContent())?.trim() ?? '';
+  const ownHandle = ownHandleTag.replace(/^@/, '');
+  assert.ok(ownHandle.length >= 3);
+  assert.equal(await page.locator('[data-incoming-invites]').count(), 0);
+  // Setup checklist stays intact.
+  await page.locator('.setup-checklist').waitFor({ state: 'visible', timeout: 10000 });
+
+  // 2. First sender sends a friend request -> #desk updates in-place via live SSE (no reload).
+  await createSenderAndInvite('Maya Lin', 'maya_lin', ownHandle);
+  const strip = page.locator('[data-incoming-invites]');
+  await strip.waitFor({ state: 'visible', timeout: 10000 });
+  assert.equal((await strip.locator('strong').textContent())?.trim(), '1 incoming friend request');
+  assert.equal(
+    (await strip.locator('.note').textContent())?.trim(),
+    'Maya Lin (@maya_lin) wants to connect.',
+  );
+  const reviewLink = strip.locator('a[href="#friends"]');
+  assert.equal((await reviewLink.textContent())?.trim(), 'Review in Friends');
+  // Setup checklist is not collapsed by the incoming invite strip.
+  assert.equal(await page.locator('.setup-checklist').isVisible(), true);
+
+  // Capture desktop 1440px (1 incoming invite) and check desktop + mobile invariants.
+  for (const [width, height, snapName] of [
+    [1440, 900, 'desk-incoming-invite-1-1440'],
+    [390, 844, 'desk-incoming-invite-390'],
+    [320, 680, 'desk-incoming-invite-320'],
+  ] as const) {
+    await page.setViewportSize({ width, height });
+    await assertDesignInvariants(page, snapName);
+    const metrics = await page.evaluate(() => {
+      const el = document.querySelector<HTMLElement>('[data-incoming-invites]');
+      const linkEl = el?.querySelector<HTMLElement>('a[href="#friends"]');
+      const rect = linkEl?.getBoundingClientRect();
+      const titleEl = el?.querySelector<HTMLElement>('strong');
+      const noteEl = el?.querySelector<HTMLElement>('.note');
+      return {
+        tapHeight: rect?.height ?? 0,
+        titleSize: titleEl ? parseFloat(getComputedStyle(titleEl).fontSize) : 0,
+        noteSize: noteEl ? parseFloat(getComputedStyle(noteEl).fontSize) : 0,
+        linkSize: linkEl ? parseFloat(getComputedStyle(linkEl).fontSize) : 0,
+        overflowPx: Math.max(0, document.documentElement.scrollWidth - window.innerWidth),
+        inlineStyles: el ? el.querySelectorAll('[style]').length + (el.hasAttribute('style') ? 1 : 0) : -1,
+        hasEmDash: (el?.textContent ?? '').includes('—'),
+      };
+    });
+    assert.ok(metrics.tapHeight >= 43.5, `Review in Friends tap height ${metrics.tapHeight}px < 44px at ${width}px`);
+    assert.ok(metrics.titleSize >= 13, `title font size ${metrics.titleSize}px < 13px at ${width}px`);
+    assert.ok(metrics.noteSize >= 13, `note font size ${metrics.noteSize}px < 13px at ${width}px`);
+    assert.ok(metrics.linkSize >= 13, `link font size ${metrics.linkSize}px < 13px at ${width}px`);
+    assert.equal(metrics.overflowPx, 0, `horizontal overflow ${metrics.overflowPx}px at ${width}px`);
+    assert.equal(metrics.inlineStyles, 0, `inline style found in incoming strip at ${width}px`);
+    assert.equal(metrics.hasEmDash, false, `em-dash found in incoming strip at ${width}px`);
+    await snapUnstitched(snapName, width, height);
+  }
+
+  // 3. Two more senders send friend requests -> #desk updates in-place via live SSE to 3 incoming invites.
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await createSenderAndInvite('Devon Park', 'devon_park', ownHandle);
+  await createSenderAndInvite('Priya Patel', 'priya_patel', ownHandle);
+  await page.waitForFunction(
+    () =>
+      document.querySelector('[data-incoming-invites] strong')?.textContent?.trim() ===
+      '3 incoming friend requests',
+    undefined,
+    { timeout: 10000 },
+  );
+  const multiNote = (await strip.locator('.note').textContent())?.trim() ?? '';
+  assert.match(multiNote, /^.+, .+, and 1 other want to connect\.$/);
+  await assertDesignInvariants(page, 'desk-incoming-invite-multi-1440');
+  await snapUnstitched('desk-incoming-invite-multi-1440', 1440, 900);
+
+  // 4. Click Review in Friends -> navigate to #friends, resolve all 3 invites, return to #desk -> strip hidden.
+  await reviewLink.click();
+  await page.getByRole('heading', { level: 1, name: 'Friends' }).waitFor({ timeout: 10000 });
+  assert.equal(await page.evaluate(() => location.hash), '#friends');
+  for (let i = 0; i < 3; i++) {
+    const declineBtn = page.locator('[data-decision="declined"]').first();
+    await declineBtn.waitFor({ state: 'visible', timeout: 10000 });
+    await declineBtn.click();
+    await page.waitForFunction(
+      (expected) => document.querySelectorAll('[data-decision="declined"]').length === expected,
+      2 - i,
+      { timeout: 10000 },
+    );
+  }
+  await page.goto(`${stack.origin}/#desk`);
+  await page.getByRole('heading', { level: 1, name: 'Morgan’s desk' }).waitFor({ timeout: 10000 });
+  assert.equal(await page.locator('[data-incoming-invites]').count(), 0);
 
   assert.deepEqual(pageErrors, []);
 });
