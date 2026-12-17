@@ -514,6 +514,156 @@ async fn check_a2a_discovery(origin: &str) -> (CheckItem, Value) {
     }
 }
 
+fn verify_mcp_resource_metadata_payload(origin: &str, payload: &Value) -> (CheckItem, Value) {
+    let expected_origin = origin.trim_end_matches('/');
+    let endpoint = format!("{expected_origin}/.well-known/oauth-protected-resource/mcp");
+    let expected_resource = format!("{expected_origin}/mcp");
+    let mut issues: Vec<String> = Vec::new();
+
+    let found_resource = payload.get("resource").and_then(Value::as_str);
+    if found_resource != Some(expected_resource.as_str()) {
+        issues.push(format!("resource does not match {expected_resource}"));
+    }
+
+    let auth_servers: Option<Vec<String>> = payload
+        .get("authorization_servers")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(ToString::to_string)
+                .collect()
+        });
+    let auth_server_matches = auth_servers.as_ref().is_some_and(|servers| {
+        servers
+            .iter()
+            .any(|server| server.trim_end_matches('/') == expected_origin)
+    });
+    if !auth_server_matches {
+        issues.push(format!(
+            "authorization_servers does not contain {expected_origin}"
+        ));
+    }
+
+    if issues.is_empty() {
+        let check = CheckItem::ok(
+            "mcp_resource_metadata",
+            format!(
+                "Verified RFC 9728 MCP Protected Resource Metadata at {endpoint} (resource={expected_resource})"
+            ),
+        );
+        let meta = json!({
+            "status": "verified",
+            "endpoint": endpoint,
+            "resource": found_resource,
+            "authorizationServers": auth_servers,
+        });
+        (check, meta)
+    } else {
+        let check = CheckItem::warn(
+            "mcp_resource_metadata",
+            format!(
+                "MCP Protected Resource Metadata mismatch at {endpoint}: {}",
+                issues.join("; ")
+            ),
+            "Verify /.well-known/oauth-protected-resource/mcp and /#security on your PocketVegas origin before connecting remote MCP clients."
+                .to_string(),
+        );
+        let meta = json!({
+            "status": "mismatch",
+            "endpoint": endpoint,
+            "resource": found_resource,
+            "authorizationServers": auth_servers,
+            "issues": issues,
+        });
+        (check, meta)
+    }
+}
+
+async fn check_mcp_resource_metadata(origin: &str) -> (CheckItem, Value) {
+    let expected_origin = origin.trim_end_matches('/');
+    let endpoint = format!("{expected_origin}/.well-known/oauth-protected-resource/mcp");
+    let http = Client::builder()
+        .timeout(manifest_check_timeout())
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap_or_else(|_| Client::new());
+
+    match http.get(&endpoint).send().await {
+        Ok(resp) if resp.status() == reqwest::StatusCode::OK => match resp.json::<Value>().await {
+            Ok(payload) => verify_mcp_resource_metadata_payload(expected_origin, &payload),
+            Err(_) => {
+                let check = CheckItem::warn(
+                    "mcp_resource_metadata",
+                    format!("Invalid JSON returned by {endpoint}"),
+                    "Verify /.well-known/oauth-protected-resource/mcp on your PocketVegas origin."
+                        .to_string(),
+                );
+                let meta = json!({
+                    "status": "unavailable",
+                    "endpoint": endpoint,
+                });
+                (check, meta)
+            }
+        },
+        Ok(resp) if resp.status().as_u16() == 404 => {
+            let check = CheckItem::warn(
+                "mcp_resource_metadata",
+                format!("MCP Protected Resource Metadata not published at {endpoint} (HTTP 404)"),
+                "Upgrade or deploy pv-api with RFC 9728 /.well-known/oauth-protected-resource/mcp support to verify remote MCP OAuth discovery."
+                    .to_string(),
+            );
+            let meta = json!({
+                "status": "unavailable",
+                "endpoint": endpoint,
+                "httpStatus": 404,
+            });
+            (check, meta)
+        }
+        Ok(resp) => {
+            let code = resp.status().as_u16();
+            let check = CheckItem::warn(
+                "mcp_resource_metadata",
+                format!("MCP Protected Resource Metadata endpoint {endpoint} returned HTTP {code}"),
+                "Verify /.well-known/oauth-protected-resource/mcp availability on your PocketVegas origin."
+                    .to_string(),
+            );
+            let meta = json!({
+                "status": "unavailable",
+                "endpoint": endpoint,
+                "httpStatus": code,
+            });
+            (check, meta)
+        }
+        Err(e) if e.is_timeout() => {
+            let check = CheckItem::warn(
+                "mcp_resource_metadata",
+                format!("MCP Protected Resource Metadata check timed out at {endpoint} (failed open)"),
+                "Check network latency or verify /.well-known/oauth-protected-resource/mcp on your PocketVegas origin."
+                    .to_string(),
+            );
+            let meta = json!({
+                "status": "unavailable",
+                "endpoint": endpoint,
+            });
+            (check, meta)
+        }
+        Err(_) => {
+            let check = CheckItem::warn(
+                "mcp_resource_metadata",
+                format!("MCP Protected Resource Metadata unreachable at {endpoint} (failed open)"),
+                "Check connectivity or verify /.well-known/oauth-protected-resource/mcp on your PocketVegas origin."
+                    .to_string(),
+            );
+            let meta = json!({
+                "status": "unavailable",
+                "endpoint": endpoint,
+            });
+            (check, meta)
+        }
+    }
+}
+
 pub async fn run_doctor(agent_file: &Path) -> Result<Value> {
     run_doctor_with_discovered(agent_file, &[]).await
 }
@@ -525,6 +675,7 @@ pub async fn run_doctor_with_discovered(
     let mut checks: Vec<CheckItem> = Vec::new();
     let mut update_check: Option<Value> = None;
     let mut a2a_discovery: Option<Value> = None;
+    let mut mcp_resource_metadata: Option<Value> = None;
     let local_version = env!("CARGO_PKG_VERSION");
 
     if discovered.len() > 1 {
@@ -652,13 +803,17 @@ pub async fn run_doctor_with_discovered(
             }
         }
 
-        let (ver_check, ver_meta) = check_manifest_version(&c.origin, local_version).await;
+        let ((ver_check, ver_meta), (a2a_check, a2a_meta), (mcp_check, mcp_meta)) = tokio::join!(
+            check_manifest_version(&c.origin, local_version),
+            check_a2a_discovery(&c.origin),
+            check_mcp_resource_metadata(&c.origin),
+        );
         checks.push(ver_check);
         update_check = Some(ver_meta);
-
-        let (a2a_check, a2a_meta) = check_a2a_discovery(&c.origin).await;
         checks.push(a2a_check);
         a2a_discovery = Some(a2a_meta);
+        checks.push(mcp_check);
+        mcp_resource_metadata = Some(mcp_meta);
 
         match agent_api(agent_file) {
             Ok(api) => {
@@ -933,6 +1088,9 @@ pub async fn run_doctor_with_discovered(
     if let Some(a2a) = a2a_discovery {
         report.insert("a2aDiscovery".into(), a2a);
     }
+    if let Some(mcp_meta) = mcp_resource_metadata {
+        report.insert("mcpResourceMetadata".into(), mcp_meta);
+    }
     report.insert(
         "checks".into(),
         Value::Array(checks.iter().map(CheckItem::to_json).collect()),
@@ -1011,5 +1169,158 @@ mod tests {
             assert!(found.contains(&host), "expected host {host} in {found:?}");
         }
         let _ = fs::remove_dir_all(&home);
+    }
+
+    async fn spawn_one_shot_http_server(
+        status_line: &'static str,
+        body: String,
+    ) -> (String, tokio::task::JoinHandle<String>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let origin = format!("http://{addr}");
+        let handle = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let n = stream.read(&mut buf).await.unwrap_or(0);
+            let req_text = String::from_utf8_lossy(&buf[..n]).into_owned();
+            let resp = format!(
+                "HTTP/1.1 {status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(resp.as_bytes()).await;
+            let _ = stream.shutdown().await;
+            req_text
+        });
+        (origin, handle)
+    }
+
+    #[tokio::test]
+    async fn mcp_resource_metadata_verifies_valid_200_without_credentials() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let origin = format!("http://{addr}");
+        let body = json!({
+            "resource": format!("{origin}/mcp"),
+            "authorization_servers": [origin],
+            "scopes_supported": ["pocketvegas:agent"],
+        })
+        .to_string();
+
+        let handle = tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let n = stream.read(&mut buf).await.unwrap_or(0);
+            let req_text = String::from_utf8_lossy(&buf[..n]).into_owned();
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(resp.as_bytes()).await;
+            let _ = stream.shutdown().await;
+            req_text
+        });
+
+        let (check, meta) = check_mcp_resource_metadata(&origin).await;
+        let raw_req = handle.await.unwrap();
+
+        assert!(raw_req.starts_with("GET /.well-known/oauth-protected-resource/mcp HTTP/"));
+        let lower = raw_req.to_ascii_lowercase();
+        assert!(!lower.contains("authorization:"));
+        assert!(!lower.contains("cookie:"));
+
+        assert_eq!(check.name, "mcp_resource_metadata");
+        assert_eq!(check.status, "ok");
+        assert!(check.fix.is_none());
+        assert!(!check.detail.contains('—'));
+        assert!(check.detail.contains(&format!("{origin}/mcp")));
+
+        assert_eq!(meta["status"], "verified");
+        assert_eq!(meta["resource"], format!("{origin}/mcp"));
+        assert_eq!(meta["authorizationServers"], json!([origin]));
+
+        let report = json!({
+            "version": env!("CARGO_PKG_VERSION"),
+            "checks": [check.to_json()],
+            "mcpResourceMetadata": meta,
+        });
+        let human = format_doctor_report(&report);
+        assert!(human.contains("[OK]   mcp_resource_metadata:"));
+        assert!(!human.contains('—'));
+    }
+
+    #[tokio::test]
+    async fn mcp_resource_metadata_warns_on_resource_and_auth_server_mismatch() {
+        let body = json!({
+            "resource": "https://other.example/mcp",
+            "authorization_servers": ["https://auth.other.example"],
+        })
+        .to_string();
+        let (origin, handle) = spawn_one_shot_http_server("200 OK", body).await;
+
+        let (check, meta) = check_mcp_resource_metadata(&origin).await;
+        let _ = handle.await.unwrap();
+
+        assert_eq!(check.name, "mcp_resource_metadata");
+        assert_eq!(check.status, "warn");
+        assert!(!check.detail.contains('—'));
+        assert!(check.detail.contains("resource does not match"));
+        assert!(
+            check
+                .detail
+                .contains("authorization_servers does not contain")
+        );
+        let fix = check.fix.as_deref().unwrap();
+        assert!(fix.contains("/.well-known/oauth-protected-resource/mcp"));
+        assert!(fix.contains("/#security"));
+        assert!(!fix.contains('—'));
+
+        assert_eq!(meta["status"], "mismatch");
+        assert_eq!(meta["issues"].as_array().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn mcp_resource_metadata_warns_gracefully_on_404() {
+        let (origin, handle) =
+            spawn_one_shot_http_server("404 Not Found", r#"{"error":"not_found"}"#.to_string())
+                .await;
+
+        let (check, meta) = check_mcp_resource_metadata(&origin).await;
+        let _ = handle.await.unwrap();
+
+        assert_eq!(check.name, "mcp_resource_metadata");
+        assert_eq!(check.status, "warn");
+        assert!(check.detail.contains("404"));
+        assert!(!check.detail.contains('—'));
+        let fix = check.fix.as_deref().unwrap();
+        assert!(fix.contains("/.well-known/oauth-protected-resource/mcp"));
+        assert!(!fix.contains('—'));
+
+        assert_eq!(meta["status"], "unavailable");
+        assert_eq!(meta["httpStatus"], 404);
+    }
+
+    #[tokio::test]
+    async fn mcp_resource_metadata_warns_gracefully_on_transport_error() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        drop(listener);
+        let origin = format!("http://{addr}");
+
+        let (check, meta) = check_mcp_resource_metadata(&origin).await;
+
+        assert_eq!(check.name, "mcp_resource_metadata");
+        assert_eq!(check.status, "warn");
+        assert!(check.detail.contains("unreachable"));
+        assert!(!check.detail.contains('—'));
+        let fix = check.fix.as_deref().unwrap();
+        assert!(fix.contains("/.well-known/oauth-protected-resource/mcp"));
+        assert!(!fix.contains('—'));
+
+        assert_eq!(meta["status"], "unavailable");
+        assert!(meta.get("httpStatus").is_none());
     }
 }
