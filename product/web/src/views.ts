@@ -419,6 +419,12 @@ export function securityPage(options: { signedIn?: boolean; returnTo?: string } 
     '</code>' +
     '<button type="button" class="secondary" data-copy-setup="discovery-mcp-endpoint" aria-label="Copy Streamable HTTP MCP URL">Copy</button>' +
     '</div></dd></div>' +
+    '<div><dt>Security contact</dt><dd><div class="security-endpoint-row">' +
+    '<code class="security-endpoint-url" id="discovery-security-txt" tabindex="0">' +
+    h(origin + '/.well-known/security.txt') +
+    '</code>' +
+    '<button type="button" class="secondary" data-copy-setup="discovery-security-txt" aria-label="Copy security.txt URL">Copy</button>' +
+    '</div></dd></div>' +
     '</dl>' +
     '<div class="security-verify">' +
     '<div class="security-verify-bar">' +
@@ -427,7 +433,6 @@ export function securityPage(options: { signedIn?: boolean; returnTo?: string } 
     '</div>' +
     '<div class="security-verify-result" data-verify-card-result role="status" aria-live="polite" hidden></div>' +
     '</div>' +
-    '<p>Security contact and vulnerability disclosure metadata are published at <code class="spec-token">/.well-known/security.txt</code>.</p>' +
     '</section>' +
     '<div class="policy-actions">' +
     actions +

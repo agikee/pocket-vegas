@@ -3282,6 +3282,7 @@ test('#security A2A Trust & Architecture page works signed-out and signed-in wit
     'OAuth 2.1 metadata',
     'MCP resource metadata',
     'Streamable HTTP MCP',
+    'Security contact',
   ]);
   assert.equal(
     await page.locator('#discovery-agent-card').textContent(),
@@ -3300,9 +3301,10 @@ test('#security A2A Trust & Architecture page works signed-out and signed-in wit
     await page.locator('#discovery-mcp-endpoint').textContent(),
     `${stack.origin}/mcp`,
   );
-  assert.match(
-    (await page.locator('section[aria-labelledby="security-discovery"]').textContent()) ?? '',
-    /\/\.well-known\/security\.txt/,
+  await page.locator('#discovery-security-txt').waitFor({ state: 'visible' });
+  assert.equal(
+    await page.locator('#discovery-security-txt').textContent(),
+    `${stack.origin}/.well-known/security.txt`,
   );
 
   const signedOutActions = await page.locator('.security-document .policy-actions a').allTextContents();
@@ -3341,6 +3343,51 @@ test('#security A2A Trust & Architecture page works signed-out and signed-in wit
   assert.match((await copyProtectedResourceBtn.textContent()) ?? '', /Copied/);
   const copiedProtectedResourceUrl = await page.evaluate(() => navigator.clipboard.readText());
   assert.equal(copiedProtectedResourceUrl, `${stack.origin}/.well-known/oauth-protected-resource/mcp`);
+
+  // Verify 1-click Copy on Security contact (security.txt) URL writes exact URL to clipboard and shows Copied state.
+  const copySecurityTxtBtn = page.locator('button[data-copy-setup="discovery-security-txt"]');
+  assert.equal(
+    await copySecurityTxtBtn.getAttribute('aria-label'),
+    'Copy security.txt URL',
+  );
+  await copySecurityTxtBtn.click();
+  await page.waitForFunction(
+    () =>
+      document
+        .querySelector('button[data-copy-setup="discovery-security-txt"]')
+        ?.getAttribute('data-copied') === 'true',
+  );
+  assert.match((await copySecurityTxtBtn.textContent()) ?? '', /Copied/);
+  const copiedSecurityTxtUrl = await page.evaluate(() => navigator.clipboard.readText());
+  assert.equal(copiedSecurityTxtUrl, `${stack.origin}/.well-known/security.txt`);
+
+  // Capture focused #security/discovery renders showing row 5 (Security contact) + Verify live card + policy actions.
+  if (captureDir) {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.evaluate(() => {
+      document.querySelector('.security-endpoints')?.scrollIntoView({ block: 'center', behavior: 'instant' });
+    });
+    await page.screenshot({
+      path: join(captureDir, 'security-txt-row-1440.png'),
+      fullPage: false,
+      animations: 'disabled',
+    });
+    for (const [w, h, fname] of [
+      [390, 844, 'security-txt-row-390.png'],
+      [320, 680, 'security-txt-row-320.png'],
+    ] as const) {
+      await page.setViewportSize({ width: w, height: h });
+      await page.evaluate(() => {
+        document.querySelector('.security-endpoints')?.scrollIntoView({ block: 'center', behavior: 'instant' });
+      });
+      await page.screenshot({
+        path: join(captureDir, fname),
+        fullPage: false,
+        animations: 'disabled',
+      });
+    }
+    await page.setViewportSize({ width: 1440, height: 900 });
+  }
 
   // Capture #security/discovery at 1440px while Copied state + toast are visible.
   await snapUnstitched('security-discovery-1440', 1440, 900);

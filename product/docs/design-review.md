@@ -493,3 +493,11 @@ The dedicated design agent designed and visually signed off on Issue #42 (extend
 
 - **Triple-endpoint live verification & 6-bullet proof (`verify-rfc8414-1440.png`):** Updated `.security-verify-bar .note` and loading copy to list all three `/.well-known/*` endpoints with credentials omitted, added the 6th verified bullet (`OAuth 2.1 metadata: <origin> (PKCE S256)`) matching bullets 1–5, and surfaced explicit zero-em-dash mismatch bullets for drifted `issuer`, missing `authorization_endpoint`/`token_endpoint`, missing PKCE `S256`, non-200 HTTP, unreadable JSON, and network failure states.
 - **Mobile ergonomics & strict CSP (`verify-rfc8414-390.png`, `verify-rfc8414-320.png`):** Clean wrapping of all three `/.well-known/*` paths and the 6-bullet verification card down to `320px`, `>= 13px` typography, `>= 44px` tap targets, zero em-dashes, strict CSP compliance (0 inline styles, 0 `data:` URIs), and `0px` horizontal overflow. Formal **Visual Sign-Off: PASS**.
+
+
+## `#security/discovery` Copyable `/.well-known/security.txt` Row (Issue #44) · December 17, 2026
+
+The dedicated design agent designed and visually signed off on Issue #44 (promoting `/.well-known/security.txt` into `.security-endpoints` as copyable row 5 and removing the redundant trailing prose line on `#security/discovery`) across 3 fresh unstitched Chromium renders in `ops/design-review/issue-44/` (`views.ts`, `browser.test.ts`; zero CSS changes).
+
+- **Unified 5-row discovery table (`security-txt-row-1440.png`):** Added row 5 (`Security contact`, `#discovery-security-txt`, `origin + '/.well-known/security.txt'`) directly after `Streamable HTTP MCP` with a 1-click `Copy` button (`aria-label="Copy security.txt URL"`, live `Copied ✓` + clipboard toast) and removed the redundant prose paragraph below `.security-verify`, tightening the transition into `.policy-actions`.
+- **Mobile ergonomics & strict CSP (`security-txt-row-390.png`, `security-txt-row-320.png`):** Clean `@media (max-width: 420px)` full-width URL wrapping and `>= 44px` tap targets, `>= 13px` typography, zero em-dashes, strict CSP compliance (0 inline styles, 0 `data:` URIs), and `0px` horizontal overflow down to `320px`. Formal **Visual Sign-Off: PASS**.
