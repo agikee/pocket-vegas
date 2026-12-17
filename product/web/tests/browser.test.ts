@@ -5163,3 +5163,166 @@ test('#terms and #terms/privacy cross-link to #security in .policy-actions (Issu
 
   assert.deepEqual(pageErrors, []);
 });
+
+test('#agents scoped-credential & instant-revocation boundary note links to #security/owner-control (Issue #32)', async (t) => {
+  const stack = await startStack(t);
+  const browser = await launchBrowser(t);
+  const captureDir = process.env.PV_CAPTURE_SCREENSHOT_DIR || '';
+
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const page = await ctx.newPage();
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+
+  await register(page, stack.origin, 'Devon Park');
+
+  // 1. Empty #agents state: scoped-credential boundary note is visible inside aside.side directly after Incoming requests.
+  await page.locator('nav a[href="#agents"]').click();
+  await page.getByRole('heading', { name: 'Agents', exact: true }).waitFor({ state: 'visible', timeout: 10000 });
+
+  const boundaryNote = page.locator('aside.side section.boundary-assurance.agents-boundary-note[data-agents-boundary-note]');
+  await boundaryNote.waitFor({ state: 'visible', timeout: 10000 });
+  const emptyNoteText = (await boundaryNote.textContent()) ?? '';
+  assert.match(emptyNoteText, /Scoped credentials & revocation/);
+  assert.match(emptyNoteText, /Linked agents only hold the actions you check and never see unchecked scopes or private local files/i);
+  assert.match(emptyNoteText, /Disconnecting revokes an agent’s credential immediately/i);
+  assert.equal(emptyNoteText.includes('—'), false, 'em-dash found in agents scoped-credential boundary note');
+
+  const placedAfterEmptyIncoming = await page.evaluate(() => {
+    const incoming = document.querySelector('aside.side > section:first-child');
+    const note = document.querySelector('aside.side [data-agents-boundary-note]');
+    return Boolean(incoming && note && incoming.nextElementSibling === note);
+  });
+  assert.equal(placedAfterEmptyIncoming, true, 'expected [data-agents-boundary-note] directly after Incoming requests in empty #agents');
+
+  // 2. Populated #agents state: mock a verified local agent and verify note stays visible across viewports + strict CSP invariants.
+  const sampleAgent = {
+    id: 'ag_boundary_demo_01',
+    name: 'Claude Desktop',
+    host: 'claude-desktop',
+    state: 'linked' as const,
+    scopes: ['friends', 'requests', 'receipts'],
+    verifiedAt: new Date().toISOString(),
+    createdAt: new Date().toISOString(),
+    revision: 1,
+    accessFriend: null,
+  };
+  await page.route('**/api/v1/agents', (route) => {
+    if (route.request().method() === 'GET') {
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify([sampleAgent]),
+      });
+    }
+    return route.continue();
+  });
+
+  await page.locator('nav a[href="#desk"]').click();
+  await page.locator('nav a[href="#agents"]').click();
+  await page.locator(`[data-agent-row="${sampleAgent.id}"]`).waitFor({ state: 'visible', timeout: 10000 });
+  await boundaryNote.waitFor({ state: 'visible', timeout: 10000 });
+
+  const placedAfterPopulatedIncoming = await page.evaluate(() => {
+    const form = document.querySelector('aside.side form[data-op="incoming-agent"]');
+    const note = document.querySelector('aside.side [data-agents-boundary-note]');
+    return Boolean(form && note && form.nextElementSibling === note);
+  });
+  assert.equal(placedAfterPopulatedIncoming, true, 'expected [data-agents-boundary-note] directly after incoming-agent form');
+
+  const ownerControlLink = boundaryNote.locator('a.text-button[href="#security/owner-control"]');
+  await ownerControlLink.waitFor({ state: 'visible', timeout: 10000 });
+  assert.equal(((await ownerControlLink.textContent()) ?? '').trim(), 'Owner control and revocability');
+
+  const viewports = [
+    [1440, 900, 'agents-boundary-1440'],
+    [390, 844, 'agents-boundary-390'],
+    [320, 680, 'agents-boundary-320'],
+  ] as const;
+
+  for (const [width, height, snapName] of viewports) {
+    await page.setViewportSize({ width, height });
+    await assertDesignInvariants(page, snapName);
+    const metrics = await page.evaluate(() => {
+      const note = document.querySelector<HTMLElement>('[data-agents-boundary-note]');
+      const label = note?.querySelector<HTMLElement>('.boundary-label');
+      const copy = note?.querySelector<HTMLElement>('.note');
+      const linkEl = note?.querySelector<HTMLElement>('a.text-button');
+      const inlineStyles = document.querySelectorAll('[style]').length;
+      const dataUris = Array.from(document.querySelectorAll('img[src], [href]')).filter((el) =>
+        (el.getAttribute('src') ?? el.getAttribute('href') ?? '').startsWith('data:'),
+      ).length;
+      const overflowPx = Math.max(0, document.documentElement.scrollWidth - window.innerWidth);
+      return {
+        labelFontSize: label ? parseFloat(getComputedStyle(label).fontSize) : 0,
+        copyFontSize: copy ? parseFloat(getComputedStyle(copy).fontSize) : 0,
+        linkFontSize: linkEl ? parseFloat(getComputedStyle(linkEl).fontSize) : 0,
+        linkHeight: linkEl ? linkEl.getBoundingClientRect().height : 0,
+        inlineStyles,
+        dataUris,
+        overflowPx,
+      };
+    });
+    assert.ok(metrics.labelFontSize >= 13, `label font ${metrics.labelFontSize}px < 13px at ${width}px`);
+    assert.ok(metrics.copyFontSize >= 13, `copy font ${metrics.copyFontSize}px < 13px at ${width}px`);
+    assert.ok(metrics.linkFontSize >= 13, `link font ${metrics.linkFontSize}px < 13px at ${width}px`);
+    assert.ok(metrics.linkHeight >= 43.5, `Owner control and revocability tap height ${metrics.linkHeight}px < 44px at ${width}px`);
+    assert.equal(metrics.inlineStyles, 0, `inline style found at ${width}px`);
+    assert.equal(metrics.dataUris, 0, `data: URI found at ${width}px`);
+    assert.equal(metrics.overflowPx, 0, `horizontal overflow ${metrics.overflowPx}px at ${width}px`);
+  }
+
+  if (captureDir) {
+    for (const [width, height, snapName] of viewports) {
+      await page.setViewportSize({ width, height });
+      if (width >= 1440) {
+        const fullHeight = await page.evaluate(() => Math.max(900, document.documentElement.scrollHeight));
+        await page.setViewportSize({ width, height: fullHeight });
+        await page.evaluate(() => window.scrollTo(0, 0));
+      } else {
+        await boundaryNote.scrollIntoViewIfNeeded();
+      }
+      await page.screenshot({
+        path: join(captureDir, `${snapName}.png`),
+        fullPage: false,
+        animations: 'disabled',
+      });
+    }
+  }
+
+  // 3. Click Owner control and revocability -> navigates to #security/owner-control and focuses #security-owner-control.
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await ownerControlLink.click();
+
+  const ownerControlHeading = page.locator('#security-owner-control');
+  await ownerControlHeading.waitFor({ state: 'visible', timeout: 10000 });
+  assert.equal(await page.evaluate(() => location.hash), '#security/owner-control');
+  assert.equal((await ownerControlHeading.textContent())?.trim(), 'Owner control and revocability');
+  assert.equal(await page.evaluate(() => document.activeElement?.id), 'security-owner-control');
+
+  // 4. Onboarding/pilot mode: boundary note still renders as :first-child inside aside.side with 0px top border.
+  await page.route('**/api/v1/notice', async (route) => {
+    const res = await route.fetch();
+    const json = await res.json();
+    return route.fulfill({
+      status: res.status(),
+      contentType: 'application/json',
+      body: JSON.stringify({ ...json, mode: 'onboarding' }),
+    });
+  });
+  await page.goto(`${stack.origin}/#agents`);
+  await page.getByRole('heading', { name: 'Agents', exact: true }).waitFor({ state: 'visible', timeout: 10000 });
+  await boundaryNote.waitFor({ state: 'visible', timeout: 10000 });
+  const pilotMetrics = await page.evaluate(() => {
+    const aside = document.querySelector('aside.side');
+    const note = document.querySelector<HTMLElement>('aside.side [data-agents-boundary-note]');
+    return {
+      isFirstChild: Boolean(aside && note && aside.firstElementChild === note),
+      borderTopWidth: note ? parseFloat(getComputedStyle(note).borderTopWidth) : -1,
+    };
+  });
+  assert.equal(pilotMetrics.isFirstChild, true, 'expected [data-agents-boundary-note] as first child in onboarding mode');
+  assert.equal(pilotMetrics.borderTopWidth, 0, 'expected 0px top border in onboarding mode');
+
+  assert.deepEqual(pageErrors, []);
+});

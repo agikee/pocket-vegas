@@ -1241,6 +1241,14 @@ export function agentsPage(
   const pilot = s.notice.mode === 'onboarding';
   const permitted = (k: string): boolean => !pilot || ['friends', 'access'].includes(k);
   if (!id && !linking) {
+    const agentsBoundaryNote =
+      '<section class="boundary-assurance agents-boundary-note" data-agents-boundary-note aria-label="Scoped credentials and revocation">' +
+      '<p class="boundary-label can-see">' +
+      icon('lock') +
+      'Scoped credentials &amp; revocation</p>' +
+      '<p class="note">Linked agents only hold the actions you check and never see unchecked scopes or private local files. Disconnecting revokes an agent’s credential immediately.</p>' +
+      link('Owner control and revocability', 'security/owner-control') +
+      '</section>';
     return (
       heading(
         'Agents',
@@ -1284,7 +1292,10 @@ export function agentsPage(
             .join('')
         : empty('No agent linked', 'Connect the agent you already use.')) +
       '</section>' +
-      (pilot ? '' : '<aside class="side">' + incomingControl(s) + '</aside>') +
+      '<aside class="side">' +
+      (pilot ? '' : incomingControl(s)) +
+      agentsBoundaryNote +
+      '</aside>' +
       '</div>'
     );
   }
