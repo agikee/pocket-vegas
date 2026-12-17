@@ -2145,8 +2145,17 @@ async fn universal_remote_mcp_dcr_bearer_and_two_remote_agent_decision() {
     assert!(auth_html.contains("<h1>Connect Claude Web</h1>"));
     assert!(auth_html.contains("claude.ai"));
     assert!(auth_html.contains("id=\"toggle-pair\""));
-    assert!(auth_html.contains("target=\"_blank\" rel=\"noopener\""));
+    assert!(auth_html.contains("href=\"/#agents\" target=\"_blank\" rel=\"noopener noreferrer\""));
+    assert!(
+        auth_html.contains("href=\"/#security\" target=\"_blank\" rel=\"noopener noreferrer\"")
+    );
+    assert!(auth_html.contains("A2A privacy boundary"));
+    assert!(auth_html.contains("revoke access anytime from Agents"));
     assert!(auth_html.contains("stay on your device"));
+    assert!(auth_html.contains("kernel-isolated sandbox"));
+    assert!(auth_html.contains("five authorized receipt fields"));
+    assert!(!auth_html.contains("style=\""));
+    assert!(!auth_html.contains('\u{2014}'));
     assert!(!auth_html.contains("maxlength=\"43\""));
     assert!(!auth_html.contains("Connect OpenAI Dots"));
 

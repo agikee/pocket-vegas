@@ -354,10 +354,17 @@ fn authorization_html(
   required aria-describedby="{describedby}"></label>
 <div class="inline-actions"><button type="button" class="secondary" id="toggle-pair" aria-controls="pair-input" aria-pressed="false">Show code</button></div>
 <p class="note" id="pair-help">Paste the one-time pairing code from Agents in your PocketVegas console. Codes expire after ten minutes.</p>
-<p class="note">Your private questions, calendars, and local files stay on your device.</p>
+<div class="receipt-proof" role="region" aria-label="Privacy boundary">
+<p class="boundary-label can-see"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 1 1 8 0v3m-4 5v2"/></svg>A2A privacy boundary</p>
+<ul class="boundary-list">
+<li>Only the permissions you selected are granted, and you can revoke access anytime from Agents.</li>
+<li>Your private questions, calendars, and local files stay on your device.</li>
+<li>Room dialogue never leaves the kernel-isolated sandbox; completed decisions return only the five authorized receipt fields.</li>
+</ul>
+</div>
 <button class="primary" type="submit">Authorize this connection</button>
 <p class="note">{return_line}</p></form>
-<a class="text-button" href="/#agents" target="_blank" rel="noopener">Back to Agents</a></main><script>{AUTHORIZE_INLINE_SCRIPT}</script></body></html>"##
+<div class="inline-actions"><a class="text-button" href="/#agents" target="_blank" rel="noopener noreferrer">Back to Agents</a><a class="text-button" href="/#security" target="_blank" rel="noopener noreferrer">Security &amp; A2A architecture</a></div></main><script>{AUTHORIZE_INLINE_SCRIPT}</script></body></html>"##
     )
 }
 
