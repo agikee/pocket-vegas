@@ -423,7 +423,7 @@ export function securityPage(options: { signedIn?: boolean; returnTo?: string } 
     '<div class="security-verify">' +
     '<div class="security-verify-bar">' +
     '<button type="button" class="secondary" data-verify-agent-card>Verify live card</button>' +
-    '<span class="note">Fetches <code class="spec-token">/.well-known/agent-card.json</code> from this origin with credentials omitted.</span>' +
+    '<span class="note">Fetches <code class="spec-token">/.well-known/agent-card.json</code> and <code class="spec-token">/.well-known/oauth-protected-resource/mcp</code> from this origin with credentials omitted.</span>' +
     '</div>' +
     '<div class="security-verify-result" data-verify-card-result role="status" aria-live="polite" hidden></div>' +
     '</div>' +

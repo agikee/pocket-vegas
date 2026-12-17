@@ -1896,7 +1896,7 @@ async function verifyLiveAgentCard(button: HTMLButtonElement): Promise<void> {
   resultEl.innerHTML =
     '<div class="receipt-proof verify-card-panel" data-verify-state="loading">' +
     '<p class="boundary-label">Checking live Agent Card...</p>' +
-    '<p class="verify-card-summary">Fetching <code class="spec-token">/.well-known/agent-card.json</code> without credentials.</p>' +
+    '<p class="verify-card-summary">Fetching <code class="spec-token">/.well-known/agent-card.json</code> and <code class="spec-token">/.well-known/oauth-protected-resource/mcp</code> without credentials.</p>' +
     '</div>';
 
   const renderError = (summaryHtml: string): void => {
@@ -1916,12 +1916,50 @@ async function verifyLiveAgentCard(button: HTMLButtonElement): Promise<void> {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 10000);
   try {
-    const res = await fetch('/.well-known/agent-card.json', {
+    const fetchOpts: RequestInit = {
       method: 'GET',
       credentials: 'omit',
       headers: { Accept: 'application/json' },
       signal: controller.signal,
-    });
+    };
+    const mcpMetaPromise = fetch('/.well-known/oauth-protected-resource/mcp', fetchOpts).then(
+      async (mcpRes): Promise<{ ok: true; data: Record<string, unknown> } | { ok: false; issue: string }> => {
+        if (!mcpRes.ok) {
+          return {
+            ok: false,
+            issue:
+              'MCP resource metadata (/.well-known/oauth-protected-resource/mcp) returned HTTP ' +
+              mcpRes.status +
+              '.',
+          };
+        }
+        let parsedMeta: unknown;
+        try {
+          parsedMeta = await mcpRes.json();
+        } catch {
+          return {
+            ok: false,
+            issue: 'MCP resource metadata (/.well-known/oauth-protected-resource/mcp) returned unreadable JSON.',
+          };
+        }
+        if (!parsedMeta || typeof parsedMeta !== 'object' || Array.isArray(parsedMeta)) {
+          return {
+            ok: false,
+            issue: 'MCP resource metadata (/.well-known/oauth-protected-resource/mcp) returned unreadable JSON.',
+          };
+        }
+        return { ok: true, data: parsedMeta as Record<string, unknown> };
+      },
+      () => ({
+        ok: false as const,
+        issue: 'Could not reach MCP resource metadata (/.well-known/oauth-protected-resource/mcp) from this browser.',
+      }),
+    );
+
+    const [res, mcpMetaResult] = await Promise.all([
+      fetch('/.well-known/agent-card.json', fetchOpts),
+      mcpMetaPromise,
+    ]);
     if (!res.ok) {
       renderError(
         'Could not verify <code class="spec-token">/.well-known/agent-card.json</code> (HTTP ' +
@@ -1943,6 +1981,7 @@ async function verifyLiveAgentCard(button: HTMLButtonElement): Promise<void> {
     }
     const card = parsed as Record<string, unknown>;
     const expectedOrigin = location.origin.replace(/\/+$/, '');
+    const expectedResource = expectedOrigin + '/mcp';
     const issues: string[] = [];
 
     if (card.name !== 'PocketVegas') {
@@ -1985,6 +2024,22 @@ async function verifyLiveAgentCard(button: HTMLButtonElement): Promise<void> {
       }
     }
 
+    if (!mcpMetaResult.ok) {
+      issues.push(mcpMetaResult.issue);
+    } else {
+      const mcpMeta = mcpMetaResult.data;
+      if (mcpMeta.resource !== expectedResource) {
+        issues.push('MCP resource metadata resource does not match ' + expectedResource + '.');
+      }
+      const authServers = Array.isArray(mcpMeta.authorization_servers) ? mcpMeta.authorization_servers : [];
+      const hasExpectedIssuer = authServers.some(
+        (server) => typeof server === 'string' && server.replace(/\/+$/, '') === expectedOrigin,
+      );
+      if (!hasExpectedIssuer) {
+        issues.push('MCP resource metadata authorization_servers does not include ' + expectedOrigin + '.');
+      }
+    }
+
     const prettyJson = JSON.stringify(card, null, 2);
     if (!resultEl.isConnected) return;
     if (issues.length === 0) {
@@ -2000,6 +2055,11 @@ async function verifyLiveAgentCard(button: HTMLButtonElement): Promise<void> {
         '</code></li>' +
         '<li>Transcript retention: <code class="spec-token">none</code></li>' +
         '<li>Authorized receipt fields: <code class="spec-token">id</code>, <code class="spec-token">friend</code>, <code class="spec-token">proposal</code>, <code class="spec-token">option</code>, <code class="spec-token">outcome</code></li>' +
+        '<li>MCP resource metadata: <code class="spec-token">' +
+        h(expectedResource) +
+        '</code> (issuer <code class="spec-token">' +
+        h(expectedOrigin) +
+        '</code>)</li>' +
         '</ul>' +
         '<details class="request-details verify-card-json">' +
         '<summary>Inspect raw Agent Card JSON</summary>' +

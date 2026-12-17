@@ -4151,12 +4151,17 @@ test('#security/discovery live Verify Agent Card check verifies 200 card, expand
   const resultEl = page.locator('[data-verify-card-result]');
   assert.equal(await resultEl.isHidden(), true);
 
-  // 1. Live 200 verification against local pv-api with credentials omitted.
+  // 1. Live 200 verification against local pv-api with credentials omitted on both well-known endpoints.
   const cardRequests: { cookie: string | undefined; auth: string | undefined }[] = [];
+  const mcpMetaRequests: { cookie: string | undefined; auth: string | undefined }[] = [];
   const onRequest = (req: import('playwright').Request) => {
-    if (new URL(req.url()).pathname === '/.well-known/agent-card.json') {
+    const pathname = new URL(req.url()).pathname;
+    if (pathname === '/.well-known/agent-card.json') {
       const hdrs = req.headers();
       cardRequests.push({ cookie: hdrs['cookie'], auth: hdrs['authorization'] });
+    } else if (pathname === '/.well-known/oauth-protected-resource/mcp') {
+      const hdrs = req.headers();
+      mcpMetaRequests.push({ cookie: hdrs['cookie'], auth: hdrs['authorization'] });
     }
   };
   page.on('request', onRequest);
@@ -4169,6 +4174,17 @@ test('#security/discovery live Verify Agent Card check verifies 200 card, expand
   assert.equal(cardRequests.length, 1, 'expected exactly one agent-card.json fetch');
   assert.equal(cardRequests[0]?.cookie, undefined, 'agent-card.json fetch must omit Cookie header');
   assert.equal(cardRequests[0]?.auth, undefined, 'agent-card.json fetch must omit Authorization header');
+  assert.equal(mcpMetaRequests.length, 1, 'expected exactly one oauth-protected-resource/mcp fetch');
+  assert.equal(
+    mcpMetaRequests[0]?.cookie,
+    undefined,
+    'oauth-protected-resource/mcp fetch must omit Cookie header',
+  );
+  assert.equal(
+    mcpMetaRequests[0]?.auth,
+    undefined,
+    'oauth-protected-resource/mcp fetch must omit Authorization header',
+  );
 
   const verifiedText = (await verifiedPanel.textContent()) ?? '';
   assert.match(verifiedText, /Live Agent Card verified/);
@@ -4176,14 +4192,29 @@ test('#security/discovery live Verify Agent Card check verifies 200 card, expand
   assert.ok(verifiedText.includes(stack.origin), 'expected origin match in verified panel');
   assert.match(verifiedText, /Transcript retention:\s*none/);
   assert.match(verifiedText, /id,\s*friend,\s*proposal,\s*option,\s*outcome/);
+  assert.ok(
+    verifiedText.includes(`MCP resource metadata: ${stack.origin}/mcp (issuer ${stack.origin})`),
+    'expected RFC 9728 MCP resource metadata bullet in verified panel',
+  );
+  assert.equal(await verifiedPanel.locator('.verify-card-checks li').count(), 5);
 
   // Strict CSP, zero em-dashes, font >= 13px, tap >= 44px, 0px overflow across 1440 / 390 / 320.
-  for (const [width, height, snapName] of [
-    [1440, 900, 'security-verify-verified-1440'],
-    [390, 844, 'security-verify-390'],
-    [320, 680, 'security-verify-320'],
+  for (const [width, height, snapName, focusSnapName] of [
+    [1440, 900, 'security-verify-verified-1440', 'verify-rfc9728-1440'],
+    [390, 844, 'security-verify-390', 'verify-rfc9728-390'],
+    [320, 680, 'security-verify-320', 'verify-rfc9728-320'],
   ] as const) {
     await page.setViewportSize({ width, height });
+    await page.evaluate(() => {
+      document.querySelector('.security-verify')?.scrollIntoView({ block: 'center', behavior: 'instant' });
+    });
+    if (captureDir) {
+      await page.screenshot({
+        path: join(captureDir, `${focusSnapName}.png`),
+        fullPage: false,
+        animations: 'disabled',
+      });
+    }
     await assertDesignInvariants(page, snapName);
     const metrics = await page.evaluate(() => {
       const box = document.querySelector<HTMLElement>('.security-verify');
@@ -4328,6 +4359,47 @@ test('#security/discovery live Verify Agent Card check verifies 200 card, expand
   );
   assert.equal(await page.evaluate(() => navigator.clipboard.readText()), mismatchRawJson);
   await page.unroute('**/.well-known/agent-card.json');
+
+  // 3b. Mismatch state when RFC 9728 MCP resource metadata is drifted (resource + authorization_servers).
+  await page.route('**/.well-known/oauth-protected-resource/mcp', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        resource: 'https://wrong.example/mcp',
+        authorization_servers: ['https://wrong.example'],
+      }),
+    });
+  });
+  await verifyBtn.click();
+  await mismatchPanel.waitFor({ state: 'visible', timeout: 10000 });
+  const driftedMcpText = (await mismatchPanel.textContent()) ?? '';
+  assert.match(driftedMcpText, /Agent Card check found differences/);
+  assert.ok(
+    driftedMcpText.includes(`MCP resource metadata resource does not match ${stack.origin}/mcp.`),
+    'expected resource mismatch bullet',
+  );
+  assert.ok(
+    driftedMcpText.includes(`MCP resource metadata authorization_servers does not include ${stack.origin}.`),
+    'expected authorization_servers mismatch bullet',
+  );
+  assert.equal(/[—–]/.test(driftedMcpText), false);
+  await page.unroute('**/.well-known/oauth-protected-resource/mcp');
+
+  // 3c. Mismatch state when RFC 9728 MCP resource metadata returns HTTP 404.
+  await page.route('**/.well-known/oauth-protected-resource/mcp', async (route) => {
+    await route.fulfill({ status: 404, contentType: 'text/plain', body: 'not found' });
+  });
+  await verifyBtn.click();
+  await mismatchPanel.waitFor({ state: 'visible', timeout: 10000 });
+  const mcp404Text = (await mismatchPanel.textContent()) ?? '';
+  assert.match(mcp404Text, /Agent Card check found differences/);
+  assert.match(
+    mcp404Text,
+    /MCP resource metadata \(\/\.well-known\/oauth-protected-resource\/mcp\) returned HTTP 404\./,
+  );
+  assert.equal(/[—–]/.test(mcp404Text), false);
+  await page.unroute('**/.well-known/oauth-protected-resource/mcp');
 
   // 4. 404 fallback via page.route.
   await page.route('**/.well-known/agent-card.json', async (route) => {

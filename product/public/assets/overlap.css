@@ -3877,6 +3877,7 @@ td {
   margin: 0;
   flex: 1 1 220px;
   min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .verify-card-panel {
@@ -3911,6 +3912,7 @@ td {
 
 .verify-card-checks {
   margin-top: 6px;
+  overflow-wrap: anywhere;
 }
 
 .verify-card-json {
