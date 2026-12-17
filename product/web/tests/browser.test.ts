@@ -4021,3 +4021,174 @@ test('#desk surfaces calm incoming friend request strip with live SSE updates an
 
   assert.deepEqual(pageErrors, []);
 });
+
+test('#security/discovery live Verify Agent Card check verifies 200 card, expandable JSON, mismatch, and 404/network fallbacks', async (t) => {
+  const stack = await startStack(t);
+  const browser = await launchBrowser(t);
+  const captureDir = process.env.PV_CAPTURE_SCREENSHOT_DIR || '';
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  t.after(() => ctx.close());
+  const page = await ctx.newPage();
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+
+  async function snapUnstitched(name: string, width: number, minHeight: number): Promise<void> {
+    if (!captureDir) return;
+    await page.setViewportSize({ width, height: minHeight });
+    await page.evaluate(() => window.scrollTo(0, 0));
+    const docHeight = await page.evaluate(() => document.documentElement.scrollHeight);
+    await page.setViewportSize({ width, height: Math.max(minHeight, docHeight) });
+    await page.screenshot({
+      path: join(captureDir, `${name}.png`),
+      fullPage: false,
+      animations: 'disabled',
+    });
+    await page.setViewportSize({ width, height: minHeight });
+  }
+
+  // Sign in first so the browser holds a session cookie, proving Verify live card omits credentials.
+  await register(page, stack.origin, 'Quinn Ellis');
+  await page.goto(`${stack.origin}/#security/discovery`);
+  await page.waitForFunction(() => document.activeElement?.id === 'security-discovery');
+
+  const verifyBtn = page.locator('button[data-verify-agent-card]');
+  await verifyBtn.waitFor({ state: 'visible', timeout: 10000 });
+  const resultEl = page.locator('[data-verify-card-result]');
+  assert.equal(await resultEl.isHidden(), true);
+
+  // 1. Live 200 verification against local pv-api with credentials omitted.
+  const cardRequests: { cookie: string | undefined; auth: string | undefined }[] = [];
+  const onRequest = (req: import('playwright').Request) => {
+    if (new URL(req.url()).pathname === '/.well-known/agent-card.json') {
+      const hdrs = req.headers();
+      cardRequests.push({ cookie: hdrs['cookie'], auth: hdrs['authorization'] });
+    }
+  };
+  page.on('request', onRequest);
+
+  await verifyBtn.click();
+  const verifiedPanel = page.locator('[data-verify-state="verified"]');
+  await verifiedPanel.waitFor({ state: 'visible', timeout: 10000 });
+  page.off('request', onRequest);
+
+  assert.equal(cardRequests.length, 1, 'expected exactly one agent-card.json fetch');
+  assert.equal(cardRequests[0]?.cookie, undefined, 'agent-card.json fetch must omit Cookie header');
+  assert.equal(cardRequests[0]?.auth, undefined, 'agent-card.json fetch must omit Authorization header');
+
+  const verifiedText = (await verifiedPanel.textContent()) ?? '';
+  assert.match(verifiedText, /Live Agent Card verified/);
+  assert.match(verifiedText, /PocketVegas/);
+  assert.ok(verifiedText.includes(stack.origin), 'expected origin match in verified panel');
+  assert.match(verifiedText, /Transcript retention:\s*none/);
+  assert.match(verifiedText, /id,\s*friend,\s*proposal,\s*option,\s*outcome/);
+
+  // Strict CSP, zero em-dashes, font >= 13px, tap >= 44px, 0px overflow across 1440 / 390 / 320.
+  for (const [width, height, snapName] of [
+    [1440, 900, 'security-verify-verified-1440'],
+    [390, 844, 'security-verify-390'],
+    [320, 680, 'security-verify-320'],
+  ] as const) {
+    await page.setViewportSize({ width, height });
+    await assertDesignInvariants(page, snapName);
+    const metrics = await page.evaluate(() => {
+      const box = document.querySelector<HTMLElement>('.security-verify');
+      const btn = box?.querySelector<HTMLElement>('button[data-verify-agent-card]');
+      const summary = box?.querySelector<HTMLElement>('.verify-card-json > summary');
+      const texts = Array.from(
+        box?.querySelectorAll<HTMLElement>('p, li, span, code, button, summary') ?? [],
+      ).filter((el) => el.offsetParent !== null);
+      return {
+        btnHeight: btn?.getBoundingClientRect().height ?? 0,
+        summaryHeight: summary?.getBoundingClientRect().height ?? 0,
+        minFontPx: Math.min(...texts.map((el) => parseFloat(getComputedStyle(el).fontSize))),
+        overflowPx: Math.max(0, document.documentElement.scrollWidth - window.innerWidth),
+        inlineStyles: box ? box.querySelectorAll('[style]').length + (box.hasAttribute('style') ? 1 : 0) : -1,
+        hasEmDash: /[—–]/.test(box?.textContent ?? ''),
+      };
+    });
+    assert.ok(metrics.btnHeight >= 43.5, `Verify button height ${metrics.btnHeight}px < 44px at ${width}px`);
+    assert.ok(metrics.summaryHeight >= 43.5, `Raw JSON summary height ${metrics.summaryHeight}px < 44px at ${width}px`);
+    assert.ok(metrics.minFontPx >= 13, `font size ${metrics.minFontPx}px < 13px at ${width}px`);
+    assert.equal(metrics.overflowPx, 0, `horizontal overflow ${metrics.overflowPx}px at ${width}px`);
+    assert.equal(metrics.inlineStyles, 0, `inline style found at ${width}px`);
+    assert.equal(metrics.hasEmDash, false, `em-dash found at ${width}px`);
+    await snapUnstitched(snapName, width, height);
+  }
+
+  // 2. Expand raw Agent Card JSON disclosure and capture 1440px open view.
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const jsonDetails = verifiedPanel.locator('details.verify-card-json');
+  assert.equal(await jsonDetails.evaluate((el) => (el as HTMLDetailsElement).open), false);
+  await jsonDetails.locator('summary').click();
+  assert.equal(await jsonDetails.evaluate((el) => (el as HTMLDetailsElement).open), true);
+  const rawJsonText = (await jsonDetails.locator('pre.json-block').textContent()) ?? '';
+  assert.match(rawJsonText, /"name": "PocketVegas"/);
+  assert.match(rawJsonText, /"transcriptRetention": "none"/);
+  await assertDesignInvariants(page, 'security-verify-json-open-1440');
+  await snapUnstitched('security-verify-json-open-1440', 1440, 900);
+
+  // 3. Mismatch state via page.route (non-matching retention & receipt fields).
+  await page.route('**/.well-known/agent-card.json', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        name: 'OtherService',
+        url: 'https://wrong.example',
+        capabilities: {
+          extensions: [
+            {
+              params: {
+                transcriptRetention: 'full',
+                receiptFields: ['id', 'transcript'],
+              },
+            },
+          ],
+        },
+      }),
+    });
+  });
+  await verifyBtn.click();
+  const mismatchPanel = page.locator('[data-verify-state="mismatch"]');
+  await mismatchPanel.waitFor({ state: 'visible', timeout: 10000 });
+  const mismatchText = (await mismatchPanel.textContent()) ?? '';
+  assert.match(mismatchText, /Agent Card check found differences/);
+  assert.match(mismatchText, /Service name is not "PocketVegas"/);
+  assert.match(mismatchText, /Missing transcriptRetention: "none"/);
+  assert.match(mismatchText, /Missing exact 5-field receipt boundary/);
+  assert.equal(/[—–]/.test(mismatchText), false);
+  await page.unroute('**/.well-known/agent-card.json');
+
+  // 4. 404 fallback via page.route.
+  await page.route('**/.well-known/agent-card.json', async (route) => {
+    await route.fulfill({ status: 404, contentType: 'text/plain', body: 'not found' });
+  });
+  await verifyBtn.click();
+  const errorPanel = page.locator('[data-verify-state="error"]');
+  await errorPanel.waitFor({ state: 'visible', timeout: 10000 });
+  const err404Text = (await errorPanel.textContent()) ?? '';
+  assert.match(err404Text, /Live Agent Card unavailable/);
+  assert.match(err404Text, /HTTP 404/);
+  assert.equal(/[—–]/.test(err404Text), false);
+  await page.unroute('**/.well-known/agent-card.json');
+
+  // 5. Network failure fallback via page.route.
+  await page.route('**/.well-known/agent-card.json', async (route) => {
+    await route.abort('failed');
+  });
+  await verifyBtn.click();
+  await page.waitForFunction(
+    () =>
+      (document.querySelector('[data-verify-state="error"]')?.textContent ?? '').includes(
+        'Could not reach',
+      ),
+    undefined,
+    { timeout: 10000 },
+  );
+  const netErrText = (await errorPanel.textContent()) ?? '';
+  assert.match(netErrText, /Live Agent Card unavailable/);
+  assert.match(netErrText, /Could not reach/);
+  await page.unroute('**/.well-known/agent-card.json');
+
+  assert.deepEqual(pageErrors, []);
+});

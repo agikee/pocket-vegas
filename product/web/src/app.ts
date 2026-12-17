@@ -1871,6 +1871,171 @@ document.addEventListener('keydown', (event) => {
   }
 });
 
+const EXPECTED_RECEIPT_FIELDS = ['id', 'friend', 'proposal', 'option', 'outcome'] as const;
+
+function hasExpectedReceiptFields(value: unknown): boolean {
+  if (!Array.isArray(value) || value.length !== EXPECTED_RECEIPT_FIELDS.length) return false;
+  const fields = value.filter((item): item is string => typeof item === 'string');
+  if (fields.length !== EXPECTED_RECEIPT_FIELDS.length) return false;
+  return EXPECTED_RECEIPT_FIELDS.every((expected) => fields.includes(expected));
+}
+
+async function verifyLiveAgentCard(button: HTMLButtonElement): Promise<void> {
+  const container = button.closest<HTMLElement>('.security-verify');
+  const resultEl = container?.querySelector<HTMLElement>('[data-verify-card-result]');
+  if (!resultEl) return;
+
+  button.disabled = true;
+  button.textContent = 'Verifying...';
+  resultEl.hidden = false;
+  resultEl.innerHTML =
+    '<div class="receipt-proof verify-card-panel" data-verify-state="loading">' +
+    '<p class="boundary-label">Checking live Agent Card...</p>' +
+    '<p class="verify-card-summary">Fetching <code class="spec-token">/.well-known/agent-card.json</code> without credentials.</p>' +
+    '</div>';
+
+  const renderError = (summaryHtml: string): void => {
+    if (!resultEl.isConnected) return;
+    resultEl.innerHTML =
+      '<div class="receipt-proof verify-card-panel" data-verify-state="error">' +
+      '<p class="boundary-label verify-warn">' +
+      icon('lock') +
+      'Live Agent Card unavailable</p>' +
+      '<p class="verify-card-summary">' +
+      summaryHtml +
+      '</p>' +
+      '</div>';
+    announce('Live Agent Card unavailable.');
+  };
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 10000);
+  try {
+    const res = await fetch('/.well-known/agent-card.json', {
+      method: 'GET',
+      credentials: 'omit',
+      headers: { Accept: 'application/json' },
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      renderError(
+        'Could not verify <code class="spec-token">/.well-known/agent-card.json</code> (HTTP ' +
+          h(String(res.status)) +
+          '). Try again in a moment.',
+      );
+      return;
+    }
+    let parsed: unknown;
+    try {
+      parsed = await res.json();
+    } catch {
+      renderError('The live endpoint returned unreadable JSON. Try again in a moment.');
+      return;
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      renderError('The live endpoint returned unreadable JSON. Try again in a moment.');
+      return;
+    }
+    const card = parsed as Record<string, unknown>;
+    const expectedOrigin = location.origin.replace(/\/+$/, '');
+    const issues: string[] = [];
+
+    if (card.name !== 'PocketVegas') {
+      issues.push('Service name is not "PocketVegas".');
+    }
+    const cardUrl = typeof card.url === 'string' ? card.url.replace(/\/+$/, '') : '';
+    if (cardUrl !== expectedOrigin) {
+      issues.push('Card origin URL does not match ' + expectedOrigin + '.');
+    }
+
+    const capabilities =
+      card.capabilities && typeof card.capabilities === 'object' && !Array.isArray(card.capabilities)
+        ? (card.capabilities as Record<string, unknown>)
+        : null;
+    const extensions = Array.isArray(capabilities?.extensions) ? capabilities.extensions : [];
+
+    let hasRetentionNone = false;
+    let hasExactReceiptFields = false;
+    let boundaryVerified = false;
+    for (const ext of extensions) {
+      if (!ext || typeof ext !== 'object' || Array.isArray(ext)) continue;
+      const params = (ext as Record<string, unknown>).params;
+      if (!params || typeof params !== 'object' || Array.isArray(params)) continue;
+      const rec = params as Record<string, unknown>;
+      const retentionOk = rec.transcriptRetention === 'none';
+      const fieldsOk = hasExpectedReceiptFields(rec.receiptFields);
+      if (retentionOk) hasRetentionNone = true;
+      if (fieldsOk) hasExactReceiptFields = true;
+      if (retentionOk && fieldsOk) {
+        boundaryVerified = true;
+        break;
+      }
+    }
+    if (!boundaryVerified) {
+      if (!hasRetentionNone) {
+        issues.push('Missing transcriptRetention: "none" in capabilities.extensions.');
+      }
+      if (!hasExactReceiptFields) {
+        issues.push('Missing exact 5-field receipt boundary (id, friend, proposal, option, outcome).');
+      }
+    }
+
+    const prettyJson = JSON.stringify(card, null, 2);
+    if (!resultEl.isConnected) return;
+    if (issues.length === 0) {
+      resultEl.innerHTML =
+        '<div class="receipt-proof verify-card-panel" data-verify-state="verified">' +
+        '<p class="boundary-label can-see">' +
+        icon('check') +
+        'Live Agent Card verified</p>' +
+        '<ul class="boundary-list verify-card-checks">' +
+        '<li>Service identity: <code class="spec-token">PocketVegas</code></li>' +
+        '<li>Origin match: <code class="spec-token">' +
+        h(expectedOrigin) +
+        '</code></li>' +
+        '<li>Transcript retention: <code class="spec-token">none</code></li>' +
+        '<li>Authorized receipt fields: <code class="spec-token">id</code>, <code class="spec-token">friend</code>, <code class="spec-token">proposal</code>, <code class="spec-token">option</code>, <code class="spec-token">outcome</code></li>' +
+        '</ul>' +
+        '<details class="request-details verify-card-json">' +
+        '<summary>Inspect raw Agent Card JSON</summary>' +
+        '<pre class="json-block receipt-json">' +
+        h(prettyJson) +
+        '</pre>' +
+        '</details>' +
+        '</div>';
+      announce('Live Agent Card verified.');
+    } else {
+      resultEl.innerHTML =
+        '<div class="receipt-proof verify-card-panel" data-verify-state="mismatch">' +
+        '<p class="boundary-label verify-warn">' +
+        icon('lock') +
+        'Agent Card check found differences</p>' +
+        '<p class="verify-card-summary">The live document responded, but one or more expected boundary fields differed:</p>' +
+        '<ul class="boundary-list verify-card-checks">' +
+        issues.map((item) => '<li>' + h(item) + '</li>').join('') +
+        '</ul>' +
+        '<details class="request-details verify-card-json">' +
+        '<summary>Inspect raw Agent Card JSON</summary>' +
+        '<pre class="json-block receipt-json">' +
+        h(prettyJson) +
+        '</pre>' +
+        '</details>' +
+        '</div>';
+      announce('Agent Card check found differences.');
+    }
+  } catch {
+    renderError(
+      'Could not reach <code class="spec-token">/.well-known/agent-card.json</code> from this browser. Check your connection and try again.',
+    );
+  } finally {
+    clearTimeout(timeout);
+    if (button.isConnected) {
+      button.disabled = false;
+      button.textContent = 'Verify live card';
+    }
+  }
+}
+
 document.addEventListener('click', async (event) => {
   const target = event.target;
   if (!(target instanceof Element)) return;
@@ -2101,6 +2266,10 @@ document.addEventListener('click', async (event) => {
       } catch {
         announce('Unable to copy receipt JSON to clipboard.');
       }
+      return;
+    }
+    if (el instanceof HTMLButtonElement && el.hasAttribute('data-verify-agent-card')) {
+      await verifyLiveAgentCard(el);
       return;
     }
     if (el.dataset.copySetup) {

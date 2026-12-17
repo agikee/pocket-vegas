@@ -3785,6 +3785,79 @@ td {
   white-space: nowrap;
 }
 
+.security-verify {
+  margin-top: 18px;
+}
+
+.security-verify-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+}
+
+.security-verify-bar .secondary {
+  min-height: 44px;
+  white-space: nowrap;
+  flex: none;
+}
+
+.security-verify-bar .note {
+  margin: 0;
+  flex: 1 1 220px;
+  min-width: 0;
+}
+
+.verify-card-panel {
+  margin-top: 14px;
+}
+
+.verify-card-panel[data-verify-state="loading"] {
+  border-color: rgba(255, 255, 255, 0.14);
+}
+
+.verify-card-panel[data-verify-state="mismatch"],
+.verify-card-panel[data-verify-state="error"] {
+  border-color: rgba(246, 211, 153, 0.34);
+}
+
+.security-verify-result .boundary-label {
+  margin-top: 0;
+  font-size: var(--text-meta);
+}
+
+.security-verify-result .boundary-label.verify-warn {
+  color: var(--warning);
+}
+
+.security-verify-result .verify-card-summary {
+  margin: 6px 0 0;
+  font-size: var(--text-meta);
+  line-height: 1.5;
+  color: var(--copy);
+  overflow-wrap: anywhere;
+}
+
+.verify-card-checks {
+  margin-top: 6px;
+}
+
+.verify-card-json {
+  margin-top: 12px;
+  border-bottom: 0;
+  padding-bottom: 0;
+}
+
+.verify-card-json .receipt-json {
+  margin: 8px 0 4px;
+}
+
+@media (max-width: 420px) {
+  .security-verify-bar .secondary {
+    width: 100%;
+  }
+}
+
 .security-document .policy-actions {
   gap: 10px 20px;
   margin-top: 28px;
