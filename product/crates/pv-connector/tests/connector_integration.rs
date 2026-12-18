@@ -5662,7 +5662,7 @@ async fn cli_doctor_verifies_all_well_known_discovery_endpoints_against_real_pv_
     let raw_agent: Value = serde_json::from_str(&fs::read_to_string(&agent_file).unwrap()).unwrap();
     let secret_tok = raw_agent["token"].as_str().unwrap().to_string();
 
-    // 1. JSON output against live pv-api verifies all three /.well-known/* discovery endpoints
+    // 1. JSON output against live pv-api verifies all four /.well-known/* discovery endpoints
     let doc_json_out = tokio::process::Command::new(bin)
         .args(["doctor", "--json"])
         .env("HOME", &home_dir)
@@ -5729,11 +5729,37 @@ async fn cli_doctor_verifies_all_well_known_discovery_endpoints_against_real_pv_
         "expected tokenEndpoint rooted at {expected_origin}: {report}"
     );
 
+    assert_eq!(report["securityTxt"]["status"], "verified");
+    let sec_contacts = report["securityTxt"]["contact"]
+        .as_array()
+        .expect("securityTxt.contact array");
+    assert!(
+        !sec_contacts.is_empty(),
+        "expected non-empty securityTxt.contact: {report}"
+    );
+    let expected_sec_canonical = format!("{expected_origin}/.well-known/security.txt");
+    let sec_canonicals = report["securityTxt"]["canonical"]
+        .as_array()
+        .expect("securityTxt.canonical array");
+    assert!(
+        sec_canonicals
+            .iter()
+            .any(|v| v.as_str() == Some(expected_sec_canonical.as_str())),
+        "expected securityTxt.canonical to contain {expected_sec_canonical}: {report}"
+    );
+    assert!(
+        report["securityTxt"]["expires"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty()),
+        "expected securityTxt.expires: {report}"
+    );
+
     let checks = report["checks"].as_array().unwrap();
     for check_name in [
         "a2a_discovery",
         "mcp_resource_metadata",
         "oauth_authorization_server",
+        "security_txt",
     ] {
         let item = checks
             .iter()
@@ -5745,7 +5771,7 @@ async fn cli_doctor_verifies_all_well_known_discovery_endpoints_against_real_pv_
         );
     }
 
-    // 2. Human output against live pv-api prints [OK] lines for all three discovery checks
+    // 2. Human output against live pv-api prints [OK] lines for all four discovery checks
     let doc_human_out = tokio::process::Command::new(bin)
         .args(["doctor"])
         .env("HOME", &home_dir)
@@ -5776,5 +5802,9 @@ async fn cli_doctor_verifies_all_well_known_discovery_endpoints_against_real_pv_
     assert!(
         human_stdout.contains("[OK]   oauth_authorization_server:"),
         "missing oauth_authorization_server OK line:\n{human_stdout}"
+    );
+    assert!(
+        human_stdout.contains("[OK]   security_txt:"),
+        "missing security_txt OK line:\n{human_stdout}"
     );
 }

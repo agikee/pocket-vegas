@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
+use chrono::{DateTime, Utc};
 use reqwest::Client;
 use serde_json::{Value, json};
 
@@ -843,6 +844,182 @@ async fn check_oauth_authorization_server(origin: &str) -> (CheckItem, Value) {
     }
 }
 
+fn verify_security_txt_payload(origin: &str, body: &str) -> (CheckItem, Value) {
+    let expected_origin = origin.trim_end_matches('/');
+    let endpoint = format!("{expected_origin}/.well-known/security.txt");
+    let mut contacts: Vec<String> = Vec::new();
+    let mut canonicals: Vec<String> = Vec::new();
+    let mut expires_values: Vec<String> = Vec::new();
+
+    for raw_line in body.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((field, value)) = line.split_once(':') else {
+            continue;
+        };
+        if field.is_empty() || !field.chars().all(|c| c.is_ascii_alphabetic() || c == '-') {
+            continue;
+        }
+        let value = value.trim();
+        if value.is_empty() {
+            continue;
+        }
+        match field.to_ascii_lowercase().as_str() {
+            "contact" => contacts.push(value.to_string()),
+            "canonical" => canonicals.push(value.to_string()),
+            "expires" => expires_values.push(value.to_string()),
+            _ => {}
+        }
+    }
+
+    let mut issues: Vec<String> = Vec::new();
+    if contacts.is_empty() {
+        issues.push("missing Contact field".to_string());
+    }
+    if !canonicals.iter().any(|c| c == &endpoint) {
+        issues.push(format!("Canonical does not match {endpoint}"));
+    }
+
+    let expires_raw = expires_values.first().map(String::as_str);
+    match expires_raw {
+        None => {
+            issues.push("missing valid RFC 3339 Expires timestamp".to_string());
+        }
+        Some(raw) => match DateTime::parse_from_rfc3339(raw) {
+            Err(_) => {
+                issues.push(format!("invalid RFC 3339 Expires timestamp ({raw})"));
+            }
+            Ok(dt) if dt.with_timezone(&Utc) <= Utc::now() => {
+                issues.push(format!("Expires timestamp ({raw}) is in the past"));
+            }
+            Ok(_) => {}
+        },
+    }
+
+    if issues.is_empty() {
+        let primary_contact = contacts.first().map(String::as_str).unwrap_or("");
+        let primary_expires = expires_raw.unwrap_or("");
+        let check = CheckItem::ok(
+            "security_txt",
+            format!(
+                "Verified RFC 9116 security.txt at {endpoint} (Contact={primary_contact}, Expires={primary_expires})"
+            ),
+        );
+        let meta = json!({
+            "status": "verified",
+            "endpoint": endpoint,
+            "contact": contacts,
+            "canonical": canonicals,
+            "expires": expires_raw,
+        });
+        (check, meta)
+    } else {
+        let check = CheckItem::warn(
+            "security_txt",
+            format!(
+                "RFC 9116 security.txt mismatch at {endpoint}: {}",
+                issues.join("; ")
+            ),
+            "Verify /.well-known/security.txt and /#security on your PocketVegas origin."
+                .to_string(),
+        );
+        let meta = json!({
+            "status": "mismatch",
+            "endpoint": endpoint,
+            "contact": contacts,
+            "canonical": canonicals,
+            "expires": expires_raw,
+            "issues": issues,
+        });
+        (check, meta)
+    }
+}
+
+async fn check_security_txt(origin: &str) -> (CheckItem, Value) {
+    let expected_origin = origin.trim_end_matches('/');
+    let endpoint = format!("{expected_origin}/.well-known/security.txt");
+    let http = Client::builder()
+        .timeout(manifest_check_timeout())
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap_or_else(|_| Client::new());
+
+    match http.get(&endpoint).send().await {
+        Ok(resp) if resp.status() == reqwest::StatusCode::OK => match resp.text().await {
+            Ok(body) => verify_security_txt_payload(expected_origin, &body),
+            Err(_) => {
+                let check = CheckItem::warn(
+                    "security_txt",
+                    format!("Could not read text body from {endpoint}"),
+                    "Verify /.well-known/security.txt on your PocketVegas origin.".to_string(),
+                );
+                let meta = json!({
+                    "status": "unavailable",
+                    "endpoint": endpoint,
+                });
+                (check, meta)
+            }
+        },
+        Ok(resp) if resp.status().as_u16() == 404 => {
+            let check = CheckItem::warn(
+                "security_txt",
+                format!("RFC 9116 security.txt not published at {endpoint} (HTTP 404)"),
+                "Upgrade or deploy pv-api with RFC 9116 /.well-known/security.txt support to publish verified security contact metadata."
+                    .to_string(),
+            );
+            let meta = json!({
+                "status": "unavailable",
+                "endpoint": endpoint,
+                "httpStatus": 404,
+            });
+            (check, meta)
+        }
+        Ok(resp) => {
+            let code = resp.status().as_u16();
+            let check = CheckItem::warn(
+                "security_txt",
+                format!("RFC 9116 security.txt endpoint {endpoint} returned HTTP {code}"),
+                "Verify /.well-known/security.txt availability on your PocketVegas origin."
+                    .to_string(),
+            );
+            let meta = json!({
+                "status": "unavailable",
+                "endpoint": endpoint,
+                "httpStatus": code,
+            });
+            (check, meta)
+        }
+        Err(e) if e.is_timeout() => {
+            let check = CheckItem::warn(
+                "security_txt",
+                format!("RFC 9116 security.txt check timed out at {endpoint} (failed open)"),
+                "Check network latency or verify /.well-known/security.txt on your PocketVegas origin."
+                    .to_string(),
+            );
+            let meta = json!({
+                "status": "unavailable",
+                "endpoint": endpoint,
+            });
+            (check, meta)
+        }
+        Err(_) => {
+            let check = CheckItem::warn(
+                "security_txt",
+                format!("RFC 9116 security.txt unreachable at {endpoint} (failed open)"),
+                "Check connectivity or verify /.well-known/security.txt on your PocketVegas origin."
+                    .to_string(),
+            );
+            let meta = json!({
+                "status": "unavailable",
+                "endpoint": endpoint,
+            });
+            (check, meta)
+        }
+    }
+}
+
 pub async fn run_doctor(agent_file: &Path) -> Result<Value> {
     run_doctor_with_discovered(agent_file, &[]).await
 }
@@ -856,6 +1033,7 @@ pub async fn run_doctor_with_discovered(
     let mut a2a_discovery: Option<Value> = None;
     let mut mcp_resource_metadata: Option<Value> = None;
     let mut oauth_authorization_server: Option<Value> = None;
+    let mut security_txt: Option<Value> = None;
     let local_version = env!("CARGO_PKG_VERSION");
 
     if discovered.len() > 1 {
@@ -988,11 +1166,13 @@ pub async fn run_doctor_with_discovered(
             (a2a_check, a2a_meta),
             (mcp_check, mcp_meta),
             (oauth_check, oauth_meta),
+            (sec_check, sec_meta),
         ) = tokio::join!(
             check_manifest_version(&c.origin, local_version),
             check_a2a_discovery(&c.origin),
             check_mcp_resource_metadata(&c.origin),
             check_oauth_authorization_server(&c.origin),
+            check_security_txt(&c.origin),
         );
         checks.push(ver_check);
         update_check = Some(ver_meta);
@@ -1002,6 +1182,8 @@ pub async fn run_doctor_with_discovered(
         mcp_resource_metadata = Some(mcp_meta);
         checks.push(oauth_check);
         oauth_authorization_server = Some(oauth_meta);
+        checks.push(sec_check);
+        security_txt = Some(sec_meta);
 
         match agent_api(agent_file) {
             Ok(api) => {
@@ -1281,6 +1463,9 @@ pub async fn run_doctor_with_discovered(
     }
     if let Some(oauth_meta) = oauth_authorization_server {
         report.insert("oauthAuthorizationServer".into(), oauth_meta);
+    }
+    if let Some(sec_meta) = security_txt {
+        report.insert("securityTxt".into(), sec_meta);
     }
     report.insert(
         "checks".into(),
@@ -1665,6 +1850,235 @@ mod tests {
         assert!(!check.detail.contains('—'));
         let fix = check.fix.as_deref().unwrap();
         assert!(fix.contains("/.well-known/oauth-authorization-server"));
+        assert!(!fix.contains('—'));
+
+        assert_eq!(meta["status"], "unavailable");
+        assert!(meta.get("httpStatus").is_none());
+    }
+
+    #[tokio::test]
+    async fn security_txt_verifies_valid_200_without_credentials() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let origin = format!("http://{addr}");
+        let body = format!(
+            "# PocketVegas security policy\n\
+             Contact: {origin}/#security\n\
+             Expires: 2099-12-31T23:59:59Z\n\
+             Preferred-Languages: en\n\
+             Canonical: {origin}/.well-known/security.txt\n\
+             Policy: {origin}/#security\n"
+        );
+
+        let handle = tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let n = stream.read(&mut buf).await.unwrap_or(0);
+            let req_text = String::from_utf8_lossy(&buf[..n]).into_owned();
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(resp.as_bytes()).await;
+            let _ = stream.shutdown().await;
+            req_text
+        });
+
+        let (check, meta) = check_security_txt(&origin).await;
+        let raw_req = handle.await.unwrap();
+
+        assert!(raw_req.starts_with("GET /.well-known/security.txt HTTP/"));
+        let lower = raw_req.to_ascii_lowercase();
+        assert!(!lower.contains("authorization:"));
+        assert!(!lower.contains("cookie:"));
+
+        assert_eq!(check.name, "security_txt");
+        assert_eq!(check.status, "ok");
+        assert!(check.fix.is_none());
+        assert!(!check.detail.contains('—'));
+        assert!(
+            check
+                .detail
+                .contains(&format!("{origin}/.well-known/security.txt"))
+        );
+        assert!(check.detail.contains("2099-12-31T23:59:59Z"));
+
+        assert_eq!(meta["status"], "verified");
+        assert_eq!(meta["contact"], json!([format!("{origin}/#security")]));
+        assert_eq!(
+            meta["canonical"],
+            json!([format!("{origin}/.well-known/security.txt")])
+        );
+        assert_eq!(meta["expires"], "2099-12-31T23:59:59Z");
+
+        let report = json!({
+            "version": env!("CARGO_PKG_VERSION"),
+            "checks": [check.to_json()],
+            "securityTxt": meta,
+        });
+        let human = format_doctor_report(&report);
+        assert!(human.contains("[OK]   security_txt:"));
+        assert!(!human.contains('—'));
+    }
+
+    #[tokio::test]
+    async fn security_txt_warns_on_missing_contact() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let origin = format!("http://{addr}");
+        let body = format!(
+            "Expires: 2099-12-31T23:59:59Z\n\
+             Canonical: {origin}/.well-known/security.txt\n"
+        );
+        let handle = tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf).await;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(resp.as_bytes()).await;
+            let _ = stream.shutdown().await;
+        });
+
+        let (check, meta) = check_security_txt(&origin).await;
+        handle.await.unwrap();
+
+        assert_eq!(check.name, "security_txt");
+        assert_eq!(check.status, "warn");
+        assert!(check.detail.contains("missing Contact field"));
+        assert!(!check.detail.contains('—'));
+        let fix = check.fix.as_deref().unwrap();
+        assert!(fix.contains("/.well-known/security.txt"));
+        assert!(fix.contains("/#security"));
+        assert!(!fix.contains('—'));
+
+        assert_eq!(meta["status"], "mismatch");
+        assert_eq!(meta["issues"].as_array().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn security_txt_warns_on_drifted_canonical() {
+        let body = "Contact: https://other.example/#security\n\
+             Expires: 2099-12-31T23:59:59Z\n\
+             Canonical: https://other.example/.well-known/security.txt\n"
+            .to_string();
+        let (origin, handle) = spawn_one_shot_http_server("200 OK", body).await;
+
+        let (check, meta) = check_security_txt(&origin).await;
+        let _ = handle.await.unwrap();
+
+        assert_eq!(check.name, "security_txt");
+        assert_eq!(check.status, "warn");
+        assert!(check.detail.contains("Canonical does not match"));
+        assert!(!check.detail.contains('—'));
+        assert_eq!(meta["status"], "mismatch");
+        assert_eq!(meta["issues"].as_array().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn security_txt_warns_on_invalid_and_expired_expires() {
+        // 1. Invalid RFC 3339 Expires
+        let listener1 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr1 = listener1.local_addr().unwrap();
+        let origin1 = format!("http://{addr1}");
+        let body1 = format!(
+            "Contact: {origin1}/#security\n\
+             Expires: not-a-timestamp\n\
+             Canonical: {origin1}/.well-known/security.txt\n"
+        );
+        let h1 = tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let (mut stream, _) = listener1.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf).await;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body1}",
+                body1.len()
+            );
+            let _ = stream.write_all(resp.as_bytes()).await;
+            let _ = stream.shutdown().await;
+        });
+
+        let (check1, meta1) = check_security_txt(&origin1).await;
+        h1.await.unwrap();
+
+        assert_eq!(check1.name, "security_txt");
+        assert_eq!(check1.status, "warn");
+        assert!(check1.detail.contains("invalid RFC 3339 Expires timestamp"));
+        assert!(!check1.detail.contains('—'));
+        assert_eq!(meta1["status"], "mismatch");
+
+        // 2. Expired RFC 3339 Expires
+        let listener2 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr2 = listener2.local_addr().unwrap();
+        let origin2 = format!("http://{addr2}");
+        let body2 = format!(
+            "Contact: {origin2}/#security\n\
+             Expires: 2020-01-01T00:00:00Z\n\
+             Canonical: {origin2}/.well-known/security.txt\n"
+        );
+        let h2 = tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let (mut stream, _) = listener2.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf).await;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body2}",
+                body2.len()
+            );
+            let _ = stream.write_all(resp.as_bytes()).await;
+            let _ = stream.shutdown().await;
+        });
+
+        let (check2, meta2) = check_security_txt(&origin2).await;
+        h2.await.unwrap();
+
+        assert_eq!(check2.name, "security_txt");
+        assert_eq!(check2.status, "warn");
+        assert!(check2.detail.contains("is in the past"));
+        assert!(!check2.detail.contains('—'));
+        assert_eq!(meta2["status"], "mismatch");
+    }
+
+    #[tokio::test]
+    async fn security_txt_warns_gracefully_on_404() {
+        let (origin, handle) =
+            spawn_one_shot_http_server("404 Not Found", "not found".to_string()).await;
+
+        let (check, meta) = check_security_txt(&origin).await;
+        let _ = handle.await.unwrap();
+
+        assert_eq!(check.name, "security_txt");
+        assert_eq!(check.status, "warn");
+        assert!(check.detail.contains("404"));
+        assert!(!check.detail.contains('—'));
+        let fix = check.fix.as_deref().unwrap();
+        assert!(fix.contains("/.well-known/security.txt"));
+        assert!(!fix.contains('—'));
+
+        assert_eq!(meta["status"], "unavailable");
+        assert_eq!(meta["httpStatus"], 404);
+    }
+
+    #[tokio::test]
+    async fn security_txt_warns_gracefully_on_transport_error() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        drop(listener);
+        let origin = format!("http://{addr}");
+
+        let (check, meta) = check_security_txt(&origin).await;
+
+        assert_eq!(check.name, "security_txt");
+        assert_eq!(check.status, "warn");
+        assert!(check.detail.contains("unreachable"));
+        assert!(!check.detail.contains('—'));
+        let fix = check.fix.as_deref().unwrap();
+        assert!(fix.contains("/.well-known/security.txt"));
         assert!(!fix.contains('—'));
 
         assert_eq!(meta["status"], "unavailable");
