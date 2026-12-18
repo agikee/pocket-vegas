@@ -6381,3 +6381,253 @@ test('#agents/link surfaces scoped-credential & local/remote privacy boundary no
 
   assert.deepEqual(pageErrors, []);
 });
+
+test('#settings live-refreshes [data-trust-posture] on SSE agents and friends updates without losing focus or dirty inputs (issue #52)', async (t) => {
+  const stack = await startStack(t);
+  const browser = await launchBrowser(t);
+  const ctx = await browser.newContext({
+    viewport: { width: 1440, height: 900 },
+  });
+  const page = await ctx.newPage();
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+
+  await register(page, stack.origin, 'Morgan Lee');
+
+  const localId = '22222222-3333-4444-8555-666666666661';
+  const remoteId = '22222222-3333-4444-8555-666666666662';
+  const nowIso = new Date().toISOString();
+
+  let currentAgents: Record<string, unknown>[] = [
+    {
+      id: localId,
+      name: 'Morgan Codex',
+      host: 'codex',
+      state: 'linked',
+      revision: 2,
+      scopes: ['friends', 'requests', 'receipts'],
+      accessFields: [],
+      verifiedAt: nowIso,
+      isolationVerified: true,
+      sourceReady: true,
+    },
+    {
+      id: remoteId,
+      name: 'Claude Web',
+      host: 'remote-mcp',
+      state: 'linked',
+      revision: 2,
+      scopes: ['friends', 'requests', 'receipts'],
+      accessFields: [],
+      verifiedAt: nowIso,
+    },
+  ];
+  let currentIncomingAgentId: string | null = localId;
+  let currentFriends: Record<string, unknown>[] = [
+    {
+      id: 'fr-live-1',
+      state: 'accepted',
+      direction: 'sent',
+      revision: 1,
+      peer: { name: 'Maya Chen', handle: 'maya' },
+      outgoing: { invite: true, revision: 1 },
+      incoming: { invite: true, revision: 1 },
+    },
+    {
+      id: 'fr-live-2',
+      state: 'accepted',
+      direction: 'received',
+      revision: 1,
+      peer: { name: 'Sam Patel', handle: 'sam' },
+      outgoing: { invite: false, revision: 1 },
+      incoming: { invite: true, revision: 1 },
+    },
+  ];
+
+  await page.route('**/api/v1/agents', (route) => {
+    if (route.request().method() !== 'GET') return route.continue();
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify(currentAgents),
+    });
+  });
+
+  await page.route('**/api/v1/friends', (route) => {
+    if (route.request().method() !== 'GET') return route.continue();
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify(currentFriends),
+    });
+  });
+
+  await page.route('**/api/v1/me', async (route) => {
+    if (route.request().method() !== 'GET') return route.continue();
+    const upstream = await route.fetch();
+    const data = (await upstream.json()) as Record<string, unknown>;
+    data.incomingAgentId = currentIncomingAgentId;
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify(data),
+    });
+  });
+
+  let pendingSseRoute: import('playwright').Route | null = null;
+  let resolveNextSseRoute: ((route: import('playwright').Route) => void) | null = null;
+  await page.route('**/api/v1/events', (route) => {
+    if (resolveNextSseRoute) {
+      const resolve = resolveNextSseRoute;
+      resolveNextSseRoute = null;
+      resolve(route);
+    } else {
+      pendingSseRoute = route;
+    }
+  });
+
+  const emitSse = async (kind: 'agents' | 'friends') => {
+    const route =
+      pendingSseRoute ??
+      (await new Promise<import('playwright').Route>((resolve) => {
+        resolveNextSseRoute = resolve;
+      }));
+    pendingSseRoute = null;
+    await route.fulfill({
+      status: 200,
+      contentType: 'text/event-stream',
+      headers: { 'cache-control': 'no-cache' },
+      body: `retry: 50\nevent: change\ndata: ${JSON.stringify({ kind })}\n\n`,
+    });
+  };
+
+  const abortPendingSse = async () => {
+    const route = pendingSseRoute;
+    pendingSseRoute = null;
+    if (route) {
+      await route.abort().catch(() => {});
+    }
+  };
+
+  t.after(abortPendingSse);
+
+  await page.locator('nav a[href="#settings"]').click();
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.getByRole('heading', { name: 'Settings', exact: true }).waitFor({ timeout: 10000 });
+  const posture = page.locator('[data-trust-posture]');
+  await posture.waitFor({ state: 'visible', timeout: 10000 });
+
+  const initialText = (await posture.textContent()) ?? '';
+  assert.match(initialText, /2 verified/);
+  assert.match(initialText, /1 local, 1 remote/);
+  assert.match(initialText, /Morgan Codex/);
+  assert.match(initialText, /1 of 2 allowed/);
+
+  // Dirty two #settings forms and stamp the form element so we can prove zero full-page re-render.
+  await page.locator('details.handle-editor summary').click();
+  const handleInput = page.locator('form[data-op="change-handle"] input[name="handle"]');
+  await handleInput.fill('unsaved_morgan');
+  const defaultInviteCheck = page.locator('form[data-op="default-rules"] input[name="defaultInvite"]');
+  const wasChecked = await defaultInviteCheck.isChecked();
+  await defaultInviteCheck.click();
+  assert.equal(await defaultInviteCheck.isChecked(), !wasChecked);
+
+  await page.evaluate(() => {
+    const form = document.querySelector('form[data-op="change-handle"]') as (HTMLFormElement & { __pvStable?: boolean }) | null;
+    if (form) form.__pvStable = true;
+  });
+
+  // Part 1: Focus a link inside [data-trust-posture] (Verified agents -> Manage agents) and emit SSE `agents` revocation.
+  await posture.locator('.trust-posture-item').nth(0).locator('a[href="#agents"]').focus();
+  assert.equal(
+    await page.evaluate(() => (document.activeElement as HTMLAnchorElement | null)?.getAttribute('href')),
+    '#agents',
+  );
+
+  currentAgents = [];
+  currentIncomingAgentId = null;
+  await emitSse('agents');
+
+  await page.waitForFunction(
+    () => {
+      const text = document.querySelector('[data-trust-posture]')?.textContent ?? '';
+      return text.includes('None linked') && text.includes('Not configured');
+    },
+    { timeout: 10000 },
+  );
+
+  // Focus stayed in item 0 of [data-trust-posture] (updated to #agents/link), dirty forms & DOM node preserved.
+  const afterAgents = await page.evaluate(() => {
+    const active = document.activeElement as HTMLElement | null;
+    const form = document.querySelector('form[data-op="change-handle"]') as (HTMLFormElement & { __pvStable?: boolean }) | null;
+    const input = form?.querySelector<HTMLInputElement>('input[name="handle"]');
+    const rulesForm = document.querySelector<HTMLFormElement>('form[data-op="default-rules"]');
+    return {
+      activeInsidePosture: Boolean(active && document.querySelector('[data-trust-posture]')?.contains(active)),
+      activeHref: active instanceof HTMLAnchorElement ? active.getAttribute('href') : null,
+      formStable: Boolean(form?.__pvStable),
+      handleEdited: form?.dataset.edited ?? '',
+      rulesEdited: rulesForm?.dataset.edited ?? '',
+      handleValue: input?.value ?? '',
+    };
+  });
+  assert.deepEqual(afterAgents, {
+    activeInsidePosture: true,
+    activeHref: '#agents/link',
+    formStable: true,
+    handleEdited: 'true',
+    rulesEdited: 'true',
+    handleValue: 'unsaved_morgan',
+  });
+  assert.equal(await defaultInviteCheck.isChecked(), !wasChecked);
+
+  // Part 2: Focus inside the dirty handle input with a specific caret and emit SSE `friends` update.
+  await page.evaluate(() => {
+    const input = document.querySelector<HTMLInputElement>('form[data-op="change-handle"] input[name="handle"]');
+    input?.focus();
+    input?.setSelectionRange(7, 7);
+  });
+
+  currentFriends = [
+    ...currentFriends,
+    {
+      id: 'fr-live-3',
+      state: 'accepted',
+      direction: 'received',
+      revision: 1,
+      peer: { name: 'Alex Rivera', handle: 'alex' },
+      outgoing: { invite: true, revision: 1 },
+      incoming: { invite: true, revision: 1 },
+    },
+  ];
+  await emitSse('friends');
+
+  await page.waitForFunction(
+    () => (document.querySelector('[data-trust-posture]')?.textContent ?? '').includes('2 of 3 allowed'),
+    { timeout: 10000 },
+  );
+
+  const afterFriends = await page.evaluate(() => {
+    const active = document.activeElement as HTMLInputElement | null;
+    const form = document.querySelector('form[data-op="change-handle"]') as (HTMLFormElement & { __pvStable?: boolean }) | null;
+    return {
+      activeName: active?.name ?? '',
+      activeValue: active?.value ?? '',
+      selStart: active?.selectionStart ?? -1,
+      selEnd: active?.selectionEnd ?? -1,
+      formStable: Boolean(form?.__pvStable),
+    };
+  });
+  assert.deepEqual(afterFriends, {
+    activeName: 'handle',
+    activeValue: 'unsaved_morgan',
+    selStart: 7,
+    selEnd: 7,
+    formStable: true,
+  });
+  assert.equal(await defaultInviteCheck.isChecked(), !wasChecked);
+
+  await abortPendingSse();
+  await ctx.close();
+  assert.deepEqual(pageErrors, []);
+});

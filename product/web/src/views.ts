@@ -1498,7 +1498,7 @@ export function agentsPage(
   );
 }
 
-function trustPosturePanel(s: SignedInState): string {
+export function trustPosturePanel(s: SignedInState): string {
   const me = s.me;
   const verified = s.agents.filter((a) => a.state === 'linked' && Boolean(a.verifiedAt));
   const localCount = verified.filter((a) => !hosted(a.host)).length;
@@ -1606,7 +1606,7 @@ function trustPosturePanel(s: SignedInState): string {
     '</dd></div>';
 
   return (
-    '<section class="trust-posture" aria-labelledby="trust-posture-title">' +
+    '<section class="trust-posture" data-trust-posture aria-labelledby="trust-posture-title">' +
     '<div class="trust-posture-head"><div>' +
     '<h2 class="panel-title" id="trust-posture-title">A2A trust posture</h2>' +
     '<p class="note">Live summary of which agents, friends, and processors can act for you.</p>' +

@@ -49,6 +49,7 @@ import {
   friendDetail,
   agentsPage,
   settings,
+  trustPosturePanel,
   permissions,
   personMatch,
   profileKeyPattern,
@@ -2924,11 +2925,56 @@ async function refreshAgentReceipt(): Promise<void> {
   }
 }
 
+function canQuietlyPatchIgnoringForms(): boolean {
+  return Boolean(
+    state.me &&
+      !document.hidden &&
+      !document.querySelector('dialog[open]') &&
+      !$('main').hasAttribute('aria-busy'),
+  );
+}
+
 function canQuietlyPatch(): boolean {
-  if (!state.me || document.hidden || document.querySelector('dialog[open]') || $('main').hasAttribute('aria-busy')) {
-    return false;
+  return canQuietlyPatchIgnoringForms() && !document.querySelector('form[data-edited="true"]');
+}
+
+function patchTrustPosture(signed: SignedInState): boolean {
+  const cur = $('main').querySelector<HTMLElement>('[data-trust-posture]');
+  if (!cur) return false;
+  const fresh = document.createElement('template');
+  fresh.innerHTML = trustPosturePanel(signed);
+  const next = fresh.content.querySelector<HTMLElement>('[data-trust-posture]');
+  if (!next || cur.isEqualNode(next)) return false;
+
+  const focused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  const wasInside = Boolean(focused && cur.contains(focused));
+  const focusedConsent = Boolean(wasInside && focused?.hasAttribute('data-focus-consent'));
+  const focusedLink = wasInside ? focused?.closest<HTMLAnchorElement>('a[href]') ?? null : null;
+  const focusedItem = wasInside ? focused?.closest<HTMLElement>('.trust-posture-item') ?? null : null;
+  const itemIndex = focusedItem
+    ? Array.from(cur.querySelectorAll<HTMLElement>('.trust-posture-item')).indexOf(focusedItem)
+    : -1;
+
+  cur.replaceWith(next);
+
+  if (wasInside) {
+    let target: HTMLElement | null = null;
+    if (focusedConsent) {
+      target = next.querySelector<HTMLElement>('[data-focus-consent]');
+    } else if (itemIndex >= 0) {
+      const nextItem = next.querySelectorAll<HTMLElement>('.trust-posture-item')[itemIndex];
+      target = nextItem?.querySelector<HTMLElement>('a[href], button') ?? null;
+    } else if (focusedLink) {
+      target =
+        Array.from(next.querySelectorAll<HTMLAnchorElement>('a[href]')).find(
+          (a) => a.hash === focusedLink.hash,
+        ) ?? null;
+    }
+    (target ?? next.querySelector<HTMLElement>('a[href], button') ?? $('main').querySelector<HTMLElement>('h1'))?.focus({
+      preventScroll: true,
+    });
   }
-  return !document.querySelector('form[data-edited="true"]');
+  return true;
 }
 
 function preserveChecklistOpen(currentRoot: Element, freshRoot: Element): void {
@@ -3064,7 +3110,7 @@ async function refreshFriendship(): Promise<boolean | undefined> {
   const [rawView, id] = route();
   const view = rawView || 'desk';
   if (
-    !['friends', 'friend', 'desk'].includes(view) ||
+    !['friends', 'friend', 'desk', 'settings'].includes(view) ||
     !state.me ||
     polling ||
     document.hidden ||
@@ -3154,6 +3200,8 @@ async function refreshFriendship(): Promise<boolean | undefined> {
             : null;
         (control ?? $('main').querySelector<HTMLElement>('h1'))?.focus({ preventScroll: true });
       }
+    } else if (view === 'settings') {
+      patchTrustPosture(signed);
     } else {
       const current = friends.find((f) => f.id === id && f.state === 'accepted');
       if (!current) {
@@ -3185,17 +3233,31 @@ async function refreshFriendship(): Promise<boolean | undefined> {
 async function refreshAgentsLive(): Promise<boolean | undefined> {
   const [rawView, id] = route();
   const view = rawView || 'desk';
-  if (polling || !canQuietlyPatch()) return;
+  const settingsView = view === 'settings' && !id;
+  if (polling || (settingsView ? !canQuietlyPatchIgnoringForms() : !canQuietlyPatch())) return;
   const stamp = generation;
   polling = true;
   try {
-    const agents = await api<Agent[]>('/agents');
-    if (stamp !== generation || !canQuietlyPatch()) return;
-    if (JSON.stringify(agents) === JSON.stringify(state.agents)) return false;
+    const [agents, me] = settingsView
+      ? await Promise.all([api<Agent[]>('/agents'), api<Owner>('/me')])
+      : [await api<Agent[]>('/agents'), null];
+    if (
+      stamp !== generation ||
+      (location.hash.slice(1).split('/')[0] || 'desk') !== view ||
+      (settingsView ? !canQuietlyPatchIgnoringForms() : !canQuietlyPatch())
+    ) {
+      return;
+    }
+    if (
+      JSON.stringify(agents) === JSON.stringify(state.agents) &&
+      (!me || JSON.stringify(me) === JSON.stringify(state.me))
+    ) {
+      return false;
+    }
     const newlyVerified = agents.find(
       (a) => a.verifiedAt && !state.agents?.some((old) => old.id === a.id && old.verifiedAt),
     );
-    state = { ...state, agents };
+    state = me ? { ...state, agents, me } : { ...state, agents };
     const signed = asSignedIn(state);
     if (!signed) return;
     if (view === 'agent' && id) {
@@ -3223,6 +3285,8 @@ async function refreshAgentsLive(): Promise<boolean | undefined> {
       const reverse = document.querySelector<HTMLElement>('[data-reverse-grant]');
       const freshRev = template.content.querySelector<HTMLElement>('[data-reverse-grant]');
       if (reverse && freshRev) reverse.replaceWith(freshRev);
+    } else if (settingsView) {
+      patchTrustPosture(signed);
     }
     if (newlyVerified) {
       announce('Connection verified for ' + newlyVerified.name + '.');
@@ -3415,6 +3479,11 @@ function refreshVisibleView(): Promise<boolean | undefined> {
   const view = rawView || 'desk';
   if (['friends', 'friend'].includes(view)) return refreshFriendship();
   if (['agents', 'agent'].includes(view)) return refreshAgentsLive();
+  if (view === 'settings') {
+    return refreshAgentsLive().then((a) =>
+      refreshFriendship().then((f) => (a || f ? true : a === false && f === false ? false : undefined)),
+    );
+  }
   if (pilot()) return refreshFriendship();
   return refreshRequests();
 }
