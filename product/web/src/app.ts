@@ -3179,6 +3179,37 @@ function patchDeskSection(current: HTMLElement, next: HTMLElement): void {
   }
 }
 
+function patchFriendReverseGrant(current: HTMLElement, next: HTMLElement): void {
+  if (current.isEqualNode(next)) return;
+  const focused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  const wasInside = Boolean(focused && current.contains(focused));
+  const focusedCopySetupBtn = wasInside
+    ? (focused?.closest<HTMLButtonElement>('button[data-copy-setup]') ?? null)
+    : null;
+  const copySetupId = focusedCopySetupBtn?.dataset.copySetup ?? null;
+  const focusedId = wasInside && focused?.id ? focused.id : null;
+
+  current.replaceWith(next);
+
+  if (wasInside) {
+    let target: HTMLElement | null = null;
+    if (copySetupId) {
+      target =
+        Array.from(next.querySelectorAll<HTMLButtonElement>('button[data-copy-setup]')).find(
+          (btn) => btn.dataset.copySetup === copySetupId,
+        ) ?? null;
+    } else if (focusedId) {
+      target = next.querySelector<HTMLElement>('#' + CSS.escape(focusedId));
+    } else if (focused) {
+      target =
+        Array.from(next.querySelectorAll<HTMLElement>('button, a[href], [tabindex]')).find((el) =>
+          el.isEqualNode(focused),
+        ) ?? null;
+    }
+    (target ?? $('main').querySelector<HTMLElement>('h1'))?.focus({ preventScroll: true });
+  }
+}
+
 async function refreshFriendship(): Promise<boolean | undefined> {
   const [rawView, id] = route();
   const view = rawView || 'desk';
@@ -3199,6 +3230,7 @@ async function refreshFriendship(): Promise<boolean | undefined> {
     if (
       stamp !== generation ||
       (location.hash.slice(1).split('/')[0] || 'desk') !== view ||
+      (view === 'friend' && route()[1] !== id) ||
       document.querySelector('dialog[open]')
     ) {
       return;
@@ -3278,9 +3310,9 @@ async function refreshFriendship(): Promise<boolean | undefined> {
         return true;
       }
       fresh.innerHTML = friendDetail(signed, id);
-      const reverse = document.querySelector<HTMLElement>('[data-reverse-grant]');
+      const reverse = $('main').querySelector<HTMLElement>('[data-reverse-grant]');
       const freshRev = fresh.content.querySelector<HTMLElement>('[data-reverse-grant]');
-      if (reverse && freshRev) reverse.replaceWith(freshRev);
+      if (reverse && freshRev) patchFriendReverseGrant(reverse, freshRev);
       const form = document.querySelector<HTMLFormElement>('[data-op="grant"]');
       if (form && !form.dataset.edited) {
         const inv = formInput(form, 'invite');
@@ -3436,9 +3468,10 @@ async function refreshAgentsLive(): Promise<boolean | undefined> {
   const settingsView = view === 'settings' && !id;
   const agentsListView = view === 'agents' && !id;
   const agentDetailView = view === 'agent' && Boolean(id);
+  const friendDetailView = view === 'friend' && Boolean(id);
   if (
     polling ||
-    (settingsView || agentsListView || agentDetailView
+    (settingsView || agentsListView || agentDetailView || friendDetailView
       ? !canQuietlyPatchIgnoringForms()
       : !canQuietlyPatch())
   ) {
@@ -3454,8 +3487,8 @@ async function refreshAgentsLive(): Promise<boolean | undefined> {
     if (
       stamp !== generation ||
       (location.hash.slice(1).split('/')[0] || 'desk') !== view ||
-      (agentDetailView && route()[1] !== id) ||
-      (settingsView || agentsListView || agentDetailView
+      ((agentDetailView || friendDetailView) && route()[1] !== id) ||
+      (settingsView || agentsListView || agentDetailView || friendDetailView
         ? !canQuietlyPatchIgnoringForms()
         : !canQuietlyPatch())
     ) {
@@ -3507,12 +3540,12 @@ async function refreshAgentsLive(): Promise<boolean | undefined> {
         patchDeskSection(curPair, nextPair);
         ensureCountdownTimer();
       }
-    } else if (view === 'friend' && id) {
+    } else if (friendDetailView && id) {
       const template = document.createElement('template');
       template.innerHTML = friendDetail(signed, id);
-      const reverse = document.querySelector<HTMLElement>('[data-reverse-grant]');
+      const reverse = $('main').querySelector<HTMLElement>('[data-reverse-grant]');
       const freshRev = template.content.querySelector<HTMLElement>('[data-reverse-grant]');
-      if (reverse && freshRev) reverse.replaceWith(freshRev);
+      if (reverse && freshRev) patchFriendReverseGrant(reverse, freshRev);
     } else if (settingsView) {
       patchTrustPosture(signed);
     }

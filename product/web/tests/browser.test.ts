@@ -7602,3 +7602,263 @@ test('#desk preserves keyboard focus across live SSE friends and agents refreshe
   await ctx.close();
   assert.deepEqual(pageErrors, []);
 });
+
+test('#friend/:id live-refreshes reverse-grant and prompt starter across SSE updates while preserving dirty forms and focus', async (t) => {
+  const stack = await startStack(t);
+  const browser = await launchBrowser(t);
+  const ctx = await browser.newContext({
+    viewport: { width: 1280, height: 900 },
+  });
+  const page = await ctx.newPage();
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+
+  await register(page, stack.origin, 'Quinn Harper');
+
+  const nowIso = new Date().toISOString();
+  const friendAlpha = {
+    id: '66666666-7777-4888-8999-aaaaaaaaaa01',
+    state: 'accepted',
+    direction: 'sent',
+    peer: { name: 'Alex Rivera', handle: 'alex' },
+    outgoing: { invite: true, revision: 1 },
+    incoming: { invite: true, revision: 1 },
+    canRouteMeeting: false,
+  };
+  const friendOther = {
+    id: '66666666-7777-4888-8999-aaaaaaaaaa02',
+    state: 'pending',
+    direction: 'received',
+    peer: { name: 'Blair Chen', handle: 'blair' },
+    outgoing: { invite: true, revision: 1 },
+    incoming: { invite: true, revision: 1 },
+    canRouteMeeting: false,
+  };
+  const remoteAgent = {
+    id: '66666666-7777-4888-8999-aaaaaaaaaa11',
+    name: 'Quinn Remote',
+    host: 'remote-mcp',
+    state: 'linked',
+    revision: 1,
+    scopes: ['friends', 'requests', 'receipts'],
+    accessFields: [],
+    verifiedAt: nowIso,
+    isolationVerified: true,
+    sourceReady: true,
+  };
+  const localAgent = {
+    id: '66666666-7777-4888-8999-aaaaaaaaaa12',
+    name: 'Quinn Codex',
+    host: 'codex',
+    state: 'linked',
+    revision: 1,
+    scopes: ['friends', 'requests', 'receipts'],
+    accessFields: [],
+    verifiedAt: nowIso,
+    isolationVerified: true,
+    sourceReady: true,
+  };
+
+  let currentFriends: Record<string, unknown>[] = [friendAlpha];
+  let currentAgents: Record<string, unknown>[] = [remoteAgent];
+
+  await page.route('**/api/v1/friends', (route) => {
+    if (route.request().method() !== 'GET') return route.continue();
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify(currentFriends),
+    });
+  });
+
+  await page.route(`**/api/v1/friends/${friendAlpha.id}/profile`, (route) => {
+    if (route.request().method() !== 'GET') return route.continue();
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        revision: 1,
+        fields: ['food', 'location'],
+        dailyLimit: 12,
+        inheritsDefault: true,
+      }),
+    });
+  });
+
+  await page.route('**/api/v1/agents', (route) => {
+    if (route.request().method() !== 'GET') return route.continue();
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify(currentAgents),
+    });
+  });
+
+  let pendingSseRoute: import('playwright').Route | null = null;
+  let resolveNextSseRoute: ((route: import('playwright').Route) => void) | null = null;
+  await page.route('**/api/v1/events', (route) => {
+    if (resolveNextSseRoute) {
+      const resolve = resolveNextSseRoute;
+      resolveNextSseRoute = null;
+      resolve(route);
+    } else {
+      pendingSseRoute = route;
+    }
+  });
+
+  const emitSse = async (kind: 'friends' | 'agents') => {
+    const route =
+      pendingSseRoute ??
+      (await new Promise<import('playwright').Route>((resolve) => {
+        resolveNextSseRoute = resolve;
+      }));
+    pendingSseRoute = null;
+    await route.fulfill({
+      status: 200,
+      contentType: 'text/event-stream',
+      headers: { 'cache-control': 'no-cache' },
+      body: `retry: 50\nevent: change\ndata: ${JSON.stringify({ kind })}\n\n`,
+    });
+  };
+
+  const abortPendingSse = async () => {
+    const route = pendingSseRoute;
+    pendingSseRoute = null;
+    if (route) {
+      await route.abort().catch(() => {});
+    }
+  };
+
+  t.after(abortPendingSse);
+
+  await page.goto(`${stack.origin}/#friend/${friendAlpha.id}`, { waitUntil: 'domcontentloaded' });
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.locator('[data-reverse-grant] button[data-copy-setup="friend-start-prompt"]').waitFor({ timeout: 10000 });
+  await page.locator('form[data-op="friend-profile"] input[name="dailyLimit"]').waitFor({ timeout: 10000 });
+
+  // Dirty both form[data-op="grant"] and form[data-op="friend-profile"].
+  await page.locator('form[data-op="grant"] input[name="invite"]').uncheck();
+  await page.locator('form[data-op="friend-profile"] input[name="dailyLimit"]').fill('42');
+
+  const bothFormsDirty = await page.evaluate(() => ({
+    grantEdited: document.querySelector<HTMLFormElement>('form[data-op="grant"]')?.dataset.edited,
+    profileEdited: document.querySelector<HTMLFormElement>('form[data-op="friend-profile"]')?.dataset.edited,
+  }));
+  assert.deepEqual(bothFormsDirty, { grantEdited: 'true', profileEdited: 'true' });
+
+  // 1. Focus Copy prompt; SSE agents adds localAgent -> prompt starter switches from remoteAgent to localAgent,
+  // dirty forms stay untouched, and focus stays on Copy prompt.
+  await page.locator('[data-reverse-grant] button[data-copy-setup="friend-start-prompt"]').focus();
+  currentAgents = [remoteAgent, localAgent];
+  await emitSse('agents');
+
+  await page.waitForFunction(
+    () =>
+      document
+        .querySelector('[data-reverse-grant] .friend-prompt-note')
+        ?.textContent?.includes('Ask Quinn Codex in chat') ?? false,
+    { timeout: 10000 },
+  );
+  const afterAgentsUpdate = await page.evaluate(() => {
+    const active = document.activeElement;
+    const grantInvite = document.querySelector<HTMLInputElement>('form[data-op="grant"] input[name="invite"]');
+    const dailyLimit = document.querySelector<HTMLInputElement>(
+      'form[data-op="friend-profile"] input[name="dailyLimit"]',
+    );
+    return {
+      stayedOnCopyBtn:
+        active instanceof HTMLButtonElement && active.dataset.copySetup === 'friend-start-prompt',
+      grantInviteChecked: grantInvite?.checked,
+      dailyLimitValue: dailyLimit?.value,
+    };
+  });
+  assert.deepEqual(afterAgentsUpdate, {
+    stayedOnCopyBtn: true,
+    grantInviteChecked: false,
+    dailyLimitValue: '42',
+  });
+
+  // 2. No-op DOM replacement skip: an unrelated friend is added via SSE friends;
+  // [data-reverse-grant] is unchanged and its DOM node must not be replaced.
+  await page.evaluate(() => {
+    const el = document.querySelector('[data-reverse-grant]') as (HTMLElement & { __pvKeep?: string }) | null;
+    if (el) el.__pvKeep = 'preserved';
+  });
+  currentFriends = [friendAlpha, friendOther];
+  await emitSse('friends');
+  await page.waitForFunction(
+    () => document.querySelector('[data-nav-count="friends"]')?.textContent?.trim() === '1',
+    { timeout: 10000 },
+  );
+  const noopPreserved = await page.evaluate(() => {
+    const el = document.querySelector('[data-reverse-grant]') as (HTMLElement & { __pvKeep?: string }) | null;
+    return el?.__pvKeep === 'preserved';
+  });
+  assert.equal(noopPreserved, true, 'expected identical [data-reverse-grant] DOM node to be kept on no-op refresh');
+
+  // 3. SSE friends updates canRouteMeeting -> prompt starter switches to local dinner meeting prompt,
+  // dirty forms stay untouched, and focus stays on Copy prompt.
+  currentFriends = [{ ...friendAlpha, canRouteMeeting: true }, friendOther];
+  await emitSse('friends');
+
+  await page.waitForFunction(
+    () =>
+      document
+        .querySelector('#friend-start-prompt')
+        ?.textContent?.includes('Find a time for dinner with @alex tomorrow.') ?? false,
+    { timeout: 10000 },
+  );
+  const afterFriendsPromptUpdate = await page.evaluate(() => {
+    const active = document.activeElement;
+    const grantInvite = document.querySelector<HTMLInputElement>('form[data-op="grant"] input[name="invite"]');
+    const dailyLimit = document.querySelector<HTMLInputElement>(
+      'form[data-op="friend-profile"] input[name="dailyLimit"]',
+    );
+    return {
+      stayedOnCopyBtn:
+        active instanceof HTMLButtonElement && active.dataset.copySetup === 'friend-start-prompt',
+      grantInviteChecked: grantInvite?.checked,
+      dailyLimitValue: dailyLimit?.value,
+    };
+  });
+  assert.deepEqual(afterFriendsPromptUpdate, {
+    stayedOnCopyBtn: true,
+    grantInviteChecked: false,
+    dailyLimitValue: '42',
+  });
+
+  // 4. SSE friends revokes incoming.invite -> prompt starter disappears, dirty forms stay untouched,
+  // and keyboard focus falls back cleanly to main h1.
+  currentFriends = [
+    { ...friendAlpha, incoming: { invite: false, revision: 2 }, canRouteMeeting: true },
+    friendOther,
+  ];
+  await emitSse('friends');
+
+  await page.waitForFunction(
+    () => !document.querySelector('[data-reverse-grant] button[data-copy-setup="friend-start-prompt"]'),
+    { timeout: 10000 },
+  );
+  const afterPromptRemoved = await page.evaluate(() => {
+    const grantInvite = document.querySelector<HTMLInputElement>('form[data-op="grant"] input[name="invite"]');
+    const dailyLimit = document.querySelector<HTMLInputElement>(
+      'form[data-op="friend-profile"] input[name="dailyLimit"]',
+    );
+    return {
+      accessText: document.querySelector('[data-reverse-grant] .access')?.textContent?.trim(),
+      focusOnH1: document.activeElement === document.querySelector('main h1'),
+      grantInviteChecked: grantInvite?.checked,
+      dailyLimitValue: dailyLimit?.value,
+    };
+  });
+  assert.deepEqual(afterPromptRemoved, {
+    accessText: 'Off',
+    focusOnH1: true,
+    grantInviteChecked: false,
+    dailyLimitValue: '42',
+  });
+
+  await abortPendingSse();
+  await ctx.close();
+  assert.deepEqual(pageErrors, []);
+});
