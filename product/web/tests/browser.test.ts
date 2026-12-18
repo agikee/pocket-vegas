@@ -6737,3 +6737,241 @@ test('#agent/:id live-reconciles when the viewed agent is revoked externally via
   await ctx.close();
   assert.deepEqual(pageErrors, []);
 });
+
+test('#agents live-refreshes Incoming requests selector on SSE agents verification and revocation while respecting dirty edits', async (t) => {
+  const stack = await startStack(t);
+  const browser = await launchBrowser(t);
+  const ctx = await browser.newContext({
+    viewport: { width: 1280, height: 900 },
+  });
+  const page = await ctx.newPage();
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+
+  await register(page, stack.origin, 'Taylor Chen');
+
+  const nowIso = new Date().toISOString();
+  const agentA = {
+    id: '33333333-4444-4555-8666-777777777771',
+    name: 'Taylor Codex',
+    host: 'codex',
+    state: 'linked',
+    revision: 2,
+    scopes: ['friends', 'requests', 'receipts'],
+    accessFields: [],
+    verifiedAt: nowIso,
+    isolationVerified: true,
+    sourceReady: true,
+  };
+  const agentB = {
+    id: '33333333-4444-4555-8666-777777777772',
+    name: 'Taylor Remote',
+    host: 'remote-mcp',
+    state: 'linked',
+    revision: 2,
+    scopes: ['friends', 'requests', 'receipts'],
+    accessFields: [],
+    verifiedAt: nowIso,
+    isolationVerified: true,
+    sourceReady: true,
+  };
+  const agentC = {
+    id: '33333333-4444-4555-8666-777777777773',
+    name: 'Taylor Claude',
+    host: 'claude-code',
+    state: 'linked',
+    revision: 2,
+    scopes: ['friends', 'requests', 'receipts'],
+    accessFields: [],
+    verifiedAt: nowIso,
+    isolationVerified: true,
+    sourceReady: true,
+  };
+
+  let currentAgents: Record<string, unknown>[] = [];
+  let currentIncomingAgentId: string | null = null;
+
+  await page.route('**/api/v1/agents', (route) => {
+    if (route.request().method() !== 'GET') return route.continue();
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify(currentAgents),
+    });
+  });
+
+  await page.route('**/api/v1/me', async (route) => {
+    if (route.request().method() !== 'GET') return route.continue();
+    const upstream = await route.fetch();
+    const data = (await upstream.json()) as Record<string, unknown>;
+    data.incomingAgentId = currentIncomingAgentId;
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify(data),
+    });
+  });
+
+  await page.route('**/api/v1/me/incoming-agent', async (route) => {
+    if (route.request().method() !== 'PUT') return route.continue();
+    const body = JSON.parse(route.request().postData() ?? '{}') as { agentId?: string | null };
+    currentIncomingAgentId = body.agentId ?? null;
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ incomingAgentId: currentIncomingAgentId }),
+    });
+  });
+
+  let pendingSseRoute: import('playwright').Route | null = null;
+  let resolveNextSseRoute: ((route: import('playwright').Route) => void) | null = null;
+  await page.route('**/api/v1/events', (route) => {
+    if (resolveNextSseRoute) {
+      const resolve = resolveNextSseRoute;
+      resolveNextSseRoute = null;
+      resolve(route);
+    } else {
+      pendingSseRoute = route;
+    }
+  });
+
+  const emitSse = async (kind: 'agents') => {
+    const route =
+      pendingSseRoute ??
+      (await new Promise<import('playwright').Route>((resolve) => {
+        resolveNextSseRoute = resolve;
+      }));
+    pendingSseRoute = null;
+    await route.fulfill({
+      status: 200,
+      contentType: 'text/event-stream',
+      headers: { 'cache-control': 'no-cache' },
+      body: `retry: 50\nevent: change\ndata: ${JSON.stringify({ kind })}\n\n`,
+    });
+  };
+
+  const abortPendingSse = async () => {
+    const route = pendingSseRoute;
+    pendingSseRoute = null;
+    if (route) {
+      await route.abort().catch(() => {});
+    }
+  };
+
+  t.after(abortPendingSse);
+
+  // Start on #agents with zero linked agents -> empty Incoming requests guidance.
+  await page.goto(`${stack.origin}/#agents`, { waitUntil: 'domcontentloaded' });
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.getByRole('heading', { name: 'Agents', exact: true }).waitFor({ timeout: 10000 });
+  assert.equal(await page.locator('aside.side form[data-op="incoming-agent"]').count(), 0);
+  assert.match(
+    (await page.locator('aside.side').textContent()) ?? '',
+    /Link a local or remote MCP agent/,
+  );
+
+  // 1. External SSE verification of agentA (server auto-selects it as incomingAgentId).
+  currentAgents = [agentA];
+  currentIncomingAgentId = agentA.id;
+  await emitSse('agents');
+
+  const select = page.locator('aside.side form[data-op="incoming-agent"] select[name="agent"]');
+  await select.waitFor({ state: 'visible', timeout: 10000 });
+  assert.equal(await select.inputValue(), agentA.id);
+  assert.deepEqual(
+    await select.locator('option').evaluateAll((opts) => opts.map((o) => (o as HTMLOptionElement).value)),
+    ['', agentA.id],
+  );
+  assert.match(
+    (await page.locator(`[data-agent-row="${agentA.id}"]`).textContent()) ?? '',
+    /Receiving requests/,
+  );
+  assert.equal(await page.locator('aside.side [data-agents-boundary-note]').count(), 1);
+
+  // 2. Focus clean select, then verify agentB externally -> option added & keyboard focus preserved.
+  await select.focus();
+  currentAgents = [agentA, agentB];
+  await emitSse('agents');
+
+  await page
+    .locator(`aside.side form[data-op="incoming-agent"] select[name="agent"] option[value="${agentB.id}"]`)
+    .waitFor({ state: 'attached', timeout: 10000 });
+  assert.equal(await select.inputValue(), agentA.id);
+  const focusPreservedOnSelect = await page.evaluate(
+    () => document.activeElement?.matches('aside.side form[data-op="incoming-agent"] select[name="agent"]') ?? false,
+  );
+  assert.equal(focusPreservedOnSelect, true, 'expected keyboard focus to remain on incoming-agent select');
+
+  // 3. Dirty the form by picking agentB without saving, then add agentC via SSE ->
+  // "Your connections" updates while dirty form selection stays untouched.
+  await select.selectOption(agentB.id);
+  assert.equal(
+    await page.locator('aside.side form[data-op="incoming-agent"]').getAttribute('data-edited'),
+    'true',
+  );
+  currentAgents = [agentA, agentB, agentC];
+  await emitSse('agents');
+
+  await page.locator(`[data-agent-row="${agentC.id}"]`).waitFor({ state: 'visible', timeout: 10000 });
+  assert.equal(await select.inputValue(), agentB.id);
+  assert.equal(
+    await page.locator('aside.side form[data-op="incoming-agent"]').getAttribute('data-edited'),
+    'true',
+  );
+  assert.equal(
+    await select.locator(`option[value="${agentC.id}"]`).count(),
+    0,
+    'dirty incoming-agent form should not be overwritten mid-edit',
+  );
+
+  // 4. Save the form to clear dirty state, then externally revoke agentB + agentC with server falling back to agentA.
+  await page.locator('aside.side form[data-op="incoming-agent"] button[type="submit"]').click();
+  await page.waitForFunction(
+    (expectedId) => {
+      const form = document.querySelector<HTMLFormElement>('aside.side form[data-op="incoming-agent"]');
+      const sel = form?.querySelector<HTMLSelectElement>('select[name="agent"]');
+      return Boolean(form && !form.hasAttribute('data-edited') && sel?.value === expectedId);
+    },
+    agentB.id,
+    { timeout: 10000 },
+  );
+
+  currentAgents = [agentA];
+  currentIncomingAgentId = agentA.id;
+  await emitSse('agents');
+
+  await page.waitForFunction(
+    (expectedId) => {
+      const sel = document.querySelector<HTMLSelectElement>('aside.side form[data-op="incoming-agent"] select[name="agent"]');
+      if (!sel) return false;
+      const vals = Array.from(sel.options).map((o) => o.value);
+      return vals.length === 2 && vals[1] === expectedId && sel.value === expectedId;
+    },
+    agentA.id,
+    { timeout: 10000 },
+  );
+
+  // 5. Focus clean select, then revoke the last remaining eligible agent -> reconciles to empty guidance state
+  // and moves focus gracefully into aside.side.
+  await select.focus();
+  currentAgents = [];
+  currentIncomingAgentId = null;
+  await emitSse('agents');
+
+  await page.waitForFunction(
+    () =>
+      !document.querySelector('aside.side form[data-op="incoming-agent"]') &&
+      /Link a local or remote MCP agent/.test(document.querySelector('aside.side')?.textContent ?? ''),
+    { timeout: 10000 },
+  );
+  assert.equal(await page.locator('aside.side [data-agents-boundary-note]').count(), 1);
+  const focusFallbackInSide = await page.evaluate(() => {
+    const side = document.querySelector('aside.side');
+    return Boolean(side && document.activeElement && side.contains(document.activeElement));
+  });
+  assert.equal(focusFallbackInSide, true, 'expected focus to move gracefully into aside.side when form disappears');
+
+  await abortPendingSse();
+  await ctx.close();
+  assert.deepEqual(pageErrors, []);
+});

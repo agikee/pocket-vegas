@@ -3230,28 +3230,87 @@ async function refreshFriendship(): Promise<boolean | undefined> {
   }
 }
 
+function incomingSectionInSide(side: HTMLElement): HTMLElement | null {
+  const first = side.firstElementChild;
+  if (first instanceof HTMLElement && !first.hasAttribute('data-agents-boundary-note')) {
+    return first;
+  }
+  return null;
+}
+
+function patchAgentsIncomingControl(curSide: HTMLElement, nextSide: HTMLElement): void {
+  const curIncoming = incomingSectionInSide(curSide);
+  const nextIncoming = incomingSectionInSide(nextSide);
+  if (curIncoming?.matches('form[data-op="incoming-agent"][data-edited="true"]')) {
+    return;
+  }
+  if (curIncoming && nextIncoming && curIncoming.isEqualNode(nextIncoming)) {
+    return;
+  }
+
+  const focused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  const wasInside = Boolean(focused && curIncoming?.contains(focused));
+  const focusedSelect = Boolean(wasInside && focused?.matches('select[name="agent"]'));
+  const focusedSubmit = Boolean(wasInside && focused?.matches('button[type="submit"]'));
+
+  if (curIncoming && nextIncoming) {
+    curIncoming.replaceWith(nextIncoming);
+  } else if (nextIncoming) {
+    const boundary = curSide.querySelector<HTMLElement>('[data-agents-boundary-note]');
+    if (boundary) curSide.insertBefore(nextIncoming, boundary);
+    else curSide.prepend(nextIncoming);
+  } else if (curIncoming) {
+    curIncoming.remove();
+  }
+
+  if (wasInside) {
+    let target: HTMLElement | null = null;
+    if (nextIncoming) {
+      if (focusedSelect) {
+        target = nextIncoming.querySelector<HTMLElement>('select[name="agent"]');
+      } else if (focusedSubmit) {
+        target = nextIncoming.querySelector<HTMLElement>('button[type="submit"]');
+      }
+      target ??= nextIncoming.querySelector<HTMLElement>('select, button, a[href]');
+    }
+    (
+      target ??
+      curSide.querySelector<HTMLElement>('a[href], button') ??
+      $('main').querySelector<HTMLElement>('h1')
+    )?.focus({
+      preventScroll: true,
+    });
+  }
+}
+
 async function refreshAgentsLive(): Promise<boolean | undefined> {
   const [rawView, id] = route();
   const view = rawView || 'desk';
   const settingsView = view === 'settings' && !id;
+  const agentsListView = view === 'agents' && !id;
   const agentDetailView = view === 'agent' && Boolean(id);
   if (
     polling ||
-    (settingsView || agentDetailView ? !canQuietlyPatchIgnoringForms() : !canQuietlyPatch())
+    (settingsView || agentsListView || agentDetailView
+      ? !canQuietlyPatchIgnoringForms()
+      : !canQuietlyPatch())
   ) {
     return;
   }
   const stamp = generation;
   polling = true;
   try {
-    const [agents, me] = settingsView
-      ? await Promise.all([api<Agent[]>('/agents'), api<Owner>('/me')])
-      : [await api<Agent[]>('/agents'), null];
+    const [agents, me] =
+      settingsView || agentsListView
+        ? await Promise.all([api<Agent[]>('/agents'), api<Owner>('/me')])
+        : [await api<Agent[]>('/agents'), null];
     if (
       stamp !== generation ||
       (location.hash.slice(1).split('/')[0] || 'desk') !== view ||
       (agentDetailView && route()[1] !== id) ||
-      (settingsView || agentDetailView ? !canQuietlyPatchIgnoringForms() : !canQuietlyPatch())
+      (settingsView || agentsListView || agentDetailView
+        ? !canQuietlyPatchIgnoringForms()
+        : !canQuietlyPatch())
     ) {
       return;
     }
@@ -3275,12 +3334,15 @@ async function refreshAgentsLive(): Promise<boolean | undefined> {
         return true;
       }
       refreshConnectionPanel(agent);
-    } else if (view === 'agents' && !id) {
+    } else if (agentsListView) {
       const template = document.createElement('template');
       template.innerHTML = agentsPage(signed, null, false);
       const curCol = $('main').querySelector<HTMLElement>('.columns > section');
       const nextCol = template.content.querySelector<HTMLElement>('.columns > section');
-      if (curCol && nextCol) curCol.replaceWith(nextCol);
+      if (curCol && nextCol && !curCol.isEqualNode(nextCol)) curCol.replaceWith(nextCol);
+      const curSide = $('main').querySelector<HTMLElement>('.columns > aside.side');
+      const nextSide = template.content.querySelector<HTMLElement>('.columns > aside.side');
+      if (curSide && nextSide) patchAgentsIncomingControl(curSide, nextSide);
     } else if (view === 'desk') {
       const template = document.createElement('template');
       template.innerHTML = desk(signed);
