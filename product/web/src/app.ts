@@ -3234,7 +3234,13 @@ async function refreshAgentsLive(): Promise<boolean | undefined> {
   const [rawView, id] = route();
   const view = rawView || 'desk';
   const settingsView = view === 'settings' && !id;
-  if (polling || (settingsView ? !canQuietlyPatchIgnoringForms() : !canQuietlyPatch())) return;
+  const agentDetailView = view === 'agent' && Boolean(id);
+  if (
+    polling ||
+    (settingsView || agentDetailView ? !canQuietlyPatchIgnoringForms() : !canQuietlyPatch())
+  ) {
+    return;
+  }
   const stamp = generation;
   polling = true;
   try {
@@ -3244,7 +3250,8 @@ async function refreshAgentsLive(): Promise<boolean | undefined> {
     if (
       stamp !== generation ||
       (location.hash.slice(1).split('/')[0] || 'desk') !== view ||
-      (settingsView ? !canQuietlyPatchIgnoringForms() : !canQuietlyPatch())
+      (agentDetailView && route()[1] !== id) ||
+      (settingsView || agentDetailView ? !canQuietlyPatchIgnoringForms() : !canQuietlyPatch())
     ) {
       return;
     }
@@ -3262,7 +3269,12 @@ async function refreshAgentsLive(): Promise<boolean | undefined> {
     if (!signed) return;
     if (view === 'agent' && id) {
       const agent = agents.find((a) => a.id === id);
-      if (agent) refreshConnectionPanel(agent);
+      if (!agent) {
+        await render();
+        announce('Agent connection removed.');
+        return true;
+      }
+      refreshConnectionPanel(agent);
     } else if (view === 'agents' && !id) {
       const template = document.createElement('template');
       template.innerHTML = agentsPage(signed, null, false);

@@ -6631,3 +6631,109 @@ test('#settings live-refreshes [data-trust-posture] on SSE agents and friends up
   await ctx.close();
   assert.deepEqual(pageErrors, []);
 });
+
+test('#agent/:id live-reconciles when the viewed agent is revoked externally via SSE', async (t) => {
+  const stack = await startStack(t);
+  const browser = await launchBrowser(t);
+  const ctx = await browser.newContext({
+    viewport: { width: 1280, height: 900 },
+  });
+  const page = await ctx.newPage();
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+
+  await register(page, stack.origin, 'Morgan Lee');
+
+  const agentId = '22222222-3333-4444-8555-777777777771';
+  const nowIso = new Date().toISOString();
+
+  let currentAgents: Record<string, unknown>[] = [
+    {
+      id: agentId,
+      name: 'Morgan Codex',
+      host: 'codex',
+      state: 'linked',
+      revision: 2,
+      scopes: ['friends', 'requests', 'receipts'],
+      accessFields: [],
+      verifiedAt: nowIso,
+      isolationVerified: true,
+      sourceReady: true,
+    },
+  ];
+
+  await page.route('**/api/v1/agents', (route) => {
+    if (route.request().method() !== 'GET') return route.continue();
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify(currentAgents),
+    });
+  });
+
+  let pendingSseRoute: import('playwright').Route | null = null;
+  let resolveNextSseRoute: ((route: import('playwright').Route) => void) | null = null;
+  await page.route('**/api/v1/events', (route) => {
+    if (resolveNextSseRoute) {
+      const resolve = resolveNextSseRoute;
+      resolveNextSseRoute = null;
+      resolve(route);
+    } else {
+      pendingSseRoute = route;
+    }
+  });
+
+  const emitSse = async (kind: 'agents') => {
+    const route =
+      pendingSseRoute ??
+      (await new Promise<import('playwright').Route>((resolve) => {
+        resolveNextSseRoute = resolve;
+      }));
+    pendingSseRoute = null;
+    await route.fulfill({
+      status: 200,
+      contentType: 'text/event-stream',
+      headers: { 'cache-control': 'no-cache' },
+      body: `retry: 50\nevent: change\ndata: ${JSON.stringify({ kind })}\n\n`,
+    });
+  };
+
+  const abortPendingSse = async () => {
+    const route = pendingSseRoute;
+    pendingSseRoute = null;
+    if (route) {
+      await route.abort().catch(() => {});
+    }
+  };
+
+  t.after(abortPendingSse);
+
+  await page.goto(`${stack.origin}/#agent/${agentId}`, { waitUntil: 'domcontentloaded' });
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.getByRole('heading', { name: 'Morgan Codex', exact: true }).waitFor({ timeout: 10000 });
+  await page.locator('[data-connection-id]').waitFor({ state: 'visible', timeout: 10000 });
+  await page.locator('button[data-disconnect]').waitFor({ state: 'visible', timeout: 10000 });
+
+  // Dirty a scope checkbox to verify external revocation still reconciles (matching #friend/:id).
+  const scopeBox = page.locator('form[data-op="agent"] input[type="checkbox"]').first();
+  await scopeBox.click();
+  assert.equal(await page.locator('form[data-op="agent"]').getAttribute('data-edited'), 'true');
+
+  // Simulate external revocation (another tab or `pocketvegas unlink`) followed by SSE `agents` event.
+  currentAgents = [];
+  await emitSse('agents');
+
+  await page.getByRole('heading', { name: 'Connection unavailable', exact: true }).waitFor({ timeout: 10000 });
+  const mainText = (await page.locator('main').textContent()) ?? '';
+  assert.match(mainText, /This connection may have been removed\./);
+  assert.equal(await page.locator('main a[href="#agents"]').count(), 1);
+  assert.equal(await page.locator('[data-connection-id]').count(), 0);
+  assert.equal(await page.locator('button[data-disconnect]').count(), 0);
+  assert.equal(await page.locator('[data-check-agent]').count(), 0);
+  assert.equal(await page.locator('form[data-op="agent"]').count(), 0);
+  assert.equal(await page.locator('#notice').textContent(), 'Agent connection removed.');
+
+  await abortPendingSse();
+  await ctx.close();
+  assert.deepEqual(pageErrors, []);
+});
