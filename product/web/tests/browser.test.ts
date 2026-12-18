@@ -7862,3 +7862,309 @@ test('#friend/:id live-refreshes reverse-grant and prompt starter across SSE upd
   await ctx.close();
   assert.deepEqual(pageErrors, []);
 });
+
+test('#requests filter buttons, clear-search button, and #desk checklist summary preserve keyboard focus across live SSE request/receipt refreshes', async (t) => {
+  const stack = await startStack(t);
+  const browser = await launchBrowser(t);
+  const ctx = await browser.newContext({
+    viewport: { width: 1280, height: 900 },
+  });
+  const page = await ctx.newPage();
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+
+  await register(page, stack.origin, 'Morgan Ellis');
+
+  const nowIso = new Date().toISOString();
+  const linkedAgent = {
+    id: '77777777-8888-4999-8aaa-bbbbbbbbbb01',
+    name: 'Morgan Codex',
+    host: 'codex',
+    state: 'linked',
+    revision: 1,
+    scopes: ['friends', 'requests', 'receipts'],
+    accessFields: [],
+    verifiedAt: nowIso,
+    isolationVerified: true,
+    sourceReady: true,
+  };
+  const acceptedFriend = {
+    id: '77777777-8888-4999-8aaa-bbbbbbbbbb02',
+    state: 'accepted',
+    direction: 'sent',
+    peer: { name: 'Sam Rivera', handle: 'sam' },
+    outgoing: { invite: true, revision: 1 },
+    incoming: { invite: true, revision: 1 },
+    canRouteMeeting: false,
+  };
+
+  const makeReq = (n: number, friend: string) => ({
+    id: `77777777-8888-4999-8aaa-cccccccc000${n}`,
+    friend,
+    status: 'pending',
+    direction: 'received',
+    kind: 'generic',
+    createdAt: nowIso,
+  });
+  const makeRec = (n: number, friend: string) => ({
+    id: `77777777-8888-4999-8aaa-dddddddd000${n}`,
+    proposal: `77777777-8888-4999-8aaa-eeeeeeee000${n}`,
+    friend,
+    outcome: 'agreed',
+    option: 1,
+    kind: 'generic',
+    createdAt: nowIso,
+  });
+
+  let version = 1;
+  let currentAgents: Record<string, unknown>[] = [linkedAgent];
+  let currentFriends: Record<string, unknown>[] = [];
+  let currentRequests: Record<string, unknown>[] = [
+    makeReq(1, 'Sam Rivera'),
+    makeReq(2, 'Taylor Kim'),
+  ];
+  let currentReceipts: Record<string, unknown>[] = [
+    makeRec(1, 'Sam Rivera'),
+    makeRec(2, 'Jordan Lee'),
+  ];
+
+  await page.route('**/api/v1/agents', (route) => {
+    if (route.request().method() !== 'GET') return route.continue();
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify(currentAgents),
+    });
+  });
+
+  await page.route('**/api/v1/friends', (route) => {
+    if (route.request().method() !== 'GET') return route.continue();
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify(currentFriends),
+    });
+  });
+
+  await page.route('**/api/v1/meetings', (route) => {
+    if (route.request().method() !== 'GET') return route.continue();
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify([]),
+    });
+  });
+
+  await page.route('**/api/v1/decision-changes*', (route) => {
+    const v = version;
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        requests: {
+          order: currentRequests.map((_, i) => -1 - i),
+          changed: currentRequests.map((row, i) => ({ tag: `req-v${v}-${i}`, row })),
+        },
+        receipts: {
+          order: currentReceipts.map((_, i) => -1 - i),
+          changed: currentReceipts.map((row, i) => ({ tag: `rec-v${v}-${i}`, row })),
+        },
+      }),
+    });
+  });
+
+  let pendingSseRoute: import('playwright').Route | null = null;
+  let resolveNextSseRoute: ((route: import('playwright').Route) => void) | null = null;
+  await page.route('**/api/v1/events', (route) => {
+    if (resolveNextSseRoute) {
+      const resolve = resolveNextSseRoute;
+      resolveNextSseRoute = null;
+      resolve(route);
+    } else {
+      pendingSseRoute = route;
+    }
+  });
+
+  const emitSse = async (kind: 'requests' | 'receipts') => {
+    version += 1;
+    const route =
+      pendingSseRoute ??
+      (await new Promise<import('playwright').Route>((resolve) => {
+        resolveNextSseRoute = resolve;
+      }));
+    pendingSseRoute = null;
+    await route.fulfill({
+      status: 200,
+      contentType: 'text/event-stream',
+      headers: { 'cache-control': 'no-cache' },
+      body: `retry: 50\nevent: change\ndata: ${JSON.stringify({ kind })}\n\n`,
+    });
+  };
+
+  const abortPendingSse = async () => {
+    const route = pendingSseRoute;
+    pendingSseRoute = null;
+    if (route) {
+      await route.abort().catch(() => {});
+    }
+  };
+
+  t.after(abortPendingSse);
+
+  // Navigate to #requests with 2 open requests + 2 receipts (filter bar + search bar visible).
+  await page.goto(`${stack.origin}/#requests`, { waitUntil: 'domcontentloaded' });
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.locator('button[data-requests-filter="open"]').waitFor({ timeout: 10000 });
+
+  // 1. Focus button[data-requests-filter="open"]; SSE requests adds a 3rd open request ->
+  // count updates (2 -> 3) and focus stays on button[data-requests-filter="open"].
+  await page.locator('button[data-requests-filter="open"]').focus();
+  currentRequests = [...currentRequests, makeReq(3, 'Casey Park')];
+  await emitSse('requests');
+
+  await page.waitForFunction(
+    () =>
+      document.querySelector('button[data-requests-filter="open"] .filter-num')?.textContent?.trim() ===
+      '3',
+    { timeout: 10000 },
+  );
+  const stayedOnFilterBtn = await page.evaluate(() => {
+    const active = document.activeElement;
+    return active instanceof HTMLButtonElement && active.dataset.requestsFilter === 'open';
+  });
+  assert.equal(
+    stayedOnFilterBtn,
+    true,
+    'expected focus to remain on button[data-requests-filter="open"] after SSE requests refresh',
+  );
+
+  // 2. Type non-matching search query, focus button[data-clear-requests-search];
+  // SSE receipts adds an unrelated receipt -> empty box stays visible and focus stays on Clear filter.
+  await page.locator('input[data-requests-search]').fill('zzznomatch');
+  await page.locator('button[data-clear-requests-search]').waitFor({ state: 'visible', timeout: 10000 });
+  await page.locator('button[data-clear-requests-search]').focus();
+  currentReceipts = [...currentReceipts, makeRec(3, 'Robin Patel')];
+  await emitSse('receipts');
+
+  await page.waitForFunction(
+    () =>
+      document.querySelector('button[data-requests-filter="all"] .filter-num')?.textContent?.trim() ===
+      '6',
+    { timeout: 10000 },
+  );
+  const stayedOnClearBtn = await page.evaluate(() => {
+    const active = document.activeElement;
+    return active instanceof HTMLButtonElement && active.hasAttribute('data-clear-requests-search');
+  });
+  assert.equal(
+    stayedOnClearBtn,
+    true,
+    'expected focus to remain on button[data-clear-requests-search] while empty box stays visible',
+  );
+
+  // 3. While still focused on Clear filter, SSE receipts adds a matching receipt ->
+  // empty box becomes hidden and focus falls back cleanly to main h1.
+  currentReceipts = [...currentReceipts, makeRec(4, 'Zzznomatch Friend')];
+  await emitSse('receipts');
+
+  await page.waitForFunction(
+    () => document.querySelector<HTMLElement>('[data-requests-search-empty]')?.hidden === true,
+    { timeout: 10000 },
+  );
+  const fallbackFromHiddenClear = await page.evaluate(
+    () => document.activeElement === document.querySelector('main h1'),
+  );
+  assert.equal(
+    fallbackFromHiddenClear,
+    true,
+    'expected focus to fall back to main h1 when Clear filter button becomes hidden',
+  );
+
+  // 4. Clear search, focus button[data-requests-filter="receipts"]; SSE requests removes filter bar
+  // (0 open + 1 receipt -> showFilter=false) -> focus falls back cleanly to main h1.
+  await page.locator('input[data-requests-search]').fill('');
+  await page.locator('button[data-requests-filter="receipts"]').focus();
+  currentRequests = [];
+  currentReceipts = [makeRec(1, 'Sam Rivera')];
+  await emitSse('requests');
+
+  await page.waitForFunction(
+    () => !document.querySelector('button[data-requests-filter="receipts"]'),
+    { timeout: 10000 },
+  );
+  const fallbackFromRemovedFilter = await page.evaluate(
+    () => document.activeElement === document.querySelector('main h1'),
+  );
+  assert.equal(
+    fallbackFromRemovedFilter,
+    true,
+    'expected focus to fall back to main h1 when filter buttons disappear',
+  );
+
+  // 5. Navigate to #desk with 1/3 checklist (agent linked, 0 receipts, 0 friends).
+  // Focus .setup-checklist > summary; SSE receipts adds first receipt -> checklist moves to
+  // .desk-aside and updates 1 of 3 -> 2 of 3, keeping focus on .setup-checklist > summary.
+  currentRequests = [];
+  currentReceipts = [];
+  currentFriends = [];
+  version += 1;
+  await page.goto(`${stack.origin}/#desk`, { waitUntil: 'domcontentloaded' });
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page
+    .locator('.receipt-section .setup-checklist .checklist-count')
+    .filter({ hasText: '1 of 3' })
+    .waitFor({ timeout: 10000 });
+
+  await page.locator('.receipt-section .setup-checklist > summary').focus();
+  currentReceipts = [makeRec(5, 'Practice Agent')];
+  await emitSse('receipts');
+
+  await page.waitForFunction(
+    () =>
+      document.querySelector('.receipt-section .setup-checklist .checklist-count')?.textContent?.trim() ===
+      '2 of 3',
+    { timeout: 10000 },
+  );
+  const stayedOnChecklistSummary = await page.evaluate(() => {
+    const active = document.activeElement;
+    return active instanceof HTMLElement && active.matches('.setup-checklist > summary');
+  });
+  assert.equal(
+    stayedOnChecklistSummary,
+    true,
+    'expected focus to remain on .setup-checklist > summary across SSE receipts refresh on #desk',
+  );
+
+  // 6. Reload #desk with 2/3 checklist (agent linked + friend accepted, 0 receipts).
+  // Focus .setup-checklist > summary; SSE receipts delivers a receipt -> checklist hits 3/3
+  // and auto-hides, falling back gracefully to main h1 instead of document.body.
+  currentFriends = [acceptedFriend];
+  currentReceipts = [];
+  version += 1;
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page
+    .locator('.receipt-section .setup-checklist .checklist-count')
+    .filter({ hasText: '2 of 3' })
+    .waitFor({ timeout: 10000 });
+
+  await page.locator('.receipt-section .setup-checklist > summary').focus();
+  currentReceipts = [makeRec(6, 'Sam Rivera')];
+  await emitSse('receipts');
+
+  await page.waitForFunction(
+    () => !document.querySelector('.receipt-section .setup-checklist'),
+    { timeout: 10000 },
+  );
+  const fallbackFromHiddenChecklist = await page.evaluate(
+    () => document.activeElement === document.querySelector('main h1'),
+  );
+  assert.equal(
+    fallbackFromHiddenChecklist,
+    true,
+    'expected focus to fall back to main h1 when #desk checklist auto-hides at 3/3 on SSE receipts',
+  );
+
+  await abortPendingSse();
+  await ctx.close();
+  assert.deepEqual(pageErrors, []);
+});

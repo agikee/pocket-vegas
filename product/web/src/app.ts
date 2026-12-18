@@ -3043,8 +3043,12 @@ async function refreshRequests(): Promise<boolean | undefined> {
       if (copy?.parentElement instanceof HTMLDetailsElement) copy.parentElement.open = true;
     }
     const controls =
-      'a[href],button[data-receipt],button[data-copy-receipt],button[data-withdraw],button[data-decline],button[data-copy-setup],[data-chat-choice]';
-    const wasInside = Boolean(focused && current.contains(focused) && focused.matches(controls));
+      'a[href],button[data-receipt],button[data-copy-receipt],button[data-withdraw],button[data-decline],button[data-copy-setup],button[data-requests-filter],button[data-clear-requests-search],[data-chat-choice],summary';
+    const focusedControl =
+      focused && current.contains(focused) ? focused.closest<HTMLElement>(controls) : null;
+    const wasInside = Boolean(focusedControl);
+    const focusedSummaryParentClass =
+      focusedControl?.tagName === 'SUMMARY' ? (focusedControl.parentElement?.className ?? '') : '';
     current.replaceWith(fresh);
     if (view === 'requests') {
       applyRequestsFilter($('main'));
@@ -3083,16 +3087,38 @@ async function refreshRequests(): Promise<boolean | undefined> {
         if (searchSelStart !== null && searchSelEnd !== null) {
           nextSearch.setSelectionRange(searchSelStart, searchSelEnd);
         }
+      } else {
+        $('main').querySelector<HTMLElement>('h1')?.focus({ preventScroll: true });
       }
     } else if (focused?.isConnected && focused !== document.body) {
       focused.focus({ preventScroll: true });
-    } else if (wasInside && focused) {
-      const control = [...fresh.querySelectorAll<HTMLElement>(controls)].find((el) =>
-        focused.dataset.copySetup
-          ? el.dataset.copySetup === focused.dataset.copySetup
-          : focused.dataset.copyReceipt
-            ? el.dataset.copyReceipt === focused.dataset.copyReceipt
-            : el.isEqualNode(focused),
+    } else if (wasInside && focusedControl) {
+      const candidates = [...fresh.querySelectorAll<HTMLElement>(controls)].filter(
+        (el) => !el.hidden && !el.closest('[hidden]'),
+      );
+      const control = candidates.find((el) =>
+        focusedControl.dataset.requestsFilter
+          ? el.dataset.requestsFilter === focusedControl.dataset.requestsFilter
+          : focusedControl.hasAttribute('data-clear-requests-search')
+            ? el.hasAttribute('data-clear-requests-search')
+            : focusedControl.dataset.copySetup
+              ? el.dataset.copySetup === focusedControl.dataset.copySetup
+              : focusedControl.dataset.copyReceipt
+                ? el.dataset.copyReceipt === focusedControl.dataset.copyReceipt
+                : focusedControl.dataset.receipt
+                  ? el.dataset.receipt === focusedControl.dataset.receipt
+                  : focusedControl.dataset.withdraw
+                    ? el.dataset.withdraw === focusedControl.dataset.withdraw
+                    : focusedControl.dataset.decline
+                      ? el.dataset.decline === focusedControl.dataset.decline
+                      : focusedControl.dataset.chatChoice
+                        ? el.dataset.chatChoice === focusedControl.dataset.chatChoice
+                        : focusedControl.tagName === 'SUMMARY'
+                          ? el.tagName === 'SUMMARY' &&
+                            ((Boolean(focusedSummaryParentClass) &&
+                              el.parentElement?.className === focusedSummaryParentClass) ||
+                              el.isEqualNode(focusedControl))
+                          : el.isEqualNode(focusedControl),
       );
       (control ?? $('main').querySelector<HTMLElement>('h1'))?.focus({ preventScroll: true });
     }
