@@ -402,6 +402,7 @@ async function render(focus = false): Promise<void> {
       ? (fragmentToken ?? null)
       : null;
   if (destination !== 'signup' || section !== 'check') emailRequest = null;
+  if (destination !== 'friends') friendsFilterQuery = '';
   clearTimeout(resendTimer);
   if (destination !== 'signup' && destination !== 'terms' && destination !== 'security') {
     forgetSignup();
@@ -658,6 +659,15 @@ async function render(focus = false): Promise<void> {
       if (view === 'desk') main.innerHTML = desk(signed);
       else if (view === 'friends') {
         main.innerHTML = friendsPage(signed);
+        const filterInput = main.querySelector<HTMLInputElement>('[data-friend-filter]');
+        if (filterInput) {
+          if (friendsFilterQuery) {
+            filterInput.value = friendsFilterQuery;
+            applyFriendFilter(filterInput);
+          }
+        } else {
+          friendsFilterQuery = '';
+        }
         const inviteHandle = parseInviteHandle(id, host);
         if (inviteHandle) {
           const findForm = main.querySelector<HTMLFormElement>('form[data-op="find-friend"]');
@@ -699,6 +709,7 @@ async function render(focus = false): Promise<void> {
       }
       if (view !== 'requests') requestsSearchQuery = '';
     }
+    if (view !== 'friends') friendsFilterQuery = '';
     if (stamp !== generation) return;
     for (const a of document.querySelectorAll<HTMLAnchorElement>('.nav a')) {
       const active =
@@ -1231,6 +1242,7 @@ function addProfileField(form: HTMLFormElement): boolean {
 
 let requestsFilter: 'all' | 'open' | 'receipts' = 'all';
 let requestsSearchQuery = '';
+let friendsFilterQuery = '';
 
 function applyRequestsFilter(root: ParentNode): void {
   const buttons = [...root.querySelectorAll<HTMLButtonElement>('[data-requests-filter]')];
@@ -1415,6 +1427,7 @@ document.addEventListener('input', (event) => {
   if (!(input instanceof HTMLInputElement || input instanceof HTMLSelectElement)) return;
   if (input instanceof HTMLInputElement) {
     if (input.hasAttribute('data-friend-filter')) {
+      friendsFilterQuery = input.value;
       applyFriendFilter(input);
       return;
     }
@@ -1814,6 +1827,7 @@ document.addEventListener('keydown', (event) => {
   ) {
     event.preventDefault();
     target.value = '';
+    friendsFilterQuery = '';
     applyFriendFilter(target);
     return;
   }
@@ -2261,6 +2275,7 @@ document.addEventListener('click', async (event) => {
       const input = document.querySelector<HTMLInputElement>('[data-friend-filter]');
       if (input) {
         input.value = '';
+        friendsFilterQuery = '';
         applyFriendFilter(input);
         input.focus();
       }
@@ -3098,6 +3113,15 @@ async function refreshFriendship(): Promise<boolean | undefined> {
       const next = fresh.content.querySelector<HTMLElement>('#friend-list');
       if (!list || !next) return;
       const focused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      const filterFocused = Boolean(
+        focused instanceof HTMLInputElement &&
+          focused.hasAttribute('data-friend-filter') &&
+          list.contains(focused),
+      );
+      const filterSelStart =
+        filterFocused && focused instanceof HTMLInputElement ? focused.selectionStart : null;
+      const filterSelEnd =
+        filterFocused && focused instanceof HTMLInputElement ? focused.selectionEnd : null;
       const focusedLink = focused?.closest<HTMLAnchorElement>('a[href]') ?? null;
       const wasInside = Boolean(focused && list.contains(focused));
       for (const candidate of next.querySelectorAll<HTMLElement>('[data-invite-row]')) {
@@ -3106,7 +3130,21 @@ async function refreshFriendship(): Promise<boolean | undefined> {
         if (old && old.isEqualNode(candidate)) candidate.replaceWith(old);
       }
       list.replaceWith(next);
-      if (wasInside && focused) {
+      const nextFilter = next.querySelector<HTMLInputElement>('[data-friend-filter]');
+      if (nextFilter) {
+        if (friendsFilterQuery) {
+          nextFilter.value = friendsFilterQuery;
+          applyFriendFilter(nextFilter);
+        }
+      } else {
+        friendsFilterQuery = '';
+      }
+      if (filterFocused && nextFilter) {
+        nextFilter.focus({ preventScroll: true });
+        if (filterSelStart !== null && filterSelEnd !== null) {
+          nextFilter.setSelectionRange(filterSelStart, filterSelEnd);
+        }
+      } else if (wasInside && focused) {
         const control = focused.isConnected
           ? focused
           : focusedLink

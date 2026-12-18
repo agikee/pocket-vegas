@@ -2017,11 +2017,64 @@ test('friends client-side filter, / keyboard shortcut, and requests segmented fi
   }
   await page.setViewportSize({ width: 1440, height: 900 });
 
+  // Live refresh on #friends preserves active filter query, match count, focus, and caret position
+  await page.evaluate(() => {
+    const input = document.getElementById('friend-filter-input') as HTMLInputElement | null;
+    input?.focus();
+    input?.setSelectionRange(3, 3);
+  });
+  const fiveFriends = [
+    ...fourFriends,
+    {
+      id: 'f5',
+      state: 'accepted',
+      direction: 'received',
+      peer: { name: 'Grace Kelly', handle: 'grace_k' },
+      outgoing: { invite: true },
+      incoming: { invite: true },
+    },
+  ];
+  await page.unroute('**/api/v1/friends');
+  await page.route('**/api/v1/friends', (route) =>
+    route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(fiveFriends) }),
+  );
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await page.waitForFunction(
+    () => document.querySelector('[data-friend-filter-count]')?.textContent === '2 of 5',
+    { timeout: 10000 },
+  );
+  assert.equal(await page.locator('table.friend-table tbody tr:not([hidden])').count(), 2);
+  const preservedFriendFilter = await page.evaluate(() => {
+    const input = document.getElementById('friend-filter-input') as HTMLInputElement | null;
+    return {
+      activeId: document.activeElement?.id ?? '',
+      value: input?.value ?? '',
+      selStart: input?.selectionStart ?? -1,
+      selEnd: input?.selectionEnd ?? -1,
+    };
+  });
+  assert.deepEqual(preservedFriendFilter, {
+    activeId: 'friend-filter-input',
+    value: 'grace',
+    selStart: 3,
+    selEnd: 3,
+  });
+
+  // Navigating away from #friends and back clears the transient filter query
+  await page.locator('nav a[href="#desk"]').click();
+  await page.locator('nav a[href="#desk"][aria-current="page"]').waitFor({ timeout: 10000 });
+  await page.locator('nav a[href="#friends"]').click();
+  await page.locator('nav a[href="#friends"][aria-current="page"]').waitFor({ timeout: 10000 });
+  await page.locator('[data-friend-filter]').waitFor({ timeout: 10000 });
+  assert.equal(await page.locator('[data-friend-filter]').inputValue(), '');
+  assert.equal(await page.locator('[data-friend-filter-count]').textContent(), '');
+  assert.equal(await page.locator('table.friend-table tbody tr:not([hidden])').count(), 5);
+
   await page.locator('[data-friend-filter]').fill('zzz_nomatch');
   await page.locator('[data-friend-filter-empty]:not([hidden])').waitFor();
   await page.keyboard.press('Escape');
   assert.equal(await page.locator('[data-friend-filter]').inputValue(), '');
-  assert.equal(await page.locator('table.friend-table tbody tr:not([hidden])').count(), 4);
+  assert.equal(await page.locator('table.friend-table tbody tr:not([hidden])').count(), 5);
 
   // 2. Requests segmented filter (All / Open / Receipts) — < 4 items keeps search hidden
   await page.locator('nav a[href="#requests"]').click();
