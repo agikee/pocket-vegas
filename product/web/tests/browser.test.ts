@@ -7352,3 +7352,253 @@ test('#agent/:id live-refreshes .connection-routing on SSE agents updates while 
   await ctx.close();
   assert.deepEqual(pageErrors, []);
 });
+
+test('#desk preserves keyboard focus across live SSE friends and agents refreshes', async (t) => {
+  const stack = await startStack(t);
+  const browser = await launchBrowser(t);
+  const ctx = await browser.newContext({
+    viewport: { width: 1280, height: 900 },
+  });
+  const page = await ctx.newPage();
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+
+  await register(page, stack.origin, 'Quinn Harper');
+
+  const nowIso = new Date().toISOString();
+  const friendAlpha = {
+    id: '55555555-6666-4777-8888-999999999901',
+    state: 'accepted',
+    direction: 'sent',
+    peer: { name: 'Alex Rivera', handle: 'alex' },
+    outgoing: { invite: true },
+    incoming: { invite: true },
+  };
+  const friendBeta = {
+    id: '55555555-6666-4777-8888-999999999902',
+    state: 'accepted',
+    direction: 'received',
+    peer: { name: 'Blair Chen', handle: 'blair' },
+    outgoing: { invite: true },
+    incoming: { invite: false },
+  };
+  const inviteOne = {
+    id: '55555555-6666-4777-8888-999999999903',
+    state: 'pending',
+    direction: 'received',
+    peer: { name: 'Casey Lin', handle: 'casey' },
+    outgoing: { invite: true },
+    incoming: { invite: true },
+  };
+  const inviteTwo = {
+    id: '55555555-6666-4777-8888-999999999904',
+    state: 'pending',
+    direction: 'received',
+    peer: { name: 'Drew Park', handle: 'drew' },
+    outgoing: { invite: true },
+    incoming: { invite: true },
+  };
+  const agentPending = {
+    id: '55555555-6666-4777-8888-999999999911',
+    name: 'Quinn Codex',
+    host: 'codex',
+    state: 'pending',
+    revision: 1,
+    scopes: ['friends', 'requests', 'receipts'],
+    accessFields: [],
+    verifiedAt: null as string | null,
+    isolationVerified: false,
+    sourceReady: false,
+  };
+  const agentSecond = {
+    id: '55555555-6666-4777-8888-999999999912',
+    name: 'Quinn Remote',
+    host: 'remote-mcp',
+    state: 'linked',
+    revision: 1,
+    scopes: ['friends', 'requests', 'receipts'],
+    accessFields: [],
+    verifiedAt: nowIso,
+    isolationVerified: true,
+    sourceReady: true,
+  };
+
+  let currentFriends: Record<string, unknown>[] = [friendAlpha];
+  let currentAgents: Record<string, unknown>[] = [agentPending];
+
+  await page.route('**/api/v1/friends', (route) => {
+    if (route.request().method() !== 'GET') return route.continue();
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify(currentFriends),
+    });
+  });
+
+  await page.route('**/api/v1/agents', (route) => {
+    if (route.request().method() !== 'GET') return route.continue();
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify(currentAgents),
+    });
+  });
+
+  let pendingSseRoute: import('playwright').Route | null = null;
+  let resolveNextSseRoute: ((route: import('playwright').Route) => void) | null = null;
+  await page.route('**/api/v1/events', (route) => {
+    if (resolveNextSseRoute) {
+      const resolve = resolveNextSseRoute;
+      resolveNextSseRoute = null;
+      resolve(route);
+    } else {
+      pendingSseRoute = route;
+    }
+  });
+
+  const emitSse = async (kind: 'friends' | 'agents') => {
+    const route =
+      pendingSseRoute ??
+      (await new Promise<import('playwright').Route>((resolve) => {
+        resolveNextSseRoute = resolve;
+      }));
+    pendingSseRoute = null;
+    await route.fulfill({
+      status: 200,
+      contentType: 'text/event-stream',
+      headers: { 'cache-control': 'no-cache' },
+      body: `retry: 50\nevent: change\ndata: ${JSON.stringify({ kind })}\n\n`,
+    });
+  };
+
+  const abortPendingSse = async () => {
+    const route = pendingSseRoute;
+    pendingSseRoute = null;
+    if (route) {
+      await route.abort().catch(() => {});
+    }
+  };
+
+  t.after(abortPendingSse);
+
+  await page.goto(`${stack.origin}/#desk`, { waitUntil: 'domcontentloaded' });
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.locator(`.desk-friends a.row-edit[href="#friend/${friendAlpha.id}"]`).waitFor({ timeout: 10000 });
+
+  // 1. Focus the Edit link for friendAlpha inside .desk-friends; SSE friends adds friendBeta + inviteOne ->
+  // focus stays on friendAlpha's Edit link (not dropped to body or shifted to the name link).
+  await page.locator(`.desk-friends a.row-edit[href="#friend/${friendAlpha.id}"]`).focus();
+  currentFriends = [friendAlpha, friendBeta, inviteOne];
+  await emitSse('friends');
+
+  await page.locator(`.desk-friends a.person[href="#friend/${friendBeta.id}"]`).waitFor({ timeout: 10000 });
+  await page.locator('.receipt-section [data-incoming-invites]').waitFor({ timeout: 10000 });
+  const stayedOnEditLink = await page.evaluate((id) => {
+    const active = document.activeElement;
+    return (
+      active instanceof HTMLAnchorElement &&
+      active.hash === '#friend/' + id &&
+      active.classList.contains('row-edit')
+    );
+  }, friendAlpha.id);
+  assert.equal(stayedOnEditLink, true, 'expected focus to remain on friendAlpha Edit link after SSE friends refresh');
+
+  // 2. Focus "Review in Friends" inside .receipt-section incoming invites strip; SSE friends adds inviteTwo ->
+  // focus remains on Review in Friends as the strip updates.
+  await page.locator('.receipt-section [data-incoming-invites] a[href="#friends"]').focus();
+  currentFriends = [friendAlpha, friendBeta, inviteOne, inviteTwo];
+  await emitSse('friends');
+
+  await page.waitForFunction(
+    () =>
+      document
+        .querySelector('.receipt-section [data-incoming-invites] strong')
+        ?.textContent?.includes('2 incoming friend requests') ?? false,
+    { timeout: 10000 },
+  );
+  const stayedOnReviewInvites = await page.evaluate(() => {
+    const active = document.activeElement;
+    return (
+      active instanceof HTMLAnchorElement &&
+      Boolean(active.closest('[data-incoming-invites]')) &&
+      active.hash === '#friends'
+    );
+  });
+  assert.equal(
+    stayedOnReviewInvites,
+    true,
+    'expected focus to remain on Review in Friends link after SSE friends refresh',
+  );
+
+  // 3. Focus .setup-checklist > summary inside .receipt-section; SSE agents verifies agentPending ->
+  // checklist progress advances (1 of 3 -> 2 of 3) and focus remains on summary.
+  await page.locator('.receipt-section .setup-checklist > summary').focus();
+  currentAgents = [
+    {
+      ...agentPending,
+      state: 'linked',
+      verifiedAt: nowIso,
+      isolationVerified: true,
+      sourceReady: true,
+      revision: 2,
+    },
+  ];
+  await emitSse('agents');
+
+  await page.waitForFunction(
+    () =>
+      document.querySelector('.receipt-section .checklist-count')?.textContent?.trim() === '2 of 3',
+    { timeout: 10000 },
+  );
+  const stayedOnChecklistSummary = await page.evaluate(() => {
+    const active = document.activeElement;
+    return active instanceof HTMLElement && active.matches('.setup-checklist > summary');
+  });
+  assert.equal(
+    stayedOnChecklistSummary,
+    true,
+    'expected focus to remain on setup checklist summary after SSE agents refresh',
+  );
+
+  // 4. Focus Copy prompt button inside .receipt-section; SSE agents adds agentSecond ->
+  // .desk-agents updates and focus remains on button[data-copy-setup="next-prompt"].
+  await page.locator('.receipt-section button[data-copy-setup="next-prompt"]').waitFor({ timeout: 10000 });
+  await page.locator('.receipt-section button[data-copy-setup="next-prompt"]').focus();
+  currentAgents = [...currentAgents, agentSecond];
+  await emitSse('agents');
+
+  await page.locator(`.receipt-section .desk-agents a[href="#agent/${agentSecond.id}"]`).waitFor({ timeout: 10000 });
+  const stayedOnCopyPrompt = await page.evaluate(() => {
+    const active = document.activeElement;
+    return active instanceof HTMLButtonElement && active.dataset.copySetup === 'next-prompt';
+  });
+  assert.equal(
+    stayedOnCopyPrompt,
+    true,
+    'expected focus to remain on Copy prompt button after SSE agents refresh',
+  );
+
+  // 5. Focus friendBeta's link in .desk-friends; SSE friends removes friendBeta ->
+  // focus falls back gracefully to main h1 instead of dropping to document.body.
+  await page.locator(`.desk-friends a.person[href="#friend/${friendBeta.id}"]`).focus();
+  currentFriends = [friendAlpha, inviteOne, inviteTwo];
+  await emitSse('friends');
+
+  await page.waitForFunction(
+    (id) => !document.querySelector(`.desk-friends a[href="#friend/${id}"]`),
+    friendBeta.id,
+    { timeout: 10000 },
+  );
+  const movedToH1 = await page.evaluate(
+    () => document.activeElement === document.querySelector('main h1'),
+  );
+  assert.equal(
+    movedToH1,
+    true,
+    'expected focus to fall back to main h1 when the focused friend row disappears on #desk',
+  );
+
+  await abortPendingSse();
+  await ctx.close();
+  assert.deepEqual(pageErrors, []);
+});

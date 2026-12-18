@@ -3106,6 +3106,79 @@ async function refreshRequests(): Promise<boolean | undefined> {
   }
 }
 
+function patchDeskSection(current: HTMLElement, next: HTMLElement): void {
+  if (current.isEqualNode(next)) return;
+  const focused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  const wasInside = Boolean(focused && current.contains(focused));
+  const focusedReceiptBtn = wasInside
+    ? (focused?.closest<HTMLButtonElement>('button[data-receipt]') ?? null)
+    : null;
+  const receiptId = focusedReceiptBtn?.dataset.receipt ?? null;
+  const focusedCopyReceiptBtn = wasInside
+    ? (focused?.closest<HTMLButtonElement>('button[data-copy-receipt]') ?? null)
+    : null;
+  const copyReceiptId = focusedCopyReceiptBtn?.dataset.copyReceipt ?? null;
+  const focusedCopySetupBtn = wasInside
+    ? (focused?.closest<HTMLButtonElement>('button[data-copy-setup]') ?? null)
+    : null;
+  const copySetupId = focusedCopySetupBtn?.dataset.copySetup ?? null;
+  const focusedSummary = wasInside ? (focused?.closest<HTMLElement>('summary') ?? null) : null;
+  const focusedSummaryParentClass = focusedSummary?.parentElement?.className ?? null;
+  const focusedLink = wasInside ? (focused?.closest<HTMLAnchorElement>('a[href]') ?? null) : null;
+
+  current.replaceWith(next);
+
+  if (wasInside) {
+    let target: HTMLElement | null = null;
+    if (receiptId) {
+      target =
+        Array.from(next.querySelectorAll<HTMLButtonElement>('button[data-receipt]')).find(
+          (btn) => btn.dataset.receipt === receiptId,
+        ) ?? null;
+    } else if (copyReceiptId) {
+      target =
+        Array.from(next.querySelectorAll<HTMLButtonElement>('button[data-copy-receipt]')).find(
+          (btn) => btn.dataset.copyReceipt === copyReceiptId,
+        ) ?? null;
+    } else if (copySetupId) {
+      target =
+        Array.from(next.querySelectorAll<HTMLButtonElement>('button[data-copy-setup]')).find(
+          (btn) => btn.dataset.copySetup === copySetupId,
+        ) ?? null;
+    } else if (focusedSummary) {
+      target =
+        Array.from(next.querySelectorAll<HTMLElement>('summary')).find(
+          (el) =>
+            (focusedSummaryParentClass &&
+              el.parentElement?.className === focusedSummaryParentClass) ||
+            el.isEqualNode(focusedSummary),
+        ) ??
+        next.querySelector<HTMLElement>('summary') ??
+        null;
+    } else if (focusedLink) {
+      const links = Array.from(next.querySelectorAll<HTMLAnchorElement>('a[href]'));
+      target =
+        links.find(
+          (a) =>
+            a.hash === focusedLink.hash &&
+            a.className === focusedLink.className &&
+            a.textContent === focusedLink.textContent,
+        ) ??
+        links.find(
+          (a) => a.hash === focusedLink.hash && a.className === focusedLink.className,
+        ) ??
+        links.find((a) => a.hash === focusedLink.hash) ??
+        null;
+    } else if (focused) {
+      target =
+        Array.from(next.querySelectorAll<HTMLElement>('a[href], button, summary')).find((el) =>
+          el.isEqualNode(focused),
+        ) ?? null;
+    }
+    (target ?? $('main').querySelector<HTMLElement>('h1'))?.focus({ preventScroll: true });
+  }
+}
+
 async function refreshFriendship(): Promise<boolean | undefined> {
   const [rawView, id] = route();
   const view = rawView || 'desk';
@@ -3141,18 +3214,14 @@ async function refreshFriendship(): Promise<boolean | undefined> {
       fresh.innerHTML = desk(signed);
       const curFriends = $('main').querySelector<HTMLElement>('.desk-friends');
       const nextFriends = fresh.content.querySelector<HTMLElement>('.desk-friends');
-      const focused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-      if (curFriends && nextFriends) curFriends.replaceWith(nextFriends);
+      if (curFriends && nextFriends) patchDeskSection(curFriends, nextFriends);
       const curPair = $('main').querySelector<HTMLElement>('.receipt-section');
       const nextPair = fresh.content.querySelector<HTMLElement>('.receipt-section');
       if (curPair && nextPair) {
         preserveChecklistOpen(curPair, nextPair);
-        curPair.replaceWith(nextPair);
+        patchDeskSection(curPair, nextPair);
       }
       ensureCountdownTimer();
-      if (focused?.isConnected && focused !== document.body) {
-        focused.focus({ preventScroll: true });
-      }
     } else if (view === 'friends') {
       fresh.innerHTML = friendsPage(signed);
       const list = $opt<HTMLElement>('friend-list');
@@ -3435,7 +3504,7 @@ async function refreshAgentsLive(): Promise<boolean | undefined> {
       const nextPair = template.content.querySelector<HTMLElement>('.receipt-section');
       if (curPair && nextPair) {
         preserveChecklistOpen(curPair, nextPair);
-        curPair.replaceWith(nextPair);
+        patchDeskSection(curPair, nextPair);
         ensureCountdownTimer();
       }
     } else if (view === 'friend' && id) {
