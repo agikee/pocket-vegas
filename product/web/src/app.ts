@@ -3285,47 +3285,96 @@ async function refreshFriendship(): Promise<boolean | undefined> {
       const list = $opt<HTMLElement>('friend-list');
       const next = fresh.content.querySelector<HTMLElement>('#friend-list');
       if (!list || !next) return;
-      const focused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-      const filterFocused = Boolean(
-        focused instanceof HTMLInputElement &&
-          focused.hasAttribute('data-friend-filter') &&
-          list.contains(focused),
-      );
-      const filterSelStart =
-        filterFocused && focused instanceof HTMLInputElement ? focused.selectionStart : null;
-      const filterSelEnd =
-        filterFocused && focused instanceof HTMLInputElement ? focused.selectionEnd : null;
-      const focusedLink = focused?.closest<HTMLAnchorElement>('a[href]') ?? null;
-      const wasInside = Boolean(focused && list.contains(focused));
-      for (const candidate of next.querySelectorAll<HTMLElement>('[data-invite-row]')) {
-        const rowId = candidate.dataset.inviteRow ?? '';
-        const old = list.querySelector<HTMLElement>('[data-invite-row="' + CSS.escape(rowId) + '"]');
-        if (old && old.isEqualNode(candidate)) candidate.replaceWith(old);
-      }
-      list.replaceWith(next);
-      const nextFilter = next.querySelector<HTMLInputElement>('[data-friend-filter]');
-      if (nextFilter) {
-        if (friendsFilterQuery) {
-          nextFilter.value = friendsFilterQuery;
-          applyFriendFilter(nextFilter);
+      if (friendsFilterQuery || !list.isEqualNode(next)) {
+        const focused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        const filterFocused = Boolean(
+          focused instanceof HTMLInputElement &&
+            focused.hasAttribute('data-friend-filter') &&
+            list.contains(focused),
+        );
+        const filterSelStart =
+          filterFocused && focused instanceof HTMLInputElement ? focused.selectionStart : null;
+        const filterSelEnd =
+          filterFocused && focused instanceof HTMLInputElement ? focused.selectionEnd : null;
+        const wasInside = Boolean(focused && list.contains(focused));
+        const controls =
+          'a[href],button[data-copy-handle],button[data-clear-friend-filter],button[data-add-friend],button[data-decision],button[data-accept],button[data-decline],button[data-cancel],input[name="allow-invites"]';
+        const focusedControl = wasInside && focused ? focused.closest<HTMLElement>(controls) : null;
+        const focusedInviteRowId =
+          focusedControl?.closest<HTMLElement>('[data-invite-row]')?.dataset.inviteRow ?? '';
+        for (const candidate of next.querySelectorAll<HTMLElement>('[data-invite-row]')) {
+          const rowId = candidate.dataset.inviteRow ?? '';
+          const old = list.querySelector<HTMLElement>('[data-invite-row="' + CSS.escape(rowId) + '"]');
+          if (old && old.isEqualNode(candidate)) candidate.replaceWith(old);
         }
-      } else {
-        friendsFilterQuery = '';
-      }
-      if (filterFocused && nextFilter) {
-        nextFilter.focus({ preventScroll: true });
-        if (filterSelStart !== null && filterSelEnd !== null) {
-          nextFilter.setSelectionRange(filterSelStart, filterSelEnd);
+        list.replaceWith(next);
+        const nextFilter = next.querySelector<HTMLInputElement>('[data-friend-filter]');
+        if (nextFilter) {
+          if (friendsFilterQuery) {
+            nextFilter.value = friendsFilterQuery;
+            applyFriendFilter(nextFilter);
+          }
+        } else {
+          friendsFilterQuery = '';
         }
-      } else if (wasInside && focused) {
-        const control = focused.isConnected
-          ? focused
-          : focusedLink
-            ? Array.from(next.querySelectorAll<HTMLAnchorElement>('a[href]')).find(
-                (a) => a.hash === focusedLink.hash && a.textContent === focusedLink.textContent,
-              )
-            : null;
-        (control ?? $('main').querySelector<HTMLElement>('h1'))?.focus({ preventScroll: true });
+        if (filterFocused && nextFilter) {
+          nextFilter.focus({ preventScroll: true });
+          if (filterSelStart !== null && filterSelEnd !== null) {
+            nextFilter.setSelectionRange(filterSelStart, filterSelEnd);
+          }
+        } else if (wasInside && focused) {
+          const visible = (el: HTMLElement): boolean => !el.hidden && !el.closest('[hidden]');
+          const candidates = [...next.querySelectorAll<HTMLElement>(controls)].filter(visible);
+          const control =
+            focused.isConnected && visible(focused)
+              ? focused
+              : focusedControl
+                ? candidates.find((el) => {
+                    if (focusedControl.dataset.copyHandle) {
+                      return el.dataset.copyHandle === focusedControl.dataset.copyHandle;
+                    }
+                    if (focusedControl.hasAttribute('data-clear-friend-filter')) {
+                      return el.hasAttribute('data-clear-friend-filter');
+                    }
+                    if (focusedControl.hasAttribute('data-add-friend')) {
+                      return el.hasAttribute('data-add-friend');
+                    }
+                    if (focusedInviteRowId) {
+                      const rowId =
+                        el.closest<HTMLElement>('[data-invite-row]')?.dataset.inviteRow ?? '';
+                      if (rowId !== focusedInviteRowId) return false;
+                      if (focusedControl.dataset.decision) {
+                        return el.dataset.decision === focusedControl.dataset.decision;
+                      }
+                      if (focusedControl.hasAttribute('data-accept')) {
+                        return el.hasAttribute('data-accept');
+                      }
+                      if (focusedControl.hasAttribute('data-decline')) {
+                        return el.hasAttribute('data-decline');
+                      }
+                      if (focusedControl.hasAttribute('data-cancel')) {
+                        return el.hasAttribute('data-cancel');
+                      }
+                      if (
+                        focusedControl instanceof HTMLInputElement &&
+                        focusedControl.name === 'allow-invites'
+                      ) {
+                        return el instanceof HTMLInputElement && el.name === 'allow-invites';
+                      }
+                      return el.isEqualNode(focusedControl);
+                    }
+                    if (focusedControl instanceof HTMLAnchorElement) {
+                      return (
+                        el instanceof HTMLAnchorElement &&
+                        el.hash === focusedControl.hash &&
+                        el.textContent === focusedControl.textContent
+                      );
+                    }
+                    return el.isEqualNode(focusedControl);
+                  })
+                : null;
+          (control ?? $('main').querySelector<HTMLElement>('h1'))?.focus({ preventScroll: true });
+        }
       }
     } else if (view === 'settings') {
       patchTrustPosture(signed);

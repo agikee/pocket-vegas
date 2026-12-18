@@ -8168,3 +8168,245 @@ test('#requests filter buttons, clear-search button, and #desk checklist summary
   await ctx.close();
   assert.deepEqual(pageErrors, []);
 });
+
+test('#friends action buttons preserve keyboard focus across live SSE friends refreshes', async (t) => {
+  const stack = await startStack(t);
+  const browser = await launchBrowser(t);
+  const ctx = await browser.newContext({
+    viewport: { width: 1280, height: 900 },
+  });
+  const page = await ctx.newPage();
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+
+  await register(page, stack.origin, 'Devon Brooks');
+
+  const makeAccepted = (n: number, name: string, handle: string, revision = 1) => ({
+    id: `88888888-9999-4aaa-8bbb-cccccccc000${n}`,
+    state: 'accepted',
+    direction: 'sent',
+    peer: { name, handle },
+    outgoing: { invite: true, revision },
+    incoming: { invite: true, revision: 1 },
+    canRouteMeeting: false,
+  });
+
+  const makePendingReceived = (n: number, name: string, handle: string) => ({
+    id: `88888888-9999-4aaa-8bbb-dddddddd000${n}`,
+    state: 'pending',
+    direction: 'received',
+    peer: { name, handle },
+    outgoing: { invite: true, revision: 1 },
+    incoming: { invite: true, revision: 1 },
+    canRouteMeeting: false,
+  });
+
+  let currentFriends: Record<string, unknown>[] = [
+    makeAccepted(1, 'Alex Rivera', 'alex'),
+    makeAccepted(2, 'Blake Kim', 'blake'),
+    makeAccepted(3, 'Casey Patel', 'casey'),
+    makeAccepted(4, 'Dana Chen', 'dana'),
+    makePendingReceived(1, 'Ellis Park', 'ellis'),
+  ];
+
+  await page.route('**/api/v1/friends', (route) => {
+    if (route.request().method() !== 'GET') return route.continue();
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify(currentFriends),
+    });
+  });
+
+  let pendingSseRoute: import('playwright').Route | null = null;
+  let resolveNextSseRoute: ((route: import('playwright').Route) => void) | null = null;
+  await page.route('**/api/v1/events', (route) => {
+    if (resolveNextSseRoute) {
+      const resolve = resolveNextSseRoute;
+      resolveNextSseRoute = null;
+      resolve(route);
+    } else {
+      pendingSseRoute = route;
+    }
+  });
+
+  const emitFriendsSse = async () => {
+    const route =
+      pendingSseRoute ??
+      (await new Promise<import('playwright').Route>((resolve) => {
+        resolveNextSseRoute = resolve;
+      }));
+    pendingSseRoute = null;
+    await route.fulfill({
+      status: 200,
+      contentType: 'text/event-stream',
+      headers: { 'cache-control': 'no-cache' },
+      body: `retry: 50\nevent: change\ndata: ${JSON.stringify({ kind: 'friends' })}\n\n`,
+    });
+  };
+
+  const abortPendingSse = async () => {
+    const route = pendingSseRoute;
+    pendingSseRoute = null;
+    if (route) {
+      await route.abort().catch(() => {});
+    }
+  };
+
+  t.after(abortPendingSse);
+
+  await page.goto(`${stack.origin}/#friends`, { waitUntil: 'domcontentloaded' });
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.locator('input[data-friend-filter]').waitFor({ timeout: 10000 });
+  await page.locator('button[data-copy-handle]').waitFor({ timeout: 10000 });
+
+  // 1. Focus Copy handle button; SSE friends adds a 5th accepted friend -> focus stays on Copy handle.
+  await page.locator('button[data-copy-handle]').focus();
+  currentFriends = [...currentFriends, makeAccepted(5, 'Finley Ortiz', 'finley')];
+  await emitFriendsSse();
+
+  await page.waitForFunction(
+    () => document.querySelectorAll('#friend-list tbody tr').length === 5,
+    { timeout: 10000 },
+  );
+  const stayedOnCopyHandle = await page.evaluate(() => {
+    const active = document.activeElement;
+    return active instanceof HTMLButtonElement && active.hasAttribute('data-copy-handle');
+  });
+  assert.equal(
+    stayedOnCopyHandle,
+    true,
+    'expected focus to remain on button[data-copy-handle] across SSE friends refresh',
+  );
+
+  // 2. Filter friends to 0 matches, focus Clear filter button; SSE friends adds another
+  // non-matching friend -> empty box stays visible and focus stays on Clear filter.
+  await page.locator('input[data-friend-filter]').fill('zzznomatch');
+  await page.locator('button[data-clear-friend-filter]').waitFor({ state: 'visible', timeout: 5000 });
+  await page.locator('button[data-clear-friend-filter]').focus();
+
+  currentFriends = [...currentFriends, makeAccepted(6, 'Gray Nguyen', 'gray')];
+  await emitFriendsSse();
+
+  await page.waitForFunction(
+    () => document.querySelectorAll('#friend-list tbody tr').length === 6,
+    { timeout: 10000 },
+  );
+  const stayedOnClearFilter = await page.evaluate(() => {
+    const active = document.activeElement;
+    return active instanceof HTMLButtonElement && active.hasAttribute('data-clear-friend-filter');
+  });
+  assert.equal(
+    stayedOnClearFilter,
+    true,
+    'expected focus to remain on button[data-clear-friend-filter] while empty filter state remains visible',
+  );
+
+  // 3. While still focused on Clear filter, SSE friends adds a matching friend ->
+  // empty state becomes hidden and focus falls back cleanly to main h1.
+  currentFriends = [...currentFriends, makeAccepted(7, 'Zzznomatch Friend', 'zzznomatch')];
+  await emitFriendsSse();
+
+  await page.waitForFunction(
+    () => document.querySelector<HTMLElement>('[data-friend-filter-empty]')?.hidden === true,
+    { timeout: 10000 },
+  );
+  const fallbackFromHiddenClear = await page.evaluate(
+    () => document.activeElement === document.querySelector('main h1'),
+  );
+  assert.equal(
+    fallbackFromHiddenClear,
+    true,
+    'expected focus to fall back to main h1 when Clear filter button becomes hidden',
+  );
+
+  // 4. Clear filter; focus Accept button inside pending invite row; SSE friends updates
+  // that invite row's peer name (forcing DOM replacement) -> focus stays on the matching Accept button.
+  await page.locator('input[data-friend-filter]').fill('');
+  const pendingId = '88888888-9999-4aaa-8bbb-dddddddd0001';
+  const acceptSelector = `[data-invite-row="${pendingId}"] button[data-decision="accepted"]`;
+  await page.locator(acceptSelector).focus();
+
+  currentFriends = currentFriends.map((f) =>
+    f.id === pendingId ? makePendingReceived(1, 'Ellis Park-Updated', 'ellis') : f,
+  );
+  await emitFriendsSse();
+
+  await page.waitForFunction(
+    (id) =>
+      document.querySelector(`[data-invite-row="${id}"]`)?.textContent?.includes('Ellis Park-Updated') ??
+      false,
+    pendingId,
+    { timeout: 10000 },
+  );
+  const stayedOnInviteAccept = await page.evaluate((id) => {
+    const active = document.activeElement;
+    return (
+      active instanceof HTMLButtonElement &&
+      active.dataset.decision === 'accepted' &&
+      active.closest<HTMLElement>('[data-invite-row]')?.dataset.inviteRow === id
+    );
+  }, pendingId);
+  assert.equal(
+    stayedOnInviteAccept,
+    true,
+    'expected focus to remain on matching invite Accept button when invite row re-renders',
+  );
+
+  // 5. Focus Decline button inside pending invite row; SSE friends removes the pending invite ->
+  // focus falls back cleanly to main h1 instead of document.body.
+  const declineSelector = `[data-invite-row="${pendingId}"] button[data-decision="declined"]`;
+  await page.locator(declineSelector).focus();
+
+  currentFriends = currentFriends.filter((f) => f.id !== pendingId);
+  await emitFriendsSse();
+
+  await page.waitForFunction(
+    (id) => !document.querySelector(`[data-invite-row="${id}"]`),
+    pendingId,
+    { timeout: 10000 },
+  );
+  const fallbackFromRemovedInvite = await page.evaluate(
+    () => document.activeElement === document.querySelector('main h1'),
+  );
+  assert.equal(
+    fallbackFromRemovedInvite,
+    true,
+    'expected focus to fall back to main h1 when focused pending invite row disappears',
+  );
+
+  // 6. Unfiltered no-op #friend-list update (only outgoing.revision changes) skips DOM replacement.
+  await page.evaluate(() => {
+    const list = document.getElementById('friend-list');
+    if (list) (window as unknown as { __friendListRef?: HTMLElement }).__friendListRef = list;
+    const notice = document.getElementById('notice');
+    if (notice) notice.textContent = '';
+  });
+  currentFriends = currentFriends.map((f) =>
+    f.id === '88888888-9999-4aaa-8bbb-cccccccc0001'
+      ? makeAccepted(1, 'Alex Rivera', 'alex', 2)
+      : f,
+  );
+  await emitFriendsSse();
+  await page.waitForFunction(
+    () =>
+      document.getElementById('notice')?.textContent?.includes(
+        'Friendships and permissions updated.',
+      ) ?? false,
+    { timeout: 10000 },
+  );
+  const skippedNoopReplacement = await page.evaluate(
+    () =>
+      document.getElementById('friend-list') ===
+      (window as unknown as { __friendListRef?: HTMLElement }).__friendListRef,
+  );
+  assert.equal(
+    skippedNoopReplacement,
+    true,
+    'expected unchanged, unfiltered #friend-list to skip DOM replacement on no-op SSE update',
+  );
+
+  await abortPendingSse();
+  await ctx.close();
+  assert.deepEqual(pageErrors, []);
+});
