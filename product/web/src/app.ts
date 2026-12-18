@@ -3238,6 +3238,44 @@ function incomingSectionInSide(side: HTMLElement): HTMLElement | null {
   return null;
 }
 
+function patchAgentsListSection(curCol: HTMLElement, nextCol: HTMLElement): void {
+  if (curCol.isEqualNode(nextCol)) return;
+  const focused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  const wasInside = Boolean(focused && curCol.contains(focused));
+  const focusedCheckBtn = wasInside
+    ? (focused?.closest<HTMLButtonElement>('button[data-check-agent]') ?? null)
+    : null;
+  const checkAgentId = focusedCheckBtn?.dataset.checkAgent ?? null;
+  const focusedLink = wasInside ? (focused?.closest<HTMLAnchorElement>('a[href]') ?? null) : null;
+
+  curCol.replaceWith(nextCol);
+
+  if (wasInside) {
+    let target: HTMLElement | null = null;
+    if (checkAgentId) {
+      target =
+        Array.from(nextCol.querySelectorAll<HTMLButtonElement>('button[data-check-agent]')).find(
+          (btn) => btn.dataset.checkAgent === checkAgentId,
+        ) ??
+        Array.from(nextCol.querySelectorAll<HTMLAnchorElement>('a[href]')).find(
+          (a) => a.hash === '#agent/' + checkAgentId,
+        ) ??
+        null;
+    } else if (focusedLink) {
+      target =
+        Array.from(nextCol.querySelectorAll<HTMLAnchorElement>('a[href]')).find(
+          (a) => a.hash === focusedLink.hash,
+        ) ?? null;
+    } else if (focused) {
+      target =
+        Array.from(nextCol.querySelectorAll<HTMLElement>('a[href], button')).find((el) =>
+          el.isEqualNode(focused),
+        ) ?? null;
+    }
+    (target ?? $('main').querySelector<HTMLElement>('h1'))?.focus({ preventScroll: true });
+  }
+}
+
 function patchAgentsIncomingControl(curSide: HTMLElement, nextSide: HTMLElement): void {
   const curIncoming = incomingSectionInSide(curSide);
   const nextIncoming = incomingSectionInSide(nextSide);
@@ -3339,7 +3377,7 @@ async function refreshAgentsLive(): Promise<boolean | undefined> {
       template.innerHTML = agentsPage(signed, null, false);
       const curCol = $('main').querySelector<HTMLElement>('.columns > section');
       const nextCol = template.content.querySelector<HTMLElement>('.columns > section');
-      if (curCol && nextCol && !curCol.isEqualNode(nextCol)) curCol.replaceWith(nextCol);
+      if (curCol && nextCol) patchAgentsListSection(curCol, nextCol);
       const curSide = $('main').querySelector<HTMLElement>('.columns > aside.side');
       const nextSide = template.content.querySelector<HTMLElement>('.columns > aside.side');
       if (curSide && nextSide) patchAgentsIncomingControl(curSide, nextSide);

@@ -6975,3 +6975,179 @@ test('#agents live-refreshes Incoming requests selector on SSE agents verificati
   await ctx.close();
   assert.deepEqual(pageErrors, []);
 });
+
+test('#agents preserves keyboard focus on agent links and Check connection across live SSE agents refreshes', async (t) => {
+  const stack = await startStack(t);
+  const browser = await launchBrowser(t);
+  const ctx = await browser.newContext({
+    viewport: { width: 1280, height: 900 },
+  });
+  const page = await ctx.newPage();
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+
+  await register(page, stack.origin, 'Morgan Patel');
+
+  const nowIso = new Date().toISOString();
+  const agentPending = {
+    id: '44444444-5555-4666-8777-888888888881',
+    name: 'Morgan Codex',
+    host: 'codex',
+    state: 'pending',
+    revision: 1,
+    scopes: ['friends', 'requests', 'receipts'],
+    accessFields: [],
+    verifiedAt: null as string | null,
+    isolationVerified: false,
+    sourceReady: false,
+  };
+  const agentSecond = {
+    id: '44444444-5555-4666-8777-888888888882',
+    name: 'Morgan Remote',
+    host: 'remote-mcp',
+    state: 'linked',
+    revision: 2,
+    scopes: ['friends', 'requests', 'receipts'],
+    accessFields: [],
+    verifiedAt: nowIso,
+    isolationVerified: true,
+    sourceReady: true,
+  };
+
+  let currentAgents: Record<string, unknown>[] = [agentPending];
+
+  await page.route('**/api/v1/agents', (route) => {
+    if (route.request().method() !== 'GET') return route.continue();
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify(currentAgents),
+    });
+  });
+
+  let pendingSseRoute: import('playwright').Route | null = null;
+  let resolveNextSseRoute: ((route: import('playwright').Route) => void) | null = null;
+  await page.route('**/api/v1/events', (route) => {
+    if (resolveNextSseRoute) {
+      const resolve = resolveNextSseRoute;
+      resolveNextSseRoute = null;
+      resolve(route);
+    } else {
+      pendingSseRoute = route;
+    }
+  });
+
+  const emitSse = async (kind: 'agents') => {
+    const route =
+      pendingSseRoute ??
+      (await new Promise<import('playwright').Route>((resolve) => {
+        resolveNextSseRoute = resolve;
+      }));
+    pendingSseRoute = null;
+    await route.fulfill({
+      status: 200,
+      contentType: 'text/event-stream',
+      headers: { 'cache-control': 'no-cache' },
+      body: `retry: 50\nevent: change\ndata: ${JSON.stringify({ kind })}\n\n`,
+    });
+  };
+
+  const abortPendingSse = async () => {
+    const route = pendingSseRoute;
+    pendingSseRoute = null;
+    if (route) {
+      await route.abort().catch(() => {});
+    }
+  };
+
+  t.after(abortPendingSse);
+
+  await page.goto(`${stack.origin}/#agents`, { waitUntil: 'domcontentloaded' });
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.getByRole('heading', { name: 'Agents', exact: true }).waitFor({ timeout: 10000 });
+
+  // 1. Focus Check connection button; another agent arrives via SSE -> focus stays on Check connection.
+  const checkBtn = page.locator(`button[data-check-agent="${agentPending.id}"]`);
+  await checkBtn.waitFor({ state: 'visible', timeout: 10000 });
+  await checkBtn.focus();
+
+  currentAgents = [agentPending, agentSecond];
+  await emitSse('agents');
+
+  await page.locator(`[data-agent-row="${agentSecond.id}"]`).waitFor({ state: 'visible', timeout: 10000 });
+  const focusedCheckAfterAdd = await page.evaluate((id) => {
+    const active = document.activeElement;
+    return active instanceof HTMLButtonElement && active.dataset.checkAgent === id;
+  }, agentPending.id);
+  assert.equal(focusedCheckAfterAdd, true, 'expected focus to remain on Check connection button after SSE refresh');
+
+  // 2. Focus Manage link on agentSecond; agentSecond updates via SSE -> focus stays on Manage link.
+  const manageSecond = page.locator(`a[href="#agent/${agentSecond.id}"]`);
+  await manageSecond.focus();
+
+  currentAgents = [agentPending, { ...agentSecond, name: 'Morgan Remote Updated', revision: 3 }];
+  await emitSse('agents');
+
+  await page.waitForFunction(
+    (id) => document.querySelector(`[data-agent-row="${id}"] h3`)?.textContent === 'Morgan Remote Updated',
+    agentSecond.id,
+    { timeout: 10000 },
+  );
+  const focusedManageAfterUpdate = await page.evaluate((id) => {
+    const active = document.activeElement;
+    return active instanceof HTMLAnchorElement && active.hash === '#agent/' + id;
+  }, agentSecond.id);
+  assert.equal(focusedManageAfterUpdate, true, 'expected focus to remain on Manage link after SSE refresh');
+
+  // 3. Focus Check connection button on agentPending; agentPending verifies via SSE ->
+  // button disappears and focus moves to agentPending's Manage link.
+  await page.locator(`button[data-check-agent="${agentPending.id}"]`).focus();
+
+  currentAgents = [
+    { ...agentPending, state: 'linked', verifiedAt: nowIso, isolationVerified: true, sourceReady: true, revision: 2 },
+    { ...agentSecond, name: 'Morgan Remote Updated', revision: 3 },
+  ];
+  await emitSse('agents');
+
+  await page.waitForFunction(
+    (id) => !document.querySelector(`button[data-check-agent="${id}"]`),
+    agentPending.id,
+    { timeout: 10000 },
+  );
+  const focusedManageAfterVerify = await page.evaluate((id) => {
+    const active = document.activeElement;
+    return active instanceof HTMLAnchorElement && active.hash === '#agent/' + id;
+  }, agentPending.id);
+  assert.equal(
+    focusedManageAfterVerify,
+    true,
+    'expected focus to fall back to the agent Manage link when Check connection disappears on verification',
+  );
+
+  // 4. Focus Manage link on agentSecond; agentSecond is revoked externally via SSE ->
+  // focus falls back to main h1 instead of dropping to document.body.
+  await page.locator(`a[href="#agent/${agentSecond.id}"]`).focus();
+
+  currentAgents = [
+    { ...agentPending, state: 'linked', verifiedAt: nowIso, isolationVerified: true, sourceReady: true, revision: 2 },
+  ];
+  await emitSse('agents');
+
+  await page.waitForFunction(
+    (id) => !document.querySelector(`[data-agent-row="${id}"]`),
+    agentSecond.id,
+    { timeout: 10000 },
+  );
+  const focusedH1AfterRevoke = await page.evaluate(
+    () => document.activeElement === document.querySelector('main h1'),
+  );
+  assert.equal(
+    focusedH1AfterRevoke,
+    true,
+    'expected focus to fall back to main h1 when the focused agent row is removed',
+  );
+
+  await abortPendingSse();
+  await ctx.close();
+  assert.deepEqual(pageErrors, []);
+});
