@@ -7151,3 +7151,204 @@ test('#agents preserves keyboard focus on agent links and Check connection acros
   await ctx.close();
   assert.deepEqual(pageErrors, []);
 });
+
+test('#agent/:id live-refreshes .connection-routing on SSE agents updates while preserving focus and dirty form edits', async (t) => {
+  const stack = await startStack(t);
+  const browser = await launchBrowser(t);
+  const ctx = await browser.newContext({
+    viewport: { width: 1280, height: 900 },
+  });
+  const page = await ctx.newPage();
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+
+  await register(page, stack.origin, 'Devon Brooks');
+
+  const nowIso = new Date().toISOString();
+  const agentA = {
+    id: '55555555-6666-4777-8888-999999999901',
+    name: 'Devon Codex',
+    host: 'codex',
+    state: 'linked',
+    revision: 2,
+    scopes: ['friends', 'requests', 'receipts'],
+    accessFields: [],
+    verifiedAt: nowIso,
+    isolationVerified: true,
+    sourceReady: true,
+  };
+  const agentB = {
+    id: '55555555-6666-4777-8888-999999999902',
+    name: 'Devon Remote',
+    host: 'remote-mcp',
+    state: 'linked',
+    revision: 2,
+    scopes: ['friends', 'requests', 'receipts'],
+    accessFields: [],
+    verifiedAt: nowIso,
+    isolationVerified: true,
+    sourceReady: true,
+  };
+
+  let currentAgents: Record<string, unknown>[] = [agentA, agentB];
+  let currentIncomingAgentId: string | null = agentB.id;
+
+  await page.route('**/api/v1/agents', (route) => {
+    if (route.request().method() !== 'GET') return route.continue();
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify(currentAgents),
+    });
+  });
+
+  await page.route('**/api/v1/me', async (route) => {
+    if (route.request().method() !== 'GET') return route.continue();
+    const res = await route.fetch();
+    const body = (await res.json()) as Record<string, unknown>;
+    body.incomingAgentId = currentIncomingAgentId;
+    return route.fulfill({
+      status: res.status(),
+      contentType: 'application/json',
+      body: JSON.stringify(body),
+    });
+  });
+
+  let pendingSseRoute: import('playwright').Route | null = null;
+  let resolveNextSseRoute: ((route: import('playwright').Route) => void) | null = null;
+  await page.route('**/api/v1/events', (route) => {
+    if (resolveNextSseRoute) {
+      const resolve = resolveNextSseRoute;
+      resolveNextSseRoute = null;
+      resolve(route);
+    } else {
+      pendingSseRoute = route;
+    }
+  });
+
+  const emitSse = async (kind: 'agents') => {
+    const route =
+      pendingSseRoute ??
+      (await new Promise<import('playwright').Route>((resolve) => {
+        resolveNextSseRoute = resolve;
+      }));
+    pendingSseRoute = null;
+    await route.fulfill({
+      status: 200,
+      contentType: 'text/event-stream',
+      headers: { 'cache-control': 'no-cache' },
+      body: `retry: 50\nevent: change\ndata: ${JSON.stringify({ kind })}\n\n`,
+    });
+  };
+
+  const abortPendingSse = async () => {
+    const route = pendingSseRoute;
+    pendingSseRoute = null;
+    if (route) {
+      await route.abort().catch(() => {});
+    }
+  };
+
+  t.after(abortPendingSse);
+
+  await page.goto(`${stack.origin}/#agent/${agentA.id}`, { waitUntil: 'domcontentloaded' });
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.locator('.connection-routing[data-routing-state="inactive"]').waitFor({ timeout: 10000 });
+  assert.equal(await page.locator('.connection-routing .state-label').textContent(), 'Not receiving');
+  assert.equal(
+    await page.locator('.connection-routing button[type="submit"]').textContent(),
+    'Set as receiving agent',
+  );
+
+  // 1. Focus the routing submit button, then externally make agentA the active receiver via SSE ->
+  // .connection-routing updates to Active receiver with Choose another agent link and keeps focus on submit.
+  await page.locator('.connection-routing button[type="submit"]').focus();
+  currentIncomingAgentId = agentA.id;
+  await emitSse('agents');
+
+  await page.locator('.connection-routing[data-routing-state="active"]').waitFor({ timeout: 10000 });
+  assert.equal(await page.locator('.connection-routing .state-label.on').textContent(), 'Active receiver');
+  assert.equal(
+    await page.locator('.connection-routing button[type="submit"]').textContent(),
+    'Stop receiving here',
+  );
+  assert.equal(await page.locator('.connection-routing a[href="#agents"]').textContent(), 'Choose another agent');
+  const focusStayedOnSubmit = await page.evaluate(
+    () => document.activeElement?.matches('.connection-routing button[type="submit"]') ?? false,
+  );
+  assert.equal(focusStayedOnSubmit, true, 'expected keyboard focus to stay on routing submit button');
+
+  // 2. Focus "Choose another agent", then externally unlink agentB via SSE ->
+  // "Choose another agent" disappears and focus falls back to the routing submit button.
+  await page.locator('.connection-routing a[href="#agents"]').focus();
+  currentAgents = [agentA];
+  await emitSse('agents');
+
+  await page.waitForFunction(
+    () =>
+      Boolean(document.querySelector('.connection-routing[data-routing-state="active"]')) &&
+      !document.querySelector('.connection-routing a[href="#agents"]'),
+    { timeout: 10000 },
+  );
+  const focusFellBackToSubmit = await page.evaluate(
+    () => document.activeElement?.matches('.connection-routing button[type="submit"]') ?? false,
+  );
+  assert.equal(
+    focusFellBackToSubmit,
+    true,
+    'expected keyboard focus to fall back to routing submit button when Choose another agent disappears',
+  );
+
+  // 3. Dirty form[data-op="agent"] (name + unchecked scope) while keeping focus in the form,
+  // then externally clear incomingAgentId via SSE -> .connection-routing reconciles to Not receiving
+  // without clobbering dirty form edits or stealing focus.
+  const nameInput = page.locator('form[data-op="agent"] input[name="name"]');
+  const requestsCheckbox = page.locator('form[data-op="agent"] input[name="requests"]');
+  await requestsCheckbox.uncheck();
+  await nameInput.fill('Devon Codex Draft');
+  await nameInput.focus();
+  assert.equal(await page.locator('form[data-op="agent"]').getAttribute('data-edited'), 'true');
+
+  currentIncomingAgentId = null;
+  await emitSse('agents');
+
+  await page.locator('.connection-routing[data-routing-state="inactive"]').waitFor({ timeout: 10000 });
+  assert.equal(await page.locator('.connection-routing .state-label').textContent(), 'Not receiving');
+  assert.equal(
+    await page.locator('.connection-routing button[type="submit"]').textContent(),
+    'Set as receiving agent',
+  );
+  assert.equal(await nameInput.inputValue(), 'Devon Codex Draft');
+  assert.equal(await requestsCheckbox.isChecked(), false);
+  assert.equal(await page.locator('form[data-op="agent"]').getAttribute('data-edited'), 'true');
+  const focusStayedInDirtyForm = await page.evaluate(
+    () => document.activeElement?.matches('form[data-op="agent"] input[name="name"]') ?? false,
+  );
+  assert.equal(focusStayedInDirtyForm, true, 'expected focus to remain in dirty agent form');
+
+  // 4. Focus routing submit button, then externally remove requests scope via SSE ->
+  // .connection-routing switches to the scope-guidance note and focus moves gracefully to main h1.
+  await page.locator('.connection-routing button[type="submit"]').focus();
+  currentAgents = [{ ...agentA, scopes: ['friends'], revision: 3 }];
+  await emitSse('agents');
+
+  await page.waitForFunction(
+    () => {
+      const routing = document.querySelector('.connection-routing');
+      return Boolean(
+        routing &&
+          !routing.hasAttribute('data-routing-state') &&
+          !routing.querySelector('button[type="submit"]'),
+      );
+    },
+    { timeout: 10000 },
+  );
+  const focusMovedToH1 = await page.evaluate(
+    () => document.activeElement === document.querySelector('main h1'),
+  );
+  assert.equal(focusMovedToH1, true, 'expected focus to fall back to main h1 when routing actions disappear');
+
+  await abortPendingSse();
+  await ctx.close();
+  assert.deepEqual(pageErrors, []);
+});

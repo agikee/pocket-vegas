@@ -3321,6 +3321,46 @@ function patchAgentsIncomingControl(curSide: HTMLElement, nextSide: HTMLElement)
   }
 }
 
+function patchAgentConnectionRouting(
+  workspaceMain: HTMLElement,
+  nextRouting: HTMLElement | null,
+): void {
+  const curRouting = workspaceMain.querySelector<HTMLElement>('.connection-routing');
+  if (!curRouting && !nextRouting) return;
+  if (curRouting && nextRouting && curRouting.isEqualNode(nextRouting)) return;
+
+  const focused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  const wasInside = Boolean(focused && curRouting?.contains(focused));
+  const focusedSubmit = Boolean(wasInside && focused?.matches('button[type="submit"]'));
+  const focusedLink = wasInside ? (focused?.closest<HTMLAnchorElement>('a[href]') ?? null) : null;
+
+  if (curRouting && nextRouting) {
+    curRouting.replaceWith(nextRouting);
+  } else if (nextRouting) {
+    workspaceMain.append(nextRouting);
+  } else if (curRouting) {
+    curRouting.remove();
+  }
+
+  if (wasInside) {
+    let target: HTMLElement | null = null;
+    if (nextRouting) {
+      if (focusedSubmit) {
+        target = nextRouting.querySelector<HTMLElement>('button[type="submit"]');
+      } else if (focusedLink) {
+        target =
+          Array.from(nextRouting.querySelectorAll<HTMLAnchorElement>('a[href]')).find(
+            (a) => a.hash === focusedLink.hash,
+          ) ?? null;
+      }
+      target ??= nextRouting.querySelector<HTMLElement>('button, a[href]');
+    }
+    (target ?? $('main').querySelector<HTMLElement>('h1'))?.focus({
+      preventScroll: true,
+    });
+  }
+}
+
 async function refreshAgentsLive(): Promise<boolean | undefined> {
   const [rawView, id] = route();
   const view = rawView || 'desk';
@@ -3339,7 +3379,7 @@ async function refreshAgentsLive(): Promise<boolean | undefined> {
   polling = true;
   try {
     const [agents, me] =
-      settingsView || agentsListView
+      settingsView || agentsListView || agentDetailView
         ? await Promise.all([api<Agent[]>('/agents'), api<Owner>('/me')])
         : [await api<Agent[]>('/agents'), null];
     if (
@@ -3372,6 +3412,13 @@ async function refreshAgentsLive(): Promise<boolean | undefined> {
         return true;
       }
       refreshConnectionPanel(agent);
+      const workspaceMain = $('main').querySelector<HTMLElement>('.agent-workspace-main');
+      if (workspaceMain) {
+        const template = document.createElement('template');
+        template.innerHTML = agentsPage(signed, id, false);
+        const nextRouting = template.content.querySelector<HTMLElement>('.connection-routing');
+        patchAgentConnectionRouting(workspaceMain, nextRouting);
+      }
     } else if (agentsListView) {
       const template = document.createElement('template');
       template.innerHTML = agentsPage(signed, null, false);
